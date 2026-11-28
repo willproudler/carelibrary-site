@@ -105,7 +105,7 @@ test('both reader layouts retain an image-only Camillo table as a selectable pas
   for (const reader of ['study-desk', 'study-field']) {
     const code = readFileSync(new URL(`../native/${reader}.mjs`, import.meta.url), 'utf8');
     const start = code.indexOf('function beautifulTypesetSource(');
-    const end = code.indexOf('function beautifulTextPDFLabel(', start);
+    const end = code.indexOf('function setupBeautifulText(', start);
     assert.ok(end > start && start >= 0, reader);
     const typeset = new Function(`${code.slice(start,end)}\nreturn beautifulTypesetSource;`)();
     const element = (attributes = {}) => ({
@@ -126,7 +126,7 @@ test('both reader layouts retain an image-only Camillo table as a selectable pas
     const rails = [];
     const source = {...element(),
       dataset:{beautifulTypesetReady:'true'}, classList:{add(){}, remove(){}}, isConnected:true,
-      getBoundingClientRect:() => ({top:10}), closest:() => null,
+      getBoundingClientRect:() => ({top:10}), closest:() => null, querySelector:() => null,
       querySelectorAll:() => [{querySelector:selector => selector === ':scope>.passage' ? article : null}],
       ownerDocument:{
         createElement:() => element(), createTreeWalker:() => ({nextNode:() => null}), createRange:() => ({}),
@@ -137,6 +137,6 @@ test('both reader layouts retain an image-only Camillo table as a selectable pas
     typeset(source);
     assert.equal(address.style.top, '40px', reader);
     assert.equal(rails[0].hidden, false, reader);
-    assert.equal(rails[0].dataset.passageId, article.dataset.refId, reader);
+    assert.equal(rails.find(node => node.className === 'beautiful-selection-rail').dataset.passageId, article.dataset.refId, reader);
   }
 });

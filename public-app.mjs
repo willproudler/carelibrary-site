@@ -12,12 +12,12 @@ function publicReaderCardCache(limit=1536){
 import {readingStorageKey} from './auth.mjs';
 import {chooseBookOpening,bindBookOpeningPreference} from './book-opening.mjs';
 import {loadText} from './resource-loader.mjs?v=20261018';
-import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=8d2763a9327f47d2';
-import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=8d2763a9327f47d2';
-import mountReader from './native/study-desk.mjs?v=8d2763a9327f47d2';
+import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=32f384dde278b05a';
+import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=32f384dde278b05a';
+import mountReader from './native/study-desk.mjs?v=32f384dde278b05a';
 
-import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=8d2763a9327f47d2';
-import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=8d2763a9327f47d2';
+import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=32f384dde278b05a';
+import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=32f384dde278b05a';
 import {reconcileReadings,closeReading,standaloneBookState,READING_STYLES} from './reading-workspace.mjs';
 import {createTabMenus,createWorkspaceHistory,createBookAddressing,cleanSourceHref,paneSourceEdition,manuscriptHash,updateLibraryMenu,installFixedWorkbenchPreferences,NUMOGRAM_READING_STYLE,numogramDemonTarget,readSearchPageRoute,searchPageRouteParams,bookRouteUnitState,createSearchPageReady} from './web-workspace.mjs?v=20261121-source-reader';
 import {copyStudioLibraryReference,copyStudioSource,createStudioWorkspace} from './studio-workspace.mjs';
@@ -32,7 +32,7 @@ import {openFeaturePreview} from './native/feature-previews.mjs';
 installFixedWorkbenchPreferences(window,document);
 
 const $ = selector => document.querySelector(selector);
-const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=8d2763a9327f47d2');
+const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=32f384dde278b05a');
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Public mode uses the original browser collection; accounts have separate saves.
 const storageKey = key => readingStorageKey(key,document.documentElement.dataset);
@@ -161,14 +161,14 @@ export async function start(loader, css, scope){
  const viewerHost=document.createElement('div');viewerHost.hidden=true;document.body.append(viewerHost);const viewerShadow=viewerHost;
  let mountViewer,mountField,viewerPromise,fieldPromise,fieldStyle;
  async function ensureViewer(){
-  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=8d2763a9327f47d2'),loadText('./native/reference-viewer.css?v=8d2763a9327f47d2'),loadText('./native/reference-viewer.html?v=8d2763a9327f47d2')]).then(([module,viewerCSS,viewerHTML])=>{
+  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=32f384dde278b05a'),loadText('./native/reference-viewer.css?v=32f384dde278b05a'),loadText('./native/reference-viewer.html?v=32f384dde278b05a')]).then(([module,viewerCSS,viewerHTML])=>{
    mountViewer=module.default;
    viewerHost.innerHTML=`<style>.care-reference-component{--st-text-color:#ece8df;--st-background-color:#0e1117;--st-secondary-background-color:#171c23;--st-font:system-ui,sans-serif;--st-code-font:ui-monospace,monospace}${viewerCSS}\n.crv-tool-rate,.crv-tool-quality,.crv-tool-collect,.crv-tool-sheet,.crv-tool-reveal-sheet{display:none!important}.crv-text p:first-child{margin-top:0}.crv-text p:last-child{margin-bottom:0}</style>${viewerHTML}`;
   }).catch(error=>{viewerPromise=null;throw error;});
   return viewerPromise;
  }
  async function ensureField(){
-  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=8d2763a9327f47d2'),loadText('./native/study-field.css?v=8d2763a9327f47d2')]).then(([module,fieldCSS])=>{
+  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=32f384dde278b05a'),loadText('./native/study-field.css?v=32f384dde278b05a')]).then(([module,fieldCSS])=>{
    mountField=module.default;fieldStyle=document.createElement('style');fieldStyle.media='not all';
    // Keep the bottom save control still when pointer entry reveals trace links.
    fieldStyle.textContent=fieldCSS+`\n.field-desk .field-item[data-open-item] .item-links{display:flex;visibility:hidden}.field-desk .field-item[data-open-item]:hover .item-links,.field-desk .field-item[data-open-item]:focus-within .item-links{visibility:visible}`;

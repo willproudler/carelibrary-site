@@ -5,7 +5,7 @@ import {test} from 'node:test';
 const source=readFileSync(new URL('../native/reference-viewer.mjs',import.meta.url),'utf8');
 const helper=source.slice(source.indexOf('function dismissMobileViewerOutside('),source.indexOf('function setup(parentElement'));
 const dismiss=new Function(helper+';return dismissMobileViewerOutside;')();
-const closeSource=source.match(/  runtime\.onClose = .*\n/)[0];
+const closeSource=source.slice(source.indexOf('  runtime.onClose ='), source.indexOf('\n  }', source.indexOf('  runtime.onClose =')) + 4);
 
 class Node {
   constructor(parent=null){this.parent=parent;}
@@ -16,7 +16,7 @@ function fixture(width=390){
   let currentWidth=width,renderCount=0;
   root.ownerDocument={defaultView:{matchMedia:query=>({matches:query==='(max-width: 640px)'&&currentWidth<=640})}};
   const selected={id:'CH_EXAMPLE:A1',text:'The selected axiom'};
-  const runtime={root,panel,launcher,open:true,selected,previewSource:'source',surface:'tools',toolScreen:'history',render(){renderCount++;}};
+  const runtime={root,panel,launcher,close:new Node(panel),open:true,selected,previewSource:'source',surface:'tools',toolScreen:'history',render(){renderCount++;}};
   new Function('runtime',closeSource)(runtime);
   const fire=(target=outside,extra={})=>{
     let prevented=false,stopped=false;

@@ -105,13 +105,16 @@ function studyDeskWorkspaceContext(data){
   return JSON.stringify([studyDeskContentContext(data,'workspace_context'),studyDeskContentContext(data,'outline_context')])
 }
 function studyDeskRenderSignature(data){
-  return JSON.stringify({...data,navigation_preload:null,navigation_request_id:null,content_revision:null,workspace_context:studyDeskContentContext(data,'workspace_context'),outline_context:studyDeskContentContext(data,'outline_context'),selected_axiom:null,selected_work_ids:null,writing_clipboard_request:null,connection:data?.connection?{...data.connection,selection:null}:null})
+  return JSON.stringify({...data,navigation_preload:null,navigation_request_id:null,navigation_requested_destination:null,content_revision:null,workspace_context:studyDeskContentContext(data,'workspace_context'),outline_context:studyDeskContentContext(data,'outline_context'),selected_axiom:null,selected_work_ids:null,writing_clipboard_request:null,connection:data?.connection?{...data.connection,selection:null}:null})
 }
 function studyNavigationEligible(data){
   return !!(data?.local_navigation_enabled&&data.mode==='workspace'&&data.stack?.work?.id&&data.content_revision&&(!data.reference||['axiom','passage'].includes(data.reference.kind)&&!data.reference.preserved)&&!data.connection&&!data.dialogue_media&&!data.corpus_sheet&&!data.corpus_build)
 }
 function studyNavigationScope(data){
   return studyNavigationEligible(data)?JSON.stringify([data.stack.work.id,data.navigation_context||data.content_revision,data.navigation_context||data.outline_context||'',data.selected_build_id||'',data.version||'']):''
+}
+function studyNavigationEditionKey(data){
+  return JSON.stringify([data?.stack?.work?.id,data?.selected_build_id,data?.version,data?.navigation_context||studyDeskContentContext(data,'outline_context')])
 }
 function studyNavigationKey(layer,id,raw=''){return JSON.stringify([layer==='SOURCE'?'':String(raw||''),String(layer),String(id)])}
 function studyNavigationReadingAnchor(runtime){return String(runtime.data?.navigation_reading_anchor||runtime.data?.stack?.active_raw_unit_id||'')}
@@ -261,7 +264,16 @@ function studyNavigationPump(runtime){
 function studyNavigationReceive(runtime,component,local=false){
   const state=studyNavigationState(runtime),data=component.data||{}
   if(local)return data
-  const scope=studyNavigationScope(data)
+  const scope=studyNavigationScope(data),incomingAck=String(data.navigation_request_id||'')
+  const sameEdition=Boolean(scope&&state.scope&&studyNavigationEditionKey(state.authority||runtime.data)===studyNavigationEditionKey(data))
+  if((scope===state.scope||sameEdition)&&incomingAck){
+    if(state.completed.has(incomingAck)&&incomingAck!==state.confirmed)return runtime.data
+    const reading=state.inflight?.request_id===incomingAck?state.inflight:state.confirmedReading
+    // The server can acknowledge a valid location before every overlapping
+    // response carries that reading. Only the destination confirms the move.
+    if(reading?.request_id===incomingAck&&data.navigation_requested_destination===reading.id&&
+      (reading.layer==='ROUTE'||!data.reference)&&!studyNavigationMatches(reading,data))return runtime.data
+  }
   if(scope!==state.scope){
     if(state.scope&&state.budgetCount)state.revisionChurn=true
     const intended=state.desired,sameBook=String(runtime.data?.stack?.work?.id||'')===String(data.stack?.work?.id||'')
@@ -269,12 +281,16 @@ function studyNavigationReceive(runtime,component,local=false){
     if(state.pumpTimer!==null)view?.clearTimeout?.(state.pumpTimer)
     if(state.prefetchTimer!==null)view?.clearTimeout?.(state.prefetchTimer)
     if(state.idle!==null){view?.cancelIdleCallback?.(state.idle);view?.clearTimeout?.(state.idle)}
-    Object.assign(state,{scope,cache:new Map(),bytes:0,contentBytes:0,contentOrder:new Map(),units:new Map(),chapters:new Map(),routes:new Map(),plans:new Map(),requested:new Set(),actions:[],desired:null,inflight:null,actionWaiting:false,prefetch:null,prefetchTimer:null,retries:new Map(),pumpTimer:null,idle:null,viewRequest:null,completed:new Set(),confirmed:'',prefetchAnchor:'',routePriority:'',lastPrefetchRoute:true,modeIntent:null,readingReturn:null})
-    // A source refresh invalidates cached prose, not the user's newest intent.
-    if(scope&&sameBook&&intended&&data.navigation_request_id!==intended.request_id&&(intended.layer==='ROUTE'?studyNavigationRouteAvailable(data,intended.id):sliderOptions(data.stack,intended.layer).some(option=>String(option.id)===intended.id)))state.desired={...intended,request_id:`reading-${Date.now()}-${++state.sequence}`}
+    const active=sameEdition?{inflight:state.inflight,completed:state.completed,confirmed:state.confirmed,confirmedReading:state.confirmedReading,actions:state.actions,actionWaiting:state.actionWaiting,modeIntent:state.modeIntent}:null
+    Object.assign(state,{scope,cache:new Map(),bytes:0,contentBytes:0,contentOrder:new Map(),units:new Map(),chapters:new Map(),routes:new Map(),plans:new Map(),requested:new Set(),actions:[],desired:null,inflight:null,actionWaiting:false,prefetch:null,prefetchTimer:null,retries:new Map(),pumpTimer:null,idle:null,viewRequest:null,completed:new Set(),confirmed:'',confirmedReading:null,prefetchAnchor:'',routePriority:'',lastPrefetchRoute:true,modeIntent:null,readingReturn:null},active)
+    // Refresh the content caches independently of requests already travelling
+    // to and from the current edition. A new fingerprint can arrive on an old
+    // reading while a newer selection is awaiting its exact acknowledgement.
+    if(scope&&sameBook&&intended){
+      if(sameEdition)state.desired=intended
+      else if(incomingAck!==intended.request_id&&(intended.layer==='ROUTE'?studyNavigationRouteAvailable(data,intended.id):sliderOptions(data.stack,intended.layer).some(option=>String(option.id)===intended.id)))state.desired={...intended,request_id:`reading-${Date.now()}-${++state.sequence}`}
+    }
   }
-  const incomingAck=String(data.navigation_request_id||'')
-  if(scope&&incomingAck&&state.completed.has(incomingAck)&&incomingAck!==state.confirmed)return runtime.data
   state.component=component;state.authority=data
   if(state.modeIntent&&state.modeIntent.id===data.reference?.id&&state.modeIntent.mode===data.reference?.route_mode)state.modeIntent.attempts=0
   if(!scope)return data
@@ -283,18 +299,26 @@ function studyNavigationReceive(runtime,component,local=false){
   if(request&&ack===request.request_id){
     studyNavigationRemember(runtime,request,data);state.inflight=null
     state.completed.add(ack);state.confirmed=ack
+    state.confirmedReading=data.navigation_requested_destination===request.id&&studyNavigationMatches(request,data)?request:null
     while(state.completed.size>64)state.completed.delete(state.completed.values().next().value)
     if(state.desired?.request_id===ack){state.desired=null;state.viewRequest=studyNavigationMatches(request,data)?request:null;state.viewStackKey=studyNavigationStackKey(data)}
-  }else if(state.actionWaiting)state.actionWaiting=false
+  }else{
+    if(state.actionWaiting)state.actionWaiting=false
+    if(!incomingAck&&!state.inflight&&!data.reference&&state.confirmedReading&&!studyNavigationMatches(state.confirmedReading,data)){
+      state.confirmedReading=null;state.confirmed=''
+    }
+  }
   if(!state.desired&&!state.inflight&&state.modeIntent&&state.modeIntent.id!==data.reference?.id)state.modeIntent=null
   // A response for an earlier choice may update saved controls, but cannot
   // replace the newer exact stack already displayed in this browser.
-  const result=state.desired&&runtime.data&&studyNavigationScope(runtime.data)===scope?
-    {...data,stack:runtime.data.stack,reference:runtime.data.reference,route_mode:runtime.data.route_mode,selected_reference_id:runtime.data.selected_reference_id,navigation_reading_anchor:runtime.data.navigation_reading_anchor,workspace_context:runtime.data.workspace_context,selected_axiom:runtime.data.selected_axiom,saved_focus:null}:data
+  const visible=runtime.data,revision=visible?.content_revision
+  const context=revision?String(visible.workspace_context||'').replace(revision,data.content_revision):visible?.workspace_context
+  const result=state.desired&&visible&&(sameEdition||studyNavigationScope(visible)===scope)?
+    {...data,stack:visible.stack,reference:visible.reference,route_mode:visible.route_mode,selected_reference_id:visible.selected_reference_id,navigation_reading_anchor:visible.navigation_reading_anchor,workspace_context:context,selected_axiom:visible.selected_axiom,saved_focus:null}:data
   studyNavigationSchedule(runtime)
   return result
 }
-function studyNavigationChoose(runtime,layer,id){
+function studyNavigationChoose(runtime,layer,id,{preview=true}={}){
   if(!studyNavigationEligible(runtime.data)||runtime.readerView==='outline'||!runtime.renderNavigation||(runtime.data.reference&&!['ROUTE','READING'].includes(layer)))return false
   if(layer==='ROUTE'&&!studyNavigationRouteAvailable(runtime.data,id))return false
   if(layer==='READING'&&!studyNavigationState(runtime).readingReturn)return false
@@ -306,7 +330,7 @@ function studyNavigationChoose(runtime,layer,id){
   if(layer==='READING')request.returnStackKey=studyNavigationStackKey({...runtime.data,...state.readingReturn})
   if(layer==='ROUTE'&&state.desired)request.prerequisite=state.desired.layer==='ROUTE'?state.desired.prerequisite:state.desired
   if(state.desired?.key===request.key)return true
-  const snapshot=studyNavigationSnapshot(runtime,request)
+  const snapshot=preview?studyNavigationSnapshot(runtime,request):null
   if(!state.desired&&!state.inflight)studyNavigationRemember(runtime,studyNavigationActionTarget(runtime),runtime.data)
   state.desired=request
   if(snapshot){
@@ -314,7 +338,8 @@ function studyNavigationChoose(runtime,layer,id){
     // Only the exact reading stack is replayed; live bookmarks, menus and
     // callback state always come from the most recent authoritative payload.
     runtime.renderNavigation({...runtime.data,...snapshot,selected_axiom:null,saved_focus:null})
-  }else runtime.root.setAttribute('aria-busy','true')
+  }else if(!studyNavigationMatches(request,runtime.data))runtime.root.setAttribute('aria-busy','true')
+  else runtime.root.removeAttribute?.('aria-busy')
   studyNavigationSchedule(runtime)
   return true
 }
@@ -331,7 +356,7 @@ function studyNavigationVisibleRoutes(runtime){
   if(!bounds)return result
   const buttons=[...(root.querySelectorAll?.('[data-select-axiom],[data-ref-id]:not(.passage):not(.route-source-card)')||[]),...(root.querySelectorAll?.('[data-select-passage],.passage[data-ref-id],.route-source-card[data-ref-id]')||[])]
   for(const button of buttons){
-    if(button.disabled||button.hidden||button.closest?.('details:not([open])'))continue
+    if(button.disabled||button.hidden||button.closest?.('details:not([open])')||button.parentElement?.querySelector('.reader-no-routes'))continue
     const rect=button.getBoundingClientRect?.(),pane=button.closest?.('.window-body')?.getBoundingClientRect?.()
     if(!rect||!rect.width||!rect.height||rect.bottom<=Math.max(bounds.top,pane?.top??bounds.top)||rect.top>=Math.min(bounds.bottom,pane?.bottom??bounds.bottom)||rect.right<=bounds.left||rect.left>=bounds.right)continue
     const id=button.dataset.selectAxiom||button.dataset.selectPassage||button.dataset.refId
@@ -417,8 +442,8 @@ function reuseStudyDeskRender(runtime,component,signature){
   // Content revisions, explicit navigation and a remount still follow the
   // complete reconciliation path. Ordinary acknowledgements retain working
   // controls, observers, menus, selection, media and the current DOM in place.
-  if(!cleanup||runtime.renderSignature!==signature||runtime.pendingSlider||runtime.pendingLayer||
-    runtime.root.getAttribute?.('aria-busy')==='true')return null
+  const pendingRender=runtime.pendingSlider||runtime.pendingLayer||runtime.root.getAttribute?.('aria-busy')==='true'
+  if(!cleanup||runtime.renderSignature!==signature||(pendingRender&&!runtime.navigation?.desired))return null
   const refreshedOutline=refreshStudyDeskOutlineContext(runtime,data)
   runtime.api=studyNavigationAPI(runtime,component)
   runtime.data=data
@@ -476,6 +501,90 @@ function trackFitScale(width,padding,gap,widths){
   // Leave a pixel for fractional layout rounding; gaps stay at viewer scale.
   return Math.min(1,Math.max(.001,(width-padding-Math.max(0,widths.length-1)*gap-1)/total))
 }
+function installStudyPanePins(runtime){
+  const {root,data}=runtime,view=root.ownerDocument.defaultView
+  const strip=root.querySelector("[data-strip]")
+  if(!strip||!view?.CustomEvent||data?.studio_embed||data?.corpus_nested)return()=>{}
+  const frameWidth=()=>{
+    const style=view.getComputedStyle(strip)
+    return Math.round(strip.clientWidth+(parseFloat(style.marginInlineStart)||0)+(parseFloat(style.marginInlineEnd)||0))
+  }
+  const enabled=()=>["workspace","compare"].includes(data?.mode)&&!runtime.isRouting()&&
+    runtime.readerView!=="outline"&&root.dataset.originalExpanded!=="true"&&root.dataset.paneReading!=="true"&&
+    runtime.trackZoomState().mode==="read"&&frameWidth()>=960
+  const scope=JSON.stringify([data?.stack?.work?.id||"",data?.connection?.id||""])
+  const preferences=runtime.panePinPreferences||(runtime.panePinPreferences=new Map())
+  if(!preferences.has(scope))preferences.set(scope,{start:"source",end:""})
+  const pins=preferences.get(scope)
+  const eventScope=runtime.eventScope||""
+  const panes=()=>[...strip.children].filter(pane=>pane.matches(".desk-window[data-pane]"))
+  const unitKey=pane=>pane.dataset.compareReading||(pane.hasAttribute("data-reading-sheet")&&!pane.dataset.connectionBook&&!pane.dataset.connectionField?
+    `sheet:${paneLayerKey(pane)}`:pane.dataset.pane)
+  const candidates=()=>panes().filter(pane=>readingPaneAvailable(pane)&&pane.querySelector("[data-pane-pin]"))
+  const defaultSide=(pane,index,total)=>pane.dataset.pane==="source"?"start":
+    pane.dataset.layer==="WB"||index*2>=total?"end":"start"
+  const matches=event=>root.isConnected!==false&&(event.detail?.eventScope||"")===eventScope
+  const paint=(force=false)=>{
+    const all=panes(),available=candidates(),canPin=enabled()&&available.length>1
+    const start=canPin?available.find(pane=>unitKey(pane)===pins.start):null
+    const end=canPin?available.find(pane=>unitKey(pane)===pins.end):null
+    const views=all.map(pane=>{
+      const index=canPin?available.indexOf(pane):-1
+      const side=pane===start?"start":pane===end?"end":""
+      if(side)pane.setAttribute("data-pane-pinned",side)
+      else pane.removeAttribute("data-pane-pinned")
+      const preferred=side||defaultSide(pane,index,available.length)
+      const button=pane.querySelector("[data-pane-pin]")
+      if(button)paintPanePinControl(button,index>=0,Boolean(side),preferred)
+      if(index<0)return null
+      const accent=view.getComputedStyle(pane).getPropertyValue?.("--pane-accent")?.trim()||layerColor(pane.dataset.layer)
+      const name=pane.querySelector(".reader-full-title")?.textContent?.trim()||pane.querySelector(".window-titlebar strong")?.textContent?.trim()
+      const layer=({SOURCE:"Source",CH:"Chapter",CL:"Cluster",MC:"Macro",WB:"Whole Book"})[pane.dataset.layer]
+      const title=layer&&name&&!name.toLowerCase().startsWith(layer.toLowerCase())?`${layer} · ${name}`:name||layer||"Reading pane"
+      return {id:pane.dataset.pane,title,accent,side:preferred,pinned:Boolean(side)}
+    }).filter(Boolean)
+    strip.toggleAttribute("data-reader-pins",Boolean(start||end))
+    for(const [side,pane] of [["start",start],["end",end]]){
+      strip.toggleAttribute(`data-pins-${side}`,Boolean(pane))
+    }
+    if(start)strip.style.setProperty("--reader-pin-width-start",start.offsetWidth+"px")
+    if(end)strip.style.setProperty("--reader-pin-width-end",end.offsetWidth+"px")
+    const state={available:canPin,pinned:Boolean(start||end),eventScope,panes:views},key=JSON.stringify(state)
+    if(force||key!==runtime.panePinState){
+      runtime.panePinState=key
+      view.dispatchEvent(new view.CustomEvent("care:source-pin-state",{detail:state}))
+    }
+  }
+  const query=event=>{if(matches(event)){event.preventDefault();paint(true)}}
+  const togglePane=pane=>{
+    if(!pane||!enabled())return false
+    const available=candidates(),index=available.indexOf(pane)
+    if(available.length<2||index<0)return false
+    const key=unitKey(pane),previous=pane.getAttribute("data-pane-pinned"),left=strip.scrollLeft
+    if(previous)pins[previous]=""
+    else pins[defaultSide(pane,index,available.length)]=key
+    paint()
+    strip.scrollLeft=left
+    runtime.focus(pane.dataset.pane)
+    runtime.queueThreads?.()
+    return true
+  }
+  const toggle=event=>{
+    if(!matches(event))return
+    if(togglePane(panes().find(pane=>pane.dataset.pane===(event.detail?.paneId||"source"))))event.preventDefault()
+  }
+  runtime.togglePanePin=togglePane
+  runtime.paintPanePins=paint
+  view.addEventListener("care:query-source-pin",query)
+  view.addEventListener("care:toggle-source-pin",toggle)
+  paint()
+  return()=>{
+    runtime.togglePanePin=null
+    runtime.paintPanePins=null
+    view.removeEventListener("care:query-source-pin",query)
+    view.removeEventListener("care:toggle-source-pin",toggle)
+  }
+}
 function setupTrackZoom(runtime){
   const root=runtime.root,view=root.ownerDocument.defaultView
   runtime.trackZoomStates=new Map()
@@ -485,6 +594,7 @@ function setupTrackZoom(runtime){
     return runtime.trackZoomStates.get(key)
   }
   runtime.applyTrackZoom=()=>{
+    runtime.paintPanePins?.()
     const strip=root.querySelector("[data-strip]")
     if(!strip?.clientWidth)return
     const panes=[...strip.querySelectorAll(":scope > .desk-window")].filter(pane=>!pane.hidden)
@@ -658,6 +768,52 @@ function setupSliderArrows(runtime){
     cleanup(){listeners.forEach(([host,listen])=>host.removeEventListener(changed,listen));view?.removeEventListener('storage',storage)}
   }
 }
+const AXIOM_DETAIL_OPTIONS=[['always','Always show'],['compact','Compact'],['selected','Selected only'],['hidden','Hide all']]
+const SHEET_TITLE_OPTIONS=[['cream','Cream italic'],['layer','Layer colour'],['capitals','Centred capitals']]
+function readerDisplayControls(){
+  const options=choices=>choices.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')
+  return `<label class="reader-display-choice"><span>Sheet titles</span><select aria-label="Sheet titles" data-sheet-titles-style>${options(SHEET_TITLE_OPTIONS)}</select></label><label class="reader-display-choice"><span>Axiom details</span><select aria-label="Axiom codes" data-axiom-details-mode>${options(AXIOM_DETAIL_OPTIONS)}</select></label><button type="button" class="title-view-toggle" data-axiom-focus-toggle aria-pressed="false" title="Gently soften the surrounding text while reading a selected axiom or passage"><span>Focus selection</span><span class="title-view-switch" aria-hidden="true"></span></button>`
+}
+function setupReaderDisplayPreferences(runtime){
+  const {root}=runtime,view=root.ownerDocument.defaultView
+  const key='care-axiom-reading-v1',changed='care-axiom-reading-change'
+  const validChoice=(choices,value)=>choices.some(([id])=>id===value)?value:choices[0][0]
+  let preferences={details:'always',focus:false,titles:SHEET_TITLE_OPTIONS[0][0]}
+  const read=()=>{
+    try{return JSON.parse(studyDeskStorage(root)?.getItem(key)??'{}')||{}}
+    catch(_){return preferences}
+  }
+  const paint=(value={},persist=false)=>{
+    const details=validChoice(AXIOM_DETAIL_OPTIONS,value.details),titles=validChoice(SHEET_TITLE_OPTIONS,value.titles)
+    const focus=value.focus===true
+    const layoutChanged=root.dataset.axiomDetails!==details||root.dataset.sheetTitles!==titles
+    const restore=root.dataset.axiomDetails&&layoutChanged?titleViewReadingAnchors(root):null
+    preferences={details,focus,titles}
+    root.dataset.axiomDetails=details;root.dataset.axiomFocus=String(focus);root.dataset.sheetTitles=titles
+    const detailsSelect=root.querySelector('[data-axiom-details-mode]'),titlesSelect=root.querySelector('[data-sheet-titles-style]')
+    if(detailsSelect)detailsSelect.value=details
+    if(titlesSelect)titlesSelect.value=titles
+    root.querySelector('[data-axiom-focus-toggle]')?.setAttribute('aria-pressed',String(focus))
+    restore?.()
+    if(restore)runtime.queueThreads?.()
+    if(runtime.workspaceMenuRegistration)contextMenus(view)?.refresh()
+    if(!persist)return
+    try{studyDeskStorage(root)?.setItem(key,JSON.stringify(preferences))}catch(_){}
+    if(root.dataset.ephemeralWorkspace!=='true'&&view?.CustomEvent)view.dispatchEvent(new view.CustomEvent(changed,{detail:preferences}))
+  }
+  const change=event=>{
+    const select=event.target
+    if(select?.matches?.('[data-axiom-details-mode]'))paint({...preferences,details:select.value},true)
+    if(select?.matches?.('[data-sheet-titles-style]'))paint({...preferences,titles:select.value},true)
+  }
+  const sync=event=>{if(root.dataset.ephemeralWorkspace!=='true')paint(event.detail)}
+  const storage=event=>{if(root.dataset.ephemeralWorkspace!=='true'&&(event.key===key||event.key===null))paint(read())}
+  return {
+    toggle:()=>paint({...preferences,focus:!preferences.focus},true),
+    attach(){root.addEventListener('change',change);view?.addEventListener(changed,sync);view?.addEventListener('storage',storage);paint(read())},
+    cleanup(){root.removeEventListener('change',change);view?.removeEventListener(changed,sync);view?.removeEventListener('storage',storage)},
+  }
+}
 function readerViewOptions({showZoom=true,showAppearance=true,showBeautifulText=true,shortcuts='book'}={}){
   const text='<span class="desk-menu-heading">Text size</span><div class="desk-text-size" aria-label="Reading text size"><button type="button" data-text-size="-1" aria-label="Make text smaller">A−</button><button type="button" data-text-size="1" aria-label="Make text larger">A+</button></div>'
   const zoom=showZoom?'<span class="desk-menu-heading">Pane zoom</span>'+trackZoomControls():''
@@ -665,7 +821,7 @@ function readerViewOptions({showZoom=true,showAppearance=true,showBeautifulText=
   const arrows=sliderArrowsControl()
   const rows=[['← / →','Select the nearest axiom or passage in the pane to either side'],['↑ / ↓','Previous or next axiom or passage'],['Home / End','First or last visible axiom'],['Tab to Routes','Follow the selected axiom'],['[ / ]','Previous or next pane'],['Scroll sideways','Move between panes'],['Drag a pane edge','Resize a pane']]
   if(shortcuts==='lateral')rows.push(['− / + on a pane','Fold or unfold'],['Tab · Enter','Move to and use controls'])
-  return titleViewControl()+(showBeautifulText?beautifulTextControl():'')+connectionViewControl()+text+zoom+appearance+vibrantViewControl()+`<div class="desk-menu-rule"></div>${toolbarLabelsControl()}${arrows}<button type="button" class="desk-tab" data-reader-shortcuts aria-expanded="false"><span>Shortcuts & controls</span><span class="desk-submenu-arrow" aria-hidden="true">⌨</span></button><div class="desk-shortcut-list" data-reader-shortcut-list hidden>${rows.map(([key,label])=>`<div><kbd>${esc(key)}</kbd><span>${esc(label)}</span></div>`).join('')}</div>`
+  return titleViewControl()+readerDisplayControls()+(showBeautifulText?beautifulTextControl():'')+connectionViewControl()+text+zoom+appearance+vibrantViewControl()+`<div class="desk-menu-rule"></div>${toolbarLabelsControl()}${arrows}<button type="button" class="desk-tab" data-reader-shortcuts aria-expanded="false"><span>Shortcuts & controls</span><span class="desk-submenu-arrow" aria-hidden="true">⌨</span></button><div class="desk-shortcut-list" data-reader-shortcut-list hidden>${rows.map(([key,label])=>`<div><kbd>${esc(key)}</kbd><span>${esc(label)}</span></div>`).join('')}</div>`
 }
 function readingDownloadControls(data){
   if(!data?.reading_downloads_available)return ''
@@ -695,8 +851,10 @@ function readerMenuBar(data,tabs,options={}){
   const studioFilter=data?.studio_axiom_draft_counts?`<button type="button" class="desk-tab" data-studio-all-filter aria-pressed="false" title="Filter eligible panes in this reading" hidden>${studioFilterIcon}<span>Studio-linked readings only</span><span data-studio-all-filter-state aria-hidden="true"></span></button>`:''
   const view=options.view??(`<span class="desk-menu-heading">Reading view</span>${data?.outline_available?outlineViewControl():'<span class="desk-menu-empty">Normal reading</span>'}`+routeView+readerViewOptions({...options,showZoom:options.showZoom??!(isRouteReference(data?.reference)||data?.connection?.reference)}))
   const editSource=options.file==null&&!data?.studio_book_file&&!data?.corpus_sheet&&!data?.corpus_build&&!isRouteReference(data?.reference)&&!data?.connection?.reference?readingSourceEditControl(data?.stack?.active_chapter):''
-  const fileActions=editSource+(data?.write_beside_available?'<button type="button" class="desk-tab" data-write-beside-section>Write beside this section</button>':'')+(data?.send_library_book_available&&data?.stack?.work?.id?'<button type="button" class="desk-tab" data-send-reading-book aria-haspopup="dialog">Send book…</button>':'')
-  return `<div class="desk-reader-controls" role="group" aria-label="CARE reading menus">${readerMenu('book','File',fileActions+(fileActions?'<div class="desk-menu-rule"></div>':'')+readingFileControls(data)+book)}${readerMenu('navigate','Go',navigate)}${readerMenu('connections','Connections',connections||'<span class="desk-menu-empty">No connected readings available.</span>')}${readerMenu('view','View',portraitViews+studioFilter+view)}<section class="desk-menu-panel desk-layer-menu" data-reader-layers-panel role="dialog" aria-label="Reading layers" hidden>${connectionTabRail(tabs,data)}</section></div>`
+  const lineage=data?.lineage_available&&data?.stack?.work?.id?`<button type="button" class="desk-tab" data-open-reading-lineage><svg viewBox="0 0 20 20" aria-hidden="true">${lineageMenuIcon}</svg><span>Open in CARE Lineage</span></button>`:''
+  const fileActions=lineage+editSource+(data?.write_beside_available?'<button type="button" class="desk-tab" data-write-beside-section>Write beside this section</button>':'')+(data?.send_library_book_available&&data?.stack?.work?.id?'<button type="button" class="desk-tab" data-send-reading-book aria-haspopup="dialog">Send book…</button>':'')
+  const routeLayout=options.routeLayout?`<span class="desk-menu-heading">Route layout</span>${options.routeLayout}<div class="desk-menu-rule"></div>`:''
+  return `<div class="desk-reader-controls" role="group" aria-label="CARE reading menus">${readerMenu('book','File',fileActions+(fileActions?'<div class="desk-menu-rule"></div>':'')+routeLayout+readingFileControls(data)+book)}${readerMenu('navigate','Go',navigate)}${readerMenu('connections','Connections',connections||'<span class="desk-menu-empty">No connected readings available.</span>')}${readerMenu('view','View',portraitViews+studioFilter+view)}<section class="desk-menu-panel desk-layer-menu" data-reader-layers-panel role="dialog" aria-label="Reading layers" hidden>${connectionTabRail(tabs,data)}</section></div>`
 }
 function portraitMenuAction(runtime,event){
   const control=event.target.closest('[data-portrait-open]');if(!control)return false
@@ -756,6 +914,7 @@ function watchReaderRouteLayout(runtime){
 function setupReaderMenus(runtime){
   const root=runtime.root,doc=root.ownerDocument,view=doc.defaultView
   const sliderArrows=setupSliderArrows(runtime)
+  const axiomReading=setupReaderDisplayPreferences(runtime)
   const paintToolbarLabels=runtime.paintToolbarLabels=()=>{
     const button=root.querySelector('[data-care-toolbar-labels-toggle]');if(!button)return
     const visible=view?.careToolbarLabelsVisible
@@ -853,6 +1012,7 @@ function setupReaderMenus(runtime){
       return
     }
     if(event.target.closest?.('[data-care-slider-arrows-toggle]')){sliderArrows.toggle();return}
+    if(event.target.closest?.('[data-axiom-focus-toggle]')){axiomReading.toggle();return}
     const shortcuts=event.target.closest?.('[data-reader-shortcuts]')
     if(shortcuts){const list=shortcuts.parentElement.querySelector('[data-reader-shortcut-list]');if(list){list.hidden=!list.hidden;shortcuts.setAttribute('aria-expanded',String(!list.hidden));runtime.positionReaderMenu()}return}
     const layers=event.target.closest?.('[data-reader-layers]')
@@ -902,9 +1062,18 @@ function setupReaderMenus(runtime){
     runtime.closeReaderMenu()
   }
   const wheel=event=>{if(runtime.readerMenu?.panel.contains(event.target))event.stopPropagation()}
-  runtime.attachReaderMenus=()=>{runtime.stopReaderRouteLayout?.();runtime.stopReaderRouteLayout=watchReaderRouteLayout(runtime);root.addEventListener('click',click);root.addEventListener('pointerover',hover);doc.addEventListener('pointerdown',outside,true);doc.addEventListener('focusin',outside,true);view?.addEventListener('resize',runtime.positionReaderMenu);view?.addEventListener('care-toolbar-labels-changed',paintToolbarLabels);paintToolbarLabels();sliderArrows.attach();root.addEventListener('wheel',wheel,true)}
+  const closeForCompanion=()=>{runtime.readerMenuRestore=null;runtime.closeReaderMenu()}
+  runtime.attachReaderMenus=()=>{runtime.stopReaderRouteLayout?.();runtime.stopReaderRouteLayout=watchReaderRouteLayout(runtime);root.addEventListener('click',click);root.addEventListener('pointerover',hover);doc.addEventListener('pointerdown',outside,true);doc.addEventListener('focusin',outside,true);doc.addEventListener('care:library-companion-open',closeForCompanion);view?.addEventListener('resize',runtime.positionReaderMenu);view?.addEventListener('care-toolbar-labels-changed',paintToolbarLabels);paintToolbarLabels();sliderArrows.attach();axiomReading.attach();root.addEventListener('wheel',wheel,true)}
   runtime.restoreReaderMenu=()=>{const saved=runtime.readerMenuRestore;runtime.readerMenuRestore=null;if(saved&&saved.workId===String(runtime.data?.stack?.work?.id||'')){const button=root.querySelector(`[data-reader-menu="${saved.id}"]`);if(button){runtime.openReaderMenu(button);if(saved.layers){const anchor=root.querySelector('[data-reader-layers]');if(anchor)runtime.openReaderLayers(anchor)}}}}
-  runtime.cleanupReaderMenus=()=>{runtime.stopReaderRouteLayout?.();runtime.stopReaderRouteLayout=null;runtime.readerMenuRestore=runtime.readerMenu?{id:runtime.readerMenu.button.dataset.readerMenu,workId:String(runtime.data?.stack?.work?.id||''),layers:Boolean(runtime.readerLayers)}:null;runtime.closeReaderMenu({children:false});root.removeEventListener('click',click);root.removeEventListener('pointerover',hover);doc.removeEventListener('pointerdown',outside,true);doc.removeEventListener('focusin',outside,true);view?.removeEventListener('resize',runtime.positionReaderMenu);view?.removeEventListener('care-toolbar-labels-changed',paintToolbarLabels);sliderArrows.cleanup();root.removeEventListener('wheel',wheel,true)}
+  runtime.cleanupReaderMenus=()=>{runtime.stopReaderRouteLayout?.();runtime.stopReaderRouteLayout=null;runtime.readerMenuRestore=runtime.readerMenu?{id:runtime.readerMenu.button.dataset.readerMenu,workId:String(runtime.data?.stack?.work?.id||''),layers:Boolean(runtime.readerLayers)}:null;runtime.closeReaderMenu({children:false});root.removeEventListener('click',click);root.removeEventListener('pointerover',hover);doc.removeEventListener('pointerdown',outside,true);doc.removeEventListener('focusin',outside,true);doc.removeEventListener('care:library-companion-open',closeForCompanion);view?.removeEventListener('resize',runtime.positionReaderMenu);view?.removeEventListener('care-toolbar-labels-changed',paintToolbarLabels);sliderArrows.cleanup();axiomReading.cleanup();root.removeEventListener('wheel',wheel,true)}
+}
+
+function setWorkspaceMenuOwnership(runtime, managed) {
+  // Streamlit mounts the tab strip and reading desk independently. A managed
+  // desk keeps its local headings hidden throughout that handoff.
+  runtime.workspaceMenuOwned = managed
+  if (managed || runtime.workspaceMenuAnchors) runtime.root.dataset.workspaceMenus = ''
+  else delete runtime.root.dataset.workspaceMenus
 }
 
 function mountWorkspaceReaderMenus(runtime, scope) {
@@ -989,8 +1158,7 @@ function registerWorkspaceReaderMenus(runtime, scope, bridge) {
       if (runtime.workspaceMenuAnchors === anchors) return
       runtime.closeReaderMenu()
       runtime.workspaceMenuAnchors = anchors
-      if (anchors) root.dataset.workspaceMenus = ''
-      else delete root.dataset.workspaceMenus
+      setWorkspaceMenuOwnership(runtime, runtime.workspaceMenuOwned)
     },
   })
   let currentBar = toolbar()
@@ -1128,6 +1296,7 @@ function bookmarkMenu(data,focused){
 }
 
 const etchedRouteIcon=()=>'<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v4c0 3 8 1 8 5v3M6 8v8"/><circle cx="6" cy="3" r="1.4"/><circle cx="6" cy="17" r="1.4"/><circle cx="14" cy="17" r="1.4"/></svg><span class="reader-action-tip" aria-hidden="true">Routes</span>'
+const noRoutesMark='<span class="reader-no-routes" role="img" aria-label="No routes" title="No routes"></span>'
 function bookmarkableAxioms(data){
   const targets=new Map(),work=String(data?.stack?.work?.id||"")
   if(!work)return targets
@@ -1211,7 +1380,9 @@ function setupAxiomStudioUses(runtime){
     if(runtime.data?.studio_embed){
       const view=runtime.root.ownerDocument.defaultView
       if(view?.CustomEvent){
-        const inspect=new view.CustomEvent("care-reference-select",{cancelable:true,detail:{event_scope:runtime.eventScope||"",kind,id,scope,open:true,surface:"writing_uses"}})
+        const detail={kind,id,scope,open:true,surface:"writing_uses"}
+        if(runtime.eventScope)detail.event_scope=runtime.eventScope
+        const inspect=new view.CustomEvent("care-reference-select",{cancelable:true,detail})
         view.dispatchEvent(inspect)
         if(inspect.defaultPrevented)return
       }
@@ -1492,12 +1663,14 @@ function decorateReadingActions(runtime){
     if(studioPlacement)studioPlacements.push(studioPlacement)
     if(runtime.data?.reading_bookmarks_available===false)return
     if(axiom.closest("[data-connection-book],[data-connection-field]"))return
-    const target=targets.get(id),row=axiom.closest(".axiom-row")
+    const target=runtime.axiomBookmarkTarget?runtime.axiomBookmarkTarget(axiom):targets.get(id)
+    const row=axiom.closest(".axiom-row")
     if(!row||!target)return
-    const active=favourites.has(id),label=`${active?"Remove saved axiom":"Save axiom"} · ${id}`
+    const active=target.active??favourites.has(id),label=`${active?"Remove saved axiom":"Save axiom"} · ${id}`
     let button=row.querySelector("[data-favourite-axiom]")
     if(!button){button=root.ownerDocument.createElement("button");button.type="button";button.classList.add("reader-axiom-mark");button.setAttribute("data-favourite-axiom",id);button.innerHTML=bookmarkIcon();row.append(button)}
     button.setAttribute("aria-pressed",String(active));button.setAttribute("aria-label",label);button.title=label
+    if(target.scope)button.dataset.compareAxiomBookmark=`${target.scope}|${id}`
     row.classList.add("reader-has-mark");row.classList.toggle("reader-axiom-saved",active)
   })
   placeAxiomStudioUses(runtime,studioPlacements)
@@ -1531,6 +1704,16 @@ function setupAxiomFavourites(runtime){
   }
 }
 
+function readingFocusBounds(row,source){
+  const copy=row.querySelector(source?".passage-text":".axiom-text")||row
+  const box=copy.getBoundingClientRect()
+  if(box.height)return box
+  // Typeset passage wrappers use display:contents, so measure their prose.
+  const range=copy.ownerDocument?.createRange?.()
+  range?.selectNodeContents(copy)
+  const text=range?.getBoundingClientRect()
+  return text?.height?text:row.getBoundingClientRect()
+}
 function applySavedPaneFocus(runtime){
   const incoming=runtime.data?.saved_focus,stack=runtime.data?.stack
   if(incoming)runtime.pendingPassageFocus=incoming.passage_id?incoming:null
@@ -1561,23 +1744,32 @@ function applySavedPaneFocus(runtime){
   }
   if(pane.classList?.contains("care-pane-minimized"))pane.querySelector('[data-pane-control="minimize"]')?.click()
   if(row&&!body.clientHeight)return false
-  runtime.savedFocusToken=token
-  runtime.pendingPassageFocus=null
+  if(request.centre_edges){
+    const bounds=strip.getBoundingClientRect()
+    const width=pane.getBoundingClientRect().width/readerLayoutScale(strip,bounds)
+    // Enough scrollable space to centre even the first or last pane.
+    strip.style.paddingInline=`max(.55rem, calc((100% - ${width}px) / 2))`
+  }
   runtime.focus(source?"source":unitId)
   if(row){
     const section=row.closest("details");if(section)section.open=true
+    runtime.selectedAxiom={work_id:String(request.work_id),unit_id:unitId,...(source?{passage_id:passageId}:{axiom_id:axiomId})}
+    if(source)row.dataset.readingArrival=""
     if(source&&row.dataset.beautifulFolded!==undefined){
       row.dataset.beautifulCompact="false";row.dataset.beautifulOpeningFoldable="false";runtime.paintBeautifulText?.()
     }
-    runtime.selectedAxiom={work_id:String(request.work_id),unit_id:unitId,...(source?{passage_id:passageId}:{axiom_id:axiomId})}
+    const text=readingFocusBounds(row,source)
+    if(!text.height)return false
     runtime.clearedSelectionContext=null
     runtime.paintSelection?.()
-    const bounds=body.getBoundingClientRect(),text=(row.querySelector(source?".passage-text":".axiom-text")||row).getBoundingClientRect(),scale=readerLayoutScale(body,bounds)
+    const bounds=body.getBoundingClientRect(),scale=readerLayoutScale(body,bounds)
     // Move only the pane's vertical scroll; keep the desk and draft in place.
     body.scrollTop+=(text.top-bounds.top)/scale+Math.min(text.height/scale,body.clientHeight*.8)/2-body.clientHeight/2
     row.focus({preventScroll:true})
     runtime.viewerSelectionPending=true;runtime.onViewerReady?.()
   }
+  runtime.savedFocusToken=token
+  runtime.pendingPassageFocus=null
   return true
 }
 function setupPaneBookmarks(runtime){
@@ -1636,25 +1828,32 @@ function setupPaneBookmarks(runtime){
   runtime.cleanupPaneBookmarks=()=>{const saved=runtime.bookmarkMenu?.workId;runtime.closeBookmarkMenu();runtime.bookmarkMenuRestore=saved||null;doc.removeEventListener("pointerdown",outside,true);doc.removeEventListener("focusin",outside,true);view?.removeEventListener("resize",runtime.positionBookmarkMenu);root.removeEventListener("scroll",runtime.positionBookmarkMenu,true)}
 }
 
+function canSwitchSheetBuilds(data){
+  return data?.mode==="workspace"&&!data.studio_embed&&!data.studio_book_file&&!data.corpus_nested&&!data.corpus_sheet&&!data.corpus_build&&!data.connection?.reference
+}
+function sheetBuildVersionChoices(unit){
+  const choices=arr(unit?.sheet_build_versions).filter(option=>option.work_id)
+  return choices.some(option=>!option.current)?choices:[]
+}
+const sheetVersionHeading=(choices,readingModes=false)=>choices.length||readingModes?"Language & versions":"Language & translation"
 function activeTranslationSheet(data,focused){
   if(data?.studio_book_file||isRouteReference(data?.reference))return null
   const chapter=data?.stack?.active_chapter
   if(focused==="source"&&chapter?.source_versions&&arr(chapter.source_versions.options).length)return sourceTranslationSheet(chapter)
   const unit=arr(data?.stack?.care_path).find(row=>String(row.id)===String(focused))
   if(!unit||!["CH","CL","MC","WB"].includes(String(unit.type).toUpperCase()))return null
-  const versions=unit.sheet_versions
-  return versions&&arr(versions.options).length?unit:null
+  return arr(unit.sheet_versions?.options).length||canSwitchSheetBuilds(data)?unit:null
 }
 function sourceTranslationSheet(chapter){return {id:chapter.raw_unit_id,type:"SOURCE",title:chapter.title,sheet_versions:chapter.source_versions}}
-function sheetVersionTrigger(unit,{pane=false}={}){
-  if(!unit?.sheet_versions||!arr(unit.sheet_versions.options).length)return ""
-  const versions=unit.sheet_versions,current=arr(versions.options).find(option=>String(option.id)===String(versions.selected_id))
-  const languages=new Set(arr(versions.options).filter(option=>option.available!==false).map(option=>String(option.language_code||"").toLowerCase()).filter(Boolean))
-  const hasQuotationReading=arr(versions.options).some(option=>option.available!==false&&option.translate_quotations===true)
-  if(pane&&languages.size<2&&!hasQuotationReading)return ""
-  const label='Language & translation · '+(unit.identity?.title||unit.title||unit.id),code=String(current?.language_code||"").toUpperCase()
-  const content=pane?`${esc(code)}<span aria-hidden="true">⌄</span>`:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M9 3v2M5 5c1 6 5 9 9 11M13 5c-1 6-5 9-10 12M14 21l4-10 4 10M15.5 17h5"/></svg>'
-  return `<button type="button" class="${pane?'pane-language':'desk-tab desk-sheet-version'}" data-sheet-version-menu="${esc(unit.id)}" aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(label)}" title="${esc(label)}">${content}</button>`
+function sheetVersionTrigger(unit,{pane=false,allowSingle=false,readingModes=false,buildChoices=sheetBuildVersionChoices(unit)}={}){
+  const versions=unit?.sheet_versions,options=arr(versions?.options)
+  if(!unit||!options.length&&!buildChoices.length&&!readingModes)return ""
+  const languages=new Set(options.filter(option=>option.available!==false).map(option=>String(option.language_code||"").toLowerCase()).filter(Boolean))
+  const hasQuotationReading=options.some(option=>option.available!==false&&option.translate_quotations===true)
+  if(pane&&!allowSingle&&languages.size<2&&!hasQuotationReading&&!buildChoices.length)return ""
+  const label=sheetVersionHeading(buildChoices,readingModes)+' · '+(unit.identity?.title||unit.title||unit.id)
+  const content=pane?'':'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M9 3v2M5 5c1 6 5 9 9 11M13 5c-1 6-5 9-10 12M14 21l4-10 4 10M15.5 17h5"/></svg>'
+  return `<button type="button" class="${pane?'pane-language':'desk-tab desk-sheet-version'}" data-sheet-version-menu="${esc(unit.id)}"${readingModes?" data-version-mode-entry":""} aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(label)}" title="${esc(label)}">${content}</button>`
 }
 const translationLanguages=(versions,translateQuotations=false)=>arr(versions?.[translateQuotations?"quotation_language_options":"language_options"])
 const translationOptionsMarkup=(languages,selected)=>languages.map(option=>`<option value="${esc(option.code)}"${String(option.code)===String(selected)?" selected":""}>${esc(option.label||option.code)}</option>`).join("")
@@ -1666,6 +1865,38 @@ function setQuotationTranslationPolicy(menu,versions,translateQuotations,{langua
   if(checkbox)checkbox.checked=translateQuotations
   input.innerHTML=translationOptionsMarkup(languages,selected);input.value=selected;input.disabled=disabled
   if(button)button.disabled=disabled
+}
+function paneTranslationState(runtime,unit){
+  const data=runtime.data||{},workId=String(data.stack?.work?.id||"")
+  if(runtime.pendingPaneTranslation?.nonce===data.version_action_result)runtime.pendingPaneTranslation=null
+  const pending=runtime.pendingPaneTranslation,feedback=data.pane_translation_feedback
+  const samePane=pending?.work_id===workId&&pending?.unit_id===String(unit.id)
+  const message=pending
+    ?(samePane?"Translating this pane. The saved reading will appear under Read in.":"Another pane translation is in progress.")
+    :feedback?.work_id===workId&&feedback.unit_id===String(unit.id)&&feedback.nonce===data.version_action_result
+      ?String(feedback.message||""):""
+  return {busy:Boolean(pending),message}
+}
+function sheetBuildVersionPicker(choices,workId,canCompare,{adding=false}={}){
+  const eligible=choices.filter(option=>option.available===true).length
+  const compareControl=canCompare&&eligible>1?`<button type="button" data-compare-build-mode aria-expanded="false">Compare…</button>`:""
+  const rows=choices.map(option=>{
+    const id=String(option.work_id),current=id===workId,available=option.available===true
+    const name=option.model_label||option.version_label||option.label||id
+    const label=option.version_label||option.label||"",detail=[name===label?"":label,current?"Current":option.archived?"Archived":!available?"Matching sheet unavailable":""].filter(Boolean).join(" · ")
+    const date=String(option.run_at||option.added_at||option.created_at||""),timestamp=Date.parse(date)
+    const time=Number.isFinite(timestamp)?`<time datetime="${esc(date)}" title="${option.run_at?"Run date":"Added date"}">${esc(new Date(timestamp).toLocaleDateString("en-GB",{timeZone:"UTC",day:"numeric",month:"short",year:"numeric"}))}</time>`:""
+    return `<button type="button" class="sheet-build-version-row" data-open-sheet-build="${esc(id)}" data-build-available="${available}" data-build-provider="${esc(option.provider||"")}"${current?' aria-current="true"':''}${adding?' aria-pressed="false"':''}${!available||current?" disabled":""}><span class="sheet-build-version-mark" aria-hidden="true">${option.provider_mark_html||""}</span><span class="sheet-build-version-name"><strong>${esc(name)}</strong>${detail?`<small>${esc(detail)}</small>`:""}</span>${time}<span class="sheet-build-version-check" aria-hidden="true"></span></button>`
+  }).join("")
+  if(adding)return `<section class="sheet-build-version-picker" aria-label="Versions to add" data-comparing="true"><div class="sheet-build-version-list">${rows}</div><div class="sheet-build-version-footer"><span data-compare-add-count aria-live="polite"></span><button type="button" data-compare-reading-action="add_readings" disabled>Add selected</button></div></section>`
+  const footer=compareControl?`<div class="sheet-build-version-footer" hidden><span data-compare-build-count aria-live="polite"></span><button type="button" data-compare-build-open disabled>Compare selected</button></div>`:""
+  return `<section class="sheet-build-version-picker" aria-label="Book versions"><div class="sheet-build-version-heading"><strong>Book versions</strong>${compareControl}</div><div class="sheet-build-version-list">${rows}</div>${footer}</section>`
+}
+function compareSheetVersionActions({canClose,choices}){
+  const close=canClose?'<button type="button" data-compare-reading-action="close_reading">Close this pane</button>':""
+  const open=canClose?"Open this version in Library":"Back to Library with this pane"
+  const add=choices===null?"":`<details class="sheet-compare-versions" data-compare-add-versions><summary>Add versions…</summary>${choices.length?sheetBuildVersionPicker(choices,"",false,{adding:true}):"<small>All available versions are open.</small>"}</details>`
+  return `<div class="sheet-reading-modes" role="group" aria-label="Comparison pane">${close}<button type="button" data-compare-reading-action="open_reading">${open}</button></div>${add}`
 }
 function sheetVersionControl(unit,stack){
   const versions=unit.sheet_versions,options=arr(versions?.options)
@@ -1682,30 +1913,35 @@ function setupSheetVersionMenu(runtime){
     Object.assign(popup.element.style,{width:width+"px",left:Math.max(8,Math.min(bounds.width-width-8,anchor.right-bounds.left-width))+"px",top:top+"px",maxHeight:Math.max(80,bounds.height-top-8)+"px"})
   }
   runtime.openSheetVersionMenu=(anchor,{restore=false}={})=>{
-    const unit=activeTranslationSheet(runtime.data,runtime.focused)
+    const pane=anchor?.closest?.(".desk-window[data-pane]")
+    const referencedPane=pane?.dataset.pane==="source"?"source":anchor?.dataset.sheetVersionMenu
+    const unit=runtime.translationUnit?.(anchor)??activeTranslationSheet(runtime.data,pane?referencedPane:runtime.focused)
     if(!unit||String(unit.id)!==anchor?.dataset.sheetVersionMenu)return
     const same=runtime.sheetVersionPopover?.anchor===anchor;runtime.closeSheetVersionMenu();if(same&&!restore)return
     runtime.closeBuildVersionMenu?.();runtime.closeConnectionDiscovery?.()
-    const element=doc.createElement("section");element.className="build-version-menu sheet-version-popover";element.setAttribute("role","dialog");element.setAttribute("aria-label",`Language & translation · ${unit.identity?.title||unit.title||unit.id}`);element.innerHTML=sheetVersionControl(unit,runtime.data.stack,{canTranslateBook:runtime.data.book_translation_available})
-    root.append(element);runtime.sheetVersionPopover={anchor,element,id:String(unit.id),workId:String(runtime.data.stack.work.id)};anchor.setAttribute("aria-expanded","true");runtime.positionSheetVersionMenu()
-    if(!restore)element.querySelector("[data-sheet-version]")?.focus({preventScroll:true})
+    const canSwitch=canSwitchSheetBuilds(runtime.data)&&unit.type!=="SOURCE",availableOnly=runtime.data.mode==="compare",readingModes=canSwitch||availableOnly,buildChoices=canSwitch?sheetBuildVersionChoices(unit):[]
+    const stack=runtime.translationStack?.(anchor)||runtime.data.stack,compareActions=runtime.compareSheetActionsFor?.(anchor)
+    const element=doc.createElement("section");element.className="build-version-menu sheet-version-popover";if(readingModes)element.setAttribute("data-version-mode-entry","");element.setAttribute("role","dialog");element.setAttribute("aria-label",`${sheetVersionHeading(buildChoices,readingModes)} · ${unit.identity?.title||unit.title||unit.id}`);element.innerHTML=sheetVersionControl(unit,stack,{canTranslateBook:runtime.data.book_translation_available,availableOnly,canCompare:runtime.data.compare_available,readingModes,buildChoices,compareActions,...paneTranslationState(runtime,unit)})
+    root.append(element);runtime.sheetVersionPopover={anchor,element,id:String(unit.id),workId:String(stack.work.id),pane:referencedPane&&Boolean(pane)?referencedPane:""};anchor.setAttribute("aria-expanded","true");runtime.positionSheetVersionMenu()
+    if(!restore)(element.querySelector("[data-sheet-version]")||element.querySelector("[data-compare-reading-action='open_reading'],[data-open-sheet-build]:not(:disabled),[data-sheet-reading-mode],[data-compare-return-reading]"))?.focus({preventScroll:true})
   }
   runtime.paintSheetVersionControl=()=>{
     const slot=root.querySelector("[data-sheet-version-slot]");if(!slot)return
-    const unit=activeTranslationSheet(runtime.data,runtime.focused),markup=sheetVersionTrigger(unit)
-    if(runtime.sheetVersionPopover&&(runtime.sheetVersionPopover.id!==String(unit?.id)||runtime.sheetVersionPopover.workId!==String(runtime.data?.stack?.work?.id)))runtime.closeSheetVersionMenu()
+    const unit=activeTranslationSheet(runtime.data,runtime.focused),readingModes=canSwitchSheetBuilds(runtime.data)&&unit?.type!=="SOURCE",markup=sheetVersionTrigger(unit,{readingModes,buildChoices:readingModes?sheetBuildVersionChoices(unit):[]})
+    const popup=runtime.sheetVersionPopover
+    if(popup&&(popup.workId!==String(runtime.data?.stack?.work?.id)||(!popup.pane&&popup.id!==String(unit?.id))))runtime.closeSheetVersionMenu()
     if(slot.innerHTML!==markup&&!runtime.sheetVersionPopover)slot.innerHTML=markup
     const saved=runtime.pendingSheetVersionMenu;runtime.pendingSheetVersionMenu=null
     if(saved&&unit&&saved.id===String(unit.id)&&saved.workId===String(runtime.data.stack.work.id)){
       const anchor=slot.querySelector("[data-sheet-version-menu]");runtime.openSheetVersionMenu(anchor,{restore:true})
       const popup=runtime.sheetVersionPopover?.element,input=popup?.querySelector("[data-translation-language]")
-      if(saved.translateQuotations&&popup?.querySelector("[data-translate-quotations]"))setQuotationTranslationPolicy(popup,unit.sheet_versions,true,{language:saved.language})
+      if(saved.translateQuotations&&popup?.querySelector("[data-translate-quotations]"))setQuotationTranslationPolicy(popup,{...unit.sheet_versions,translating:paneTranslationState(runtime,unit).busy||unit.sheet_versions.translating},true,{language:saved.language})
       if(input&&[...input.options].some(option=>option.value===saved.language))input.value=saved.language
       if(saved.focus)popup?.querySelector(saved.focus)?.focus({preventScroll:true})
     }
   }
   const paintFocus=runtime.paintFocus;runtime.paintFocus=()=>{paintFocus();runtime.paintSheetVersionControl()}
-  runtime.captureVersionMenus=()=>{const popup=runtime.sheetVersionPopover,saved=runtime.savedSheetVersionMenu;runtime.savedSheetVersionMenu=null;if(!popup)return saved?[saved]:[];const menu=popup.element,focused=menu.querySelector(":focus");return [{id:popup.id,workId:popup.workId,language:menu.querySelector("[data-translation-language]")?.value,translateQuotations:menu.querySelector("[data-translate-quotations]")?.checked===true,focus:["[data-sheet-version]","[data-translation-language]","[data-translate-quotations]","[data-translate-sheet]"].find(selector=>focused?.matches(selector))||null}]}
+  runtime.captureVersionMenus=()=>{const popup=runtime.sheetVersionPopover,saved=runtime.savedSheetVersionMenu;runtime.savedSheetVersionMenu=null;if(!popup)return saved?[saved]:[];const menu=popup.element,focused=menu.querySelector(":focus");return [{id:popup.id,workId:popup.workId,language:menu.querySelector("[data-translation-language]")?.value,translateQuotations:menu.querySelector("[data-translate-quotations]")?.checked===true,focus:["[data-sheet-version]","[data-open-sheet-build]:not(:disabled)","[data-compare-build-mode]","[data-sheet-reading-mode]","[data-translation-language]","[data-translate-quotations]","[data-translate-sheet]"].find(selector=>focused?.matches(selector))||null}]}
   runtime.restoreVersionMenus=states=>{runtime.pendingSheetVersionMenu=states[0]||null}
   runtime.onSheetPaneFocus=event=>{const pane=event.target?.closest?.("[data-pane]");if(pane&&pane.dataset.pane!==runtime.focused){runtime.focused=pane.dataset.pane;runtime.paintFocus()}}
   const onClick=runtime.onClick;runtime.onClick=event=>{
@@ -1726,7 +1962,7 @@ function setupSheetVersionMenu(runtime){
 }
 function setupVersionControls(runtime){
   const currentWork=()=>String(runtime.data?.stack?.work?.id||"")
-  const emit=action=>runtime.api?.setTriggerValue("version_action",{...action,nonce:`${Date.now()}-${Math.random()}`})
+  const emit=action=>runtime.api?.setTriggerValue("version_action",{nonce:`${Date.now()}-${Math.random()}`,...action})
   runtime.chooseBuildVersion=workId=>{
     workId=String(workId);const option=arr(runtime.data?.build_versions).find(row=>String(row.work_id||row.id)===workId)
     if(option&&option.available!==false&&workId!==currentWork())emit({kind:"build",work_id:workId,source_work_id:currentWork()})
@@ -1734,8 +1970,19 @@ function setupVersionControls(runtime){
   const sheetFor=input=>{
     const menu=input?.closest?.("[data-sheet-versions]")
     if(!menu||menu.closest("[data-connection-book],[data-connection-field]")||menu.dataset.versionWork!==currentWork())return null
-    const unit=activeTranslationSheet(runtime.data,runtime.focused)
+    const popup=runtime.sheetVersionPopover,pane=popup?.element.contains(menu)&&popup.pane
+    const unit=activeTranslationSheet(runtime.data,pane||runtime.focused)
     return unit&&String(unit.id)===menu.dataset.sheetVersions?{menu,unit,versions:unit.sheet_versions||{}}:null
+  }
+  const sendReadingMode=(action,sheet,fields)=>{
+    runtime.closeSheetVersionMenu?.()
+    runtime.api?.setTriggerValue("book_action",{action,work:currentWork(),layer:sheet.unit.type,id:String(sheet.unit.id),...fields,nonce:`${Date.now()}-${Math.random()}`})
+  }
+  const selectedBuilds=picker=>[...picker.querySelectorAll('[data-open-sheet-build][data-build-available="true"][aria-pressed="true"]')].map(row=>row.dataset.openSheetBuild)
+  const updateCompareCount=picker=>{
+    const count=selectedBuilds(picker).length
+    picker.querySelector("[data-compare-build-count]").textContent=count?`${count} selected`:"Choose readings to compare"
+    picker.querySelector("[data-compare-build-open]").disabled=count<2
   }
   runtime.onVersionChange=event=>{
     const input=event.target
@@ -1754,12 +2001,53 @@ function setupVersionControls(runtime){
   }
   const onClick=runtime.onClick
   runtime.onClick=event=>{
+    const versionChoice=event.target?.closest?.("[data-open-sheet-build],[data-compare-build-mode],[data-compare-build-open],[data-sheet-reading-mode]")
+    if(versionChoice){
+      event.preventDefault()
+      const sheet=sheetFor(versionChoice)
+      if(!sheet||!canSwitchSheetBuilds(runtime.data)||sheet.unit.type==="SOURCE")return
+      const mode=versionChoice.dataset.sheetReadingMode
+      if(["library","lineage","laterals"].includes(mode)){sendReadingMode("reading_mode",sheet,{mode});return}
+      const picker=versionChoice.closest(".sheet-build-version-picker")
+      if(!picker)return
+      const choices=sheetBuildVersionChoices(sheet.unit),comparing=picker.dataset.comparing==="true"
+      if(versionChoice.hasAttribute("data-compare-build-mode")){
+        if(!runtime.data.compare_available)return
+        picker.dataset.comparing=String(!comparing);versionChoice.setAttribute("aria-expanded",String(!comparing));versionChoice.textContent=comparing?"Compare…":"Cancel"
+        picker.querySelector(".sheet-build-version-footer").hidden=comparing
+        for(const row of picker.querySelectorAll('[data-open-sheet-build][data-build-available="true"]')){
+          row.disabled=comparing&&row.hasAttribute("aria-current")
+          if(comparing)row.removeAttribute("aria-pressed");else row.setAttribute("aria-pressed",String(row.hasAttribute("aria-current")))
+        }
+        updateCompareCount(picker)
+        return
+      }
+      if(versionChoice.hasAttribute("data-compare-build-open")){
+        const builds=selectedBuilds(picker).filter(id=>choices.some(choice=>choice.available===true&&String(choice.work_id)===id))
+        if(runtime.data.compare_available&&comparing&&builds.length>1)sendReadingMode("compare_versions",sheet,{builds})
+        return
+      }
+      const work_id=versionChoice.dataset.openSheetBuild,option=choices.find(row=>String(row.work_id)===work_id)
+      if(option?.available!==true)return
+      if(comparing){versionChoice.setAttribute("aria-pressed",String(versionChoice.getAttribute("aria-pressed")!=="true"));updateCompareCount(picker);return}
+      if(work_id!==currentWork()){
+        runtime.closeSheetVersionMenu?.({restoreFocus:true})
+        emit({kind:"viewer_build",work_id,source_work_id:currentWork(),unit_id:String(sheet.unit.id)})
+      }
+      return
+    }
     const studioBook=event.target?.closest?.('[data-studio-book-file]')
     if(studioBook&&runtime.data?.studio_book_file){
       const action=String(studioBook.dataset.studioBookFile),book=runtime.data.studio_book_file
       if(!['studio','export','editions','reading','review'].includes(action))return
       event.preventDefault();runtime.closeReaderMenu?.()
       runtime.api?.setTriggerValue('book_action',{action:'studio_book_'+action,book_id:book.book_id,edition_id:book.edition_id,nonce:`${Date.now()}-${Math.random()}`})
+      return
+    }
+    if(event.target?.closest?.('[data-open-reading-lineage]')&&runtime.data?.lineage_available&&currentWork()){
+      event.preventDefault();runtime.closeReaderMenu?.()
+      const unit_id=readingLineageUnit(runtime,runtime.focused)
+      runtime.api?.setTriggerValue('book_action',{action:'open_lineage',work_id:currentWork(),unit_id,nonce:`${Date.now()}-${Math.random()}`})
       return
     }
     const send=event.target?.closest?.('[data-send-reading-book]')
@@ -1786,6 +2074,11 @@ function setupVersionControls(runtime){
     if(allLanguage&&runtime.data?.public_reading_languages){
       event.preventDefault();runtime.closeReaderMenu?.()
       runtime.api?.setTriggerValue('public_reading_language',{work_id:currentWork(),language_code:String(allLanguage.dataset.readingLanguage)})
+      return
+    }
+    if(event.target?.closest?.('[data-english-sheet-titles]')&&runtime.data?.book_translation_available){
+      event.preventDefault();runtime.closeReaderMenu?.()
+      runtime.api?.setTriggerValue('book_action',{action:'translate_book',translation_scope:'sheet_titles',language_code:'en',work_id:currentWork(),nonce:`${Date.now()}-${Math.random()}`})
       return
     }
     const download=event.target?.closest?.('[data-reading-download]')
@@ -1819,10 +2112,16 @@ function setupVersionControls(runtime){
     if(!button)return onClick(event)
     event.preventDefault()
     const sheet=sheetFor(button),language=sheet?.menu.querySelector("[data-translation-language]")?.value,checkbox=sheet?.menu.querySelector("[data-translate-quotations]"),translateQuotations=checkbox?.checked===true
-    if(!sheet||button.disabled||sheet.versions.can_translate===false||!translationLanguages(sheet.versions,translateQuotations).some(option=>String(option.code)===String(language)))return
+    if(!sheet||button.disabled||paneTranslationState(runtime,sheet.unit).busy||sheet.versions.can_translate===false||!translationLanguages(sheet.versions,translateQuotations).some(option=>String(option.code)===String(language)))return
+    const request={kind:sheet.unit.type==="SOURCE"?"translate_source":"translate",work_id:currentWork(),unit_id:String(sheet.unit.id),language_code:String(language),nonce:`${Date.now()}-${Math.random()}`,...(translateQuotations?{translate_quotations:true}:{})}
+    runtime.pendingPaneTranslation=request
     button.disabled=true;button.textContent="Translating…"
     if(checkbox)checkbox.disabled=true
-    emit({kind:sheet.unit.type==="SOURCE"?"translate_source":"translate",work_id:currentWork(),unit_id:String(sheet.unit.id),language_code:String(language),...(translateQuotations?{translate_quotations:true}:{})})
+    const languagePicker=sheet.menu.querySelector("[data-translation-language]")
+    if(languagePicker)languagePicker.disabled=true
+    const notice=sheet.menu.querySelector("[data-pane-translation-status]")
+    if(notice)notice.textContent=paneTranslationState(runtime,sheet.unit).message
+    emit(request)
   }
 
 }
@@ -1835,10 +2134,36 @@ function paneForLayer(root,key){
 }
 function sliderOptions(stack,layer){
   if(layer==="ORIGINAL")return arr(stack?.original_reader?.locations)
-  if(layer==="SOURCE")return arr(stack?.chapters).filter(row=>row.raw_unit_id&&row.readable!==false).map(row=>({...row,id:row.raw_unit_id}))
-  if(stack?.reader_slots&&Object.hasOwn(stack.sheet_options||{},layer))return arr(stack.sheet_options[layer]).filter(row=>row.available!==false)
+  if(layer==="SOURCE"){
+    const options=arr(stack?.chapters).filter(row=>row.raw_unit_id&&row.readable!==false).map(row=>({...row,id:row.raw_unit_id}))
+    return localizedSliderOptions(options,layer,stack?.active_chapter)
+  }
   const level=String(layer).startsWith("MC:")?String(layer).split(":")[1]:null
-  return arr(stack?.sheet_options?.[level?"MC":layer]).filter(row=>row.available!==false&&(!level||(mcLevel(row)||"legacy").toString()===level))
+  const slotted=stack?.reader_slots&&Object.hasOwn(stack.sheet_options||{},layer)
+  const options=arr(stack?.sheet_options?.[slotted||!level?layer:"MC"]).filter(row=>
+    row.available!==false&&(slotted||!level||(mcLevel(row)||"legacy").toString()===level))
+  const active=arr(stack?.care_path).find(unit=>sheetLayerKey(unit)===layer)
+  return localizedSliderOptions(options,layer,active)
+}
+function localizedSliderOptions(options,layer,reading){
+  const source=layer==="SOURCE",language=source?reading?.source_language:reading?.sheet_language
+  const rendition=source?reading?.source_rendition_type:reading?.rendition_type
+  if(!language||!["machine","human","supplied"].includes(rendition))return options
+  const current=source?reading.raw_unit_id:reading.reader_option_id||reading.id
+  return options.map((option,index)=>{
+    if(String(option.id)===String(current)){
+      // A preloaded reading can carry its own verified heading even when
+      // the slider options were prepared from the previous chapter.
+      const title=source?(reading.reading_title||reading.title):reading.identity?.title||reading.title
+      if(!title)return {...option,preview_rendition:rendition}
+      return {...option,title,heading_title:title,identity:{...option.identity,title},preview_rendition:rendition}
+    }
+    if(option.title_language_code===language)return {...option,preview_rendition:rendition}
+    // The chooser can use the registered title. A moving slider uses the
+    // number until the requested rendition delivers its title and body.
+    const base=layer.split(":")[0],noun=source||base==="CH"?"Chapter":base==="MC"?"Metacluster":base==="CL"?"Cluster":"Reading"
+    return {...option,preview_title:`${noun} ${option.chapter_number||option.sequence_number||index+1}`}
+  })
 }
 const sliderPosition=(value,length)=>Math.max(0,Math.min(Math.max(0,length-1),Number(value)||0))
 const sliderIndex=(value,length)=>Math.round(sliderPosition(value,length))
@@ -1850,6 +2175,54 @@ const sliderTitle=option=>option.identity?.title||option.title||option.label||op
 const sliderStopLabel=(option,layer,index)=>option.slider_stop_label||(layer==="ORIGINAL"?`${option.page?'PAGE':option.chapter_number?'CH':'SEC'} ${option.chapter_number||index+1}`:layer==="WB"?"WB":`${layer==="SOURCE"?"CH":readerLayerLabel(layer,option)} ${String(option.chapter_number||option.sequence_number||index+1).padStart(2,"0")}`)
 const paneSliderHeading=input=>input?.closest?.("[data-pane]")?.querySelector?.("[data-pane-slider-heading]")
 const sliderPickerForInput=input=>(paneSliderHeading(input)||input?.closest?.("[data-slider-control]"))?.querySelector("[data-slider-jump]")
+const drawerUnitNoun=layer=>({CH:"chapter",CL:"cluster",MC:"metacluster",WB:"whole book",CB:"corpus sheet"})[layer]
+function drawerTabs(options,index,layer){
+  const start=Math.max(0,Math.min(index-1,options.length-3)),noun=drawerUnitNoun(layer)
+  return options.slice(start,start+3).map((option,offset)=>{
+    const position=start+offset,delta=position-index,number=position+1
+    const depth=delta===-1&&index<options.length-1?2:Math.abs(delta),slot=options.length===2?offset*2:offset
+    const label=`${esc(readerLayerLabel(layer,option))} · ${number}`
+    const tab=depth?`<i class="unit-drawer-back" aria-hidden="true"></i><button type="button" class="unit-drawer-tab" data-drawer-unit="${position}" aria-label="Open ${noun} ${number}" title="${esc(sliderTitle(option))}">${label}</button>`:`<span class="unit-drawer-tab" aria-current="page">${label}</span>`
+    return `<div class="unit-drawer-tab-slot" data-depth="${depth}" style="--drawer-slot:${slot}">${tab}</div>`
+  }).join("")
+}
+function paintUnitDrawer(pane,options,index){
+  const tabs=pane?.querySelector?.("[data-drawer-tabs]")
+  if(tabs?.dataset.drawerIndex===String(index))return
+  const count=pane?.querySelector?.("[data-drawer-count]")
+  if(!tabs&&!count)return
+  const layer=pane.dataset.layer
+  if(tabs){
+    tabs.innerHTML=drawerTabs(options,index,layer)
+    tabs.dataset.drawerIndex=String(index)
+  }
+  count?.setAttribute("aria-label",`${index+1} of ${options.length}`)
+  const position=count?.querySelector("[data-drawer-position]"),label=pane.querySelector("[data-slider-preview-drawer-label]")
+  if(position)position.textContent=String(index+1)
+  if(label)label.textContent=`${drawerUnitNoun(layer)} ${index+1}`
+}
+function unitDrawerCount(index,total){
+  if(index<0)return ""
+  const number=index+1
+  return `<strong class="unit-drawer-count" role="group" data-drawer-count aria-label="${number} of ${total}"><b data-drawer-position>${number}</b><i aria-hidden="true">/</i>${total}</strong>`
+}
+function unitDrawerTitlebar(label,title,heading,count="",tools="",brand=""){
+  return `<div class="window-titlebar"><strong class="unit-drawer-folded-title">${esc(label)} / ${esc(title)}</strong>${brand}${count}${heading}${tools}</div>`
+}
+function unitDrawerHeading({label,work,title,tools="",actions="",imprint="",context="",preview=false,grouped=false}){
+  return `<header class="${grouped?"route-focus-head care-head unit-drawer-route-head":"care-head"}">${tools}<div class="unit-drawer-kicker"><span${preview?" data-slider-preview-drawer-label":""}>${esc(label)}</span><span class="unit-drawer-rule" aria-hidden="true"></span>${work?`<span class="unit-drawer-work" title="${esc(work)}">${esc(work)}</span>`:""}</div><div class="care-heading"><h2${preview?` title="${esc(title)}"`:""}><span${preview?" data-slider-preview-title":""}>${esc(title)}</span></h2>${actions}</div>${context}${imprint}</header>`
+}
+function routeDrawerBand(label,index=-1,total=0){
+  const slot=index<=0?0:index===total-1?2:1
+  return `<div class="unit-drawer-tabs unit-drawer-band"><div class="unit-drawer-tab-slot" style="--drawer-slot:${slot}"><span class="unit-drawer-tab" aria-current="page">${esc(label)}</span></div></div>`
+}
+function routeDrawerTitlebar(layer,title,count="",foldedTitle=title){
+  const heading=`<div class="slider-heading"><span class="slider-static-title"><strong data-slider-title title="${esc(title)}">${esc(title)}</strong></span></div>`
+  return unitDrawerTitlebar(layer,foldedTitle,heading,count)
+}
+function routeDrawerClose(){
+  return '<button type="button" class="route-close route-pane-close" data-clear-reference aria-label="Close route focus" title="Close route"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>'
+}
 const sliderHeadingOriginals=new WeakMap()
 function paintSliderHeading(input,option,index){
   const pane=input.closest?.("[data-pane]")
@@ -1865,13 +2238,14 @@ function paintSliderHeading(input,option,index){
   }
   const layer=String(input.dataset.sheetSlider).split(":")[0],identity=option.identity||{},source=layer==="SOURCE"
   const preview={title:source?(option.heading_title||option.title||sliderTitle(option)):sliderTitle(option),
-    simple:paneSimpleTitle({...option,sequence_number:option.sequence_number||index+1},null,layer),
-    kicker:source?`CHAPTER ${option.chapter_number||index+1} · EXACT SOURCE`:(identity.kicker||sliderStopLabel(option,layer,index)),
+    simple:paneCompactHeading({...option,sequence_number:option.sequence_number||index+1},null,layer),
+    kicker:source?`CHAPTER ${option.chapter_number||index+1} · ${option.preview_rendition==="machine"?"MACHINE TRANSLATION":option.preview_rendition?"TRANSLATION":"EXACT SOURCE"}`:(identity.kicker||sliderStopLabel(option,layer,index)),
     context:identity.context||option.id}
-  const restoring=String(option.id)===original.id
+  const restoring=String(option.id)===original.id||option.preview_title
   for(const [name,{node,text}] of Object.entries(original.fields)){
     const next=String((restoring?text:preview[name])??"")
     if(node.textContent!==next)node.textContent=next
+    if(name==="title"&&node.parentElement?.hasAttribute?.("title"))node.parentElement.title=next
   }
 }
 function keepSliderVisible(input,neighbors=false){
@@ -1879,9 +2253,9 @@ function keepSliderVisible(input,neighbors=false){
   if(!track?.clientWidth||track.scrollWidth<=track.clientWidth+2)return
   const range=input.getBoundingClientRect(),bounds=track.getBoundingClientRect(),scale=readerLayoutScale(track,bounds),last=Number(input.max),index=sliderPosition(input.value,last+1),ratio=index/Math.max(1,last)
   // Endpoint labels face inward; intermediate labels need half their width.
-  const radius=input.dataset?.sheetSlider==="ORIGINAL"?6.5:8
+  const radius=input.dataset?.sheetSlider==="ORIGINAL"?7.5:10
   const label=track.querySelector?.('.slider-stop.active .slider-stop-label'),labelMargin=ratio>0&&ratio<1?(label?.getBoundingClientRect?.().width||0)/scale/2+2:0
-  const span=Math.max(0,range.width/scale-2*radius),point=(range.left-bounds.left)/scale+track.scrollLeft+radius+ratio*span,margin=input.dataset?.sheetSlider==="ORIGINAL"?38:Math.max(10,labelMargin),start=track.scrollLeft,width=track.clientWidth
+  const span=Math.max(0,range.width/scale-2*radius),point=(range.left-bounds.left)/scale+track.scrollLeft+radius+ratio*span,margin=input.dataset?.sheetSlider==="ORIGINAL"?38:Math.max(radius+2,labelMargin),start=track.scrollLeft,width=track.clientWidth
   let left=point-margin,right=point+margin
   if(neighbors&&last>0){
     // Let the next stop remain visible at the edge of a long, panned rail.
@@ -1898,13 +2272,13 @@ function keepSliderVisible(input,neighbors=false){
   if(Math.abs(target-start)>1)track.scrollTo({left:target,behavior:"auto"})
 }
 const sliderInputSelector="[data-sheet-slider],[data-connection-layer-slider]"
-function sliderTrack(length,index,label,input,stops){
+function sliderTrack(length,index,label,input,stops,details=""){
   const step=direction=>{
     const previous=direction<0,name=`${previous?"Previous":"Next"} ${label}`
     return `<button type="button" class="slider-step" data-slider-step="${direction}" aria-label="${esc(name)}" title="${esc(name)}"${(previous?index===0:index===length-1)?" disabled":""}><svg viewBox="0 0 12 12" aria-hidden="true"><path d="${previous?"m7.5 2.5-3.5 3.5 3.5 3.5":"m4.5 2.5 3.5 3.5-3.5 3.5"}"/></svg></button>`
   }
   const movable=length>1
-  return `<div class="slider-track-row" data-slider-row${movable?" data-slider-steppable":""}>${movable?step(-1):""}<div class="slider-track" data-slider-track><div class="slider-rail" style="--slider-count:${length}">${input}${stops}</div></div>${movable?step(1):""}</div>`
+  return `<div class="slider-track-row" data-slider-row${movable?" data-slider-steppable":""}>${movable?step(-1):""}<div class="slider-track" data-slider-track><div class="slider-rail" style="--slider-count:${length}">${input}${stops}${details}</div></div>${movable?step(1):""}</div>`
 }
 function paintSliderSteps(input,index,length){
   const row=input.closest?.("[data-slider-row]")
@@ -1916,10 +2290,10 @@ function paintSliderSteps(input,index,length){
     if(button.disabled!==disabled)button.disabled=disabled
   }
 }
-function paintReadingSlider(input,position,options,{neighbors=false,scrubbing=false}={}){
+function paintReadingSlider(input,position,options,{neighbors=false,scrubbing=false,pan=true,fixedHeading=false}={}){
   const index=sliderIndex(position,options.length),option=options[index]
   if(!option)return
-  const title=sliderTitle(option),control=input.closest?.("[data-slider-control]")
+  const title=option.preview_title||sliderTitle(option),control=input.closest?.("[data-slider-control]")
   const value=String(sliderPosition(position,options.length))
   if(input.value!==value)input.value=value
   input.setAttribute?.("aria-valuetext",`${title} · ${index+1} of ${options.length}`)
@@ -1927,7 +2301,8 @@ function paintReadingSlider(input,position,options,{neighbors=false,scrubbing=fa
   if(control){
     const header=paneSliderHeading(input)||control
     const heading=header.querySelector("[data-slider-title]")
-    if(heading&&heading.textContent!==title){heading.textContent=title;heading.title=title}
+    if(heading&&heading.title!==title)heading.title=title
+    if(heading&&!fixedHeading&&heading.textContent!==title)heading.textContent=title
     // Long books have over a thousand stops. A drag changes only two dots;
     // rewriting every stop on every pointer event stalls the reading line.
     const previous=control.querySelector("[data-slider-stop].active"),next=control.querySelector(`[data-slider-stop="${index}"]`)
@@ -1938,10 +2313,41 @@ function paintReadingSlider(input,position,options,{neighbors=false,scrubbing=fa
   }
   paintSliderSteps(input,index,options.length)
   if(!scrubbing){
+    paintUnitDrawer(input.closest?.("[data-pane]"),options,index)
     paintSliderHeading(input,option,index)
-    keepSliderVisible(input,neighbors)
-    paintSliderStopWindow(input,options,index)
+    if(pan){keepSliderVisible(input,neighbors);paintSliderStopWindow(input,options,index)}
   }
+}
+function setupReadingSliderGesture(runtime,{studioEmbed=false,afterRelease=()=>{}}={}){
+  runtime.onSliderStart=event=>{
+    const input=event.target.closest?.('[data-sheet-slider]')
+    if(!input||input.disabled||runtime.isRouting()||runtime.sliderGesture||event.isPrimary===false||event.button>0)return
+    const track=input.closest('[data-slider-track]')
+    const touch=!studioEmbed&&event.pointerType==='touch'&&input.dataset.sheetSlider!=='ORIGINAL'
+    runtime.sliderGesture=input
+    runtime.sliderPointer={track,touch,id:event.pointerId,value:input.value}
+    if(touch)track?.setAttribute('data-touch-scrubbing','')
+  }
+  runtime.onSliderEnd=event=>{
+    const input=runtime.sliderGesture,pointer=runtime.sliderPointer,cancelled=event.type==='pointercancel'
+    if(!input||!pointer||event.pointerId!==pointer.id)return
+    if(pointer.touch){pointer.track?.removeAttribute('data-touch-scrubbing');pointer.touch=false}
+    // Restore the previous stop while the rail is still held in place.
+    if(cancelled&&input.isConnected!==false)runtime.paintSlider(input,pointer.value)
+    runtime.sliderPointer=null
+    runtime.sliderGesture=null
+    if(!cancelled&&input.isConnected!==false)runtime.chooseSlider(input,input.value)
+    afterRelease()
+  }
+}
+function scrollReadingSlider(event){
+  if(event.ctrlKey||event.metaKey)return false
+  const track=event.target.closest?.("[data-slider-track]")
+  if(!track||track.scrollWidth<=track.clientWidth+2||(!event.shiftKey&&Math.abs(event.deltaX)<=Math.abs(event.deltaY)))return false
+  const delta=event.shiftKey&&Math.abs(event.deltaY)>Math.abs(event.deltaX)?event.deltaY:event.deltaX,unit=event.deltaMode===1?16:event.deltaMode===2?track.clientWidth:1
+  track.scrollLeft=Math.max(0,Math.min(track.scrollWidth-track.clientWidth,track.scrollLeft+delta*unit))
+  event.preventDefault();event.stopPropagation()
+  return true
 }
 function paneSlider(stack,layer,activeId,key){
   return paneSliderParts(stack,layer,activeId,{key})?.rail||""
@@ -1952,21 +2358,22 @@ function paneSliderParts(stack,layer,activeId,{key=layer==="MC"?`MC:${mcLevel(ac
   if(arr(stack.retained_slider_layers).includes(key))return {
     heading:docked?`<div data-retained-slider-heading="${esc(key)}"></div>`:"",
     rail:`<div data-retained-slider="${esc(key)}"></div>`,
+    options,index,
   }
   const label=active.slider_label||(layer==="ORIGINAL"?`Original ${originalLocationNoun(stack.original_reader.kind)}`:layer==="SOURCE"?"Source chapter":`${readerLayerLabel(layer,active)} sheet`)
   const item=layer==="ORIGINAL"?originalLocationNoun(stack.original_reader.kind):layer==="SOURCE"||layer==="CH"?"chapter":label
-  return readingSlider(options,index,{layer,key,label,item,docked})
+  return {...readingSlider(options,index,{layer,key,label,item,docked}),options,index}
 }
-function readingSlider(options,index,{layer,key=layer,label,item=label,staticStop=false,docked=false}){
+function readingSlider(options,index,{layer,key=layer,label,item=label,staticStop=false,docked=false,railDetails="",pickerTitle=""}){
   const title=sliderTitle(options[index])
   const positions=sliderStopPositions(options.length,index)
   const stops=positions.map(position=>sliderStopMarkup(options,position,index,{layer,key,staticStop,docked})).join("")
   const input=`<input type="range" class="sheet-slider" data-sheet-slider="${esc(key)}" min="0" max="${options.length-1}" step="1" value="${index}" aria-label="${esc(label)}" aria-valuetext="${esc(title)}"${options.length<2?" disabled":""} />`
-  const titleMarkup=`<strong data-slider-title title="${esc(title)}">${esc(title)}</strong>`
+  const titleMarkup=`<strong data-slider-title title="${esc(title)}">${esc(pickerTitle||title)}</strong>`
   const picker=staticStop?`<span class="slider-static-title">${titleMarkup}</span>`:`<button type="button" class="slider-jump-trigger" data-slider-jump aria-label="Choose ${esc(label.toLowerCase())}" aria-haspopup="dialog" aria-expanded="false">${titleMarkup}<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg></button>`
   const heading=`<div class="slider-heading"${docked?" data-pane-slider-heading":""}><span>${esc(label)}</span>${picker}</div>`
   const window=options.length>96?` data-slider-window="${positions.join(',')}" data-slider-docked="${docked}" data-slider-static="${staticStop}"`:''
-  const track=sliderTrack(options.length,index,item,input,`<div class="slider-stops"${window} role="group" aria-label="${esc(label)} stops">${stops}</div>`)
+  const track=sliderTrack(options.length,index,item,input,`<div class="slider-stops"${window} role="group" aria-label="${esc(label)} stops">${stops}</div>`,railDetails)
   return {heading:docked?heading:"",rail:`<div class="pane-slider" data-slider-control${docked?" data-docked-slider":""}>${docked?"":heading}${track}</div>`}
 }
 function sliderStopPositions(length,index,visible=null){
@@ -1983,7 +2390,8 @@ function sliderStopPositions(length,index,visible=null){
 function sliderStopMarkup(options,position,index,{layer,key=layer,staticStop=false,docked=false}){
   const option=options[position],denominator=Math.max(1,options.length-1),stopTitle=esc(sliderTitle(option))
   const stopLabel=docked?"":`<span class="slider-stop-label">${esc(sliderStopLabel(option,layer,position))}</span>`
-  return `<button type="button" class="slider-stop${position===index?" active":""}" data-slider-stop="${position}" data-slider-layer="${esc(key)}" style="--stop-x:${position/denominator*100}%" title="${stopTitle}" aria-label="Choose ${stopTitle}" aria-pressed="${position===index}" tabindex="${position===index&&!staticStop?0:-1}"${staticStop?" disabled":""}><span class="slider-dot" aria-hidden="true"></span>${stopLabel}</button>`
+  const accent=key==="COMPARE"&&option.stop_color?`;--slider-stop-accent:${option.stop_color}`:""
+  return `<button type="button" class="slider-stop${position===index?" active":""}" data-slider-stop="${position}" data-slider-layer="${esc(key)}" style="--stop-x:${position/denominator*100}%${accent}" title="${stopTitle}" aria-label="Choose ${stopTitle}" aria-pressed="${position===index}" tabindex="${position===index&&!staticStop?0:-1}"${staticStop?" disabled":""}><span class="slider-dot" aria-hidden="true"></span>${stopLabel}</button>`
 }
 function paintSliderStopWindow(input,options,index=sliderIndex(input.value,options.length)){
   if(options.length<=96)return false
@@ -2194,7 +2602,6 @@ function routeArrival(reference,mode=routeMode(reference)){
   const fixedHint=reference.kind==="passage"?"Outgoing routes · Recorded uses of this passage":String(reference.layer).toUpperCase()==="WB"?"Incoming routes only · Whole-book level":"Incoming routes only · No outgoing route recorded for this axiom"
   return `<span class="route-arrival"${movable?' data-route-direction-control':` title="${fixedHint}" aria-label="${fixedHint}"`}><svg viewBox="0 0 68 32" role="img" aria-label="${esc(label)}"><title>${esc(label)}</title>${branches}${departures}<circle class="confluence-target" cx="${centre}" cy="16" r="6"/><circle cx="${centre}" cy="16" r="2.3" fill="${layerColor(reference.layer,reference)}"/></svg>${control}</span>`
 }
-function routeFocusHead(reference,label,direction="incoming"){return `<header class="route-focus-head"><div><span>${direction==="outgoing"?"FLOWING FROM":"FEEDING INTO"} · ${esc(reference.layer)}</span><strong title="${esc(reference?.id||"Selected axiom")}">${esc(reference?.id||"Selected axiom")}</strong><span>${direction==="outgoing"?"Hover an axiom to illuminate its connections.":"Hover a feeder to illuminate its connections."}</span></div><button type="button" class="route-close" data-clear-reference aria-label="Close route focus">×</button></header>`}
 // Preserved corpus feeders expose their next step without requiring a click
 // on selectable prose. Terminal readings keep the ordinary selection control.
 function routeContinuationAttributes(item){
@@ -2202,6 +2609,16 @@ function routeContinuationAttributes(item){
   return item.source_pane&&item.resolved!==false&&!item.unresolved&&sources.some(value=>String(value&&typeof value==='object'?value.id||value.ref||'':value??'').trim())?' data-route-continuation="true"':''
 }
 const ROUTE_PRESENTATION_KEY="care-route-presentation/1"
+const ROUTE_FILES_KEY="care-route-files/1"
+const ROUTE_TAB_STYLE_KEY="care-route-tab-style/1"
+function routeFilesControl(){
+  return '<button type="button" class="desk-tab" data-route-files-toggle aria-pressed="true" title="Switch to grouped files">Individual files</button>'
+}
+function routeLayoutControls(windows){
+  const files=windows.includes(" data-route-grouped")?routeFilesControl():""
+  const tabs=windows.includes(" data-route-drawer")?'<button type="button" class="desk-tab" data-route-tab-style-toggle aria-pressed="false" title="Match route tabs to the pane headers">Header-colour tabs</button>':""
+  return files+tabs
+}
 function routePresentationControls(reference){
   const counts=reference?.route_counts?.by_layer||Object.fromEntries(Object.entries(reference?.route_layers||{}).map(([layer,items])=>[layer,arr(items).length]))
   const passages=Number(counts.SOURCE||0),axioms=Object.entries(counts).filter(([layer])=>layer!=="SOURCE").reduce((sum,[,count])=>sum+Number(count||0),0)
@@ -2209,16 +2626,39 @@ function routePresentationControls(reference){
   return `<span class="desk-menu-heading">Route display</span><div class="route-presentation" role="group" aria-label="Route presentation"><button type="button" class="desk-tab" data-route-presentation="all" aria-pressed="true" title="Expand every available route group">All routes</button><button type="button" class="desk-tab" data-route-presentation="compact" aria-pressed="false" title="Fold reading groups; expand any group to see the same routes">Compact view</button></div><span class="desk-menu-empty route-presentation-count" title="Both views contain the same available axioms and passages">${reference?.route_truncated?"Limited route · ":""}${esc(label)}</span>`
 }
 function setupRoutePresentation(runtime){
-  const root=runtime.root,view=root.ownerDocument.defaultView,studioEmbed=root.dataset?.studioEmbed==="true"
+  const root=runtime.root,studioEmbed=root.dataset?.studioEmbed==="true"
+  let storage
   let mode="all"
-  try{if(!studioEmbed&&studyDeskStorage(root,'sessionStorage')?.getItem(ROUTE_PRESENTATION_KEY)==="compact")mode="compact"}catch(_){}
+  let files="individual"
+  let tabs="dark"
+  try{
+    storage=studioEmbed?null:studyDeskStorage(root,'sessionStorage')
+    if(storage?.getItem(ROUTE_PRESENTATION_KEY)==="compact")mode="compact"
+    if(storage?.getItem(ROUTE_FILES_KEY)==="grouped")files="grouped"
+    if(storage?.getItem(ROUTE_TAB_STYLE_KEY)==="header")tabs="header"
+  }catch(_){}
   runtime.routePresentation=mode
   const state={scope:"",groups:new Map(),positions:new Map()}
   const groups=()=>[...root.querySelectorAll("details[data-route-reading]")].filter(group=>!group.closest("[data-connection-book],[data-connection-field]"))
   const key=group=>`${group.closest("[data-pane]")?.dataset.pane||""}|${group.dataset.routeReading}`
   const positions=()=>new Map([...root.querySelectorAll(".window-body")].filter(body=>!body.closest("[data-connection-book],[data-connection-field]")).map(body=>[body.closest("[data-pane]")?.dataset.pane,body.scrollTop]))
   const selected=group=>Boolean(group.querySelector('[aria-pressed="true"],.selected'))
+  const paintRouteLayout=()=>{
+    if(root.dataset){
+      root.dataset.routeFiles=files
+      root.dataset.routeTabStyle=tabs
+    }
+    root.querySelectorAll("[data-route-files-toggle]").forEach(button=>{
+      button.setAttribute("aria-pressed",String(files==="individual"))
+      button.title=files==="individual"?"Switch to grouped files":"Switch to individual files"
+    })
+    root.querySelectorAll("[data-route-tab-style-toggle]").forEach(button=>{
+      button.setAttribute("aria-pressed",String(tabs==="header"))
+      button.title=tabs==="header"?"Switch to dark route tabs":"Match route tabs to the pane headers"
+    })
+  }
   runtime.applyRoutePresentation=({reset=false}={})=>{
+    paintRouteLayout()
     const scope=JSON.stringify([runtime.data?.stack?.work?.id,runtime.data?.reference?.id,routeMode(runtime.data?.reference)])
     if(scope!==state.scope){state.scope=scope;state.groups.clear();state.positions.clear()}
     if(!isRouteReference(runtime.data?.reference)||runtime.data?.connection?.reference)return
@@ -2235,6 +2675,36 @@ function setupRoutePresentation(runtime){
   }
   const click=runtime.onClick
   runtime.onClick=event=>{
+    const filesToggle=event.target?.closest?.("[data-route-files-toggle]")
+    const tabsToggle=event.target?.closest?.("[data-route-tab-style-toggle]")
+    if(filesToggle||tabsToggle){
+      event.preventDefault()
+      const anchors=[]
+      for(const body of root.querySelectorAll("[data-route-grouped] > .window-body")){
+        if(!body.scrollTop)continue
+        const bounds=body.getBoundingClientRect(),scale=readerLayoutScale(body,bounds)
+        for(const group of body.querySelectorAll(".unit-drawer-excerpt")){
+          const rect=group.getBoundingClientRect()
+          if(rect.height&&rect.bottom>bounds.top){
+            anchors.push({body,group,top:rect.top,scale})
+            break
+          }
+        }
+      }
+      if(filesToggle){
+        files=files==="individual"?"grouped":"individual"
+        try{storage?.setItem(ROUTE_FILES_KEY,files)}catch(_){}
+      }else{
+        tabs=tabs==="header"?"dark":"header"
+        try{storage?.setItem(ROUTE_TAB_STYLE_KEY,tabs)}catch(_){}
+      }
+      paintRouteLayout()
+      const restored=anchors.map(({body,group,top,scale})=>[body,body.scrollTop+(group.getBoundingClientRect().top-top)/scale])
+      for(const [body,top] of restored)body.scrollTop=top
+      runtime.closeReaderMenu?.({restoreFocus:true})
+      runtime.queueThreads?.();runtime.queueTrackZoom?.()
+      return
+    }
     const button=event.target?.closest?.("[data-route-presentation]")
     if(!button)return click?.(event)
     const next=button.dataset.routePresentation
@@ -2242,20 +2712,67 @@ function setupRoutePresentation(runtime){
     event.preventDefault()
     state.positions.set(runtime.routePresentation,positions())
     runtime.routePresentation=next
-    try{if(!studioEmbed)studyDeskStorage(root,'sessionStorage')?.setItem(ROUTE_PRESENTATION_KEY,next)}catch(_){}
+    try{storage?.setItem(ROUTE_PRESENTATION_KEY,next)}catch(_){}
     runtime.applyRoutePresentation({reset:true})
     const saved=state.positions.get(next)
     for(const body of root.querySelectorAll(".window-body")){if(body.closest("[data-connection-book],[data-connection-field]"))continue;const top=saved?.get(body.closest("[data-pane]")?.dataset.pane);if(top!==undefined)body.scrollTop=top}
     runtime.queueThreads?.();runtime.queueTrackZoom?.()
   }
 }
-function routeReadingGroup(key,title,count,content,style=""){
-  return `<details class="route-sheet" data-route-reading="${esc(key)}" open${style}><summary><span>${esc(title)}</span><b aria-label="${count} ${count===1?"item":"items"}">${count}</b></summary>${content}</details>`
+function routeReadingGroup(key,title,count,content,style="",open=true){
+  const badge=count==null?"":`<b aria-label="${count} ${count===1?"item":"items"}">${count}</b>`
+  return `<details class="route-sheet unit-drawer-excerpt" data-route-reading="${esc(key)}"${open?" open":""}${style}><summary><span class="unit-drawer-excerpt-tab">${esc(title)}</span>${badge}</summary>${content}</details>`
 }
-function routeGroups(items,selectedId){
+function groupRouteItems(items,keyFor=item=>item.source_pane||item.unit_id||item.sheet_title||item.layer||"TRACE"){
   const groups=new Map()
-  arr(items).forEach(item=>{const key=String(item.source_pane||item.unit_id||item.sheet_title||item.layer||"TRACE");if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item)})
-  return [...groups.entries()].map(([key,rows])=>{const first=rows[0]||{},title=first.sheet_title||first.chapter_title||key||first.layer,mc=String(first.layer||"").toUpperCase()==="MC"&&mcLevel(first);const cards=rows.map(item=>`<div class="axiom-row"${item.source_pane?` data-connection-source-pane="${esc(item.source_pane)}"`:""}><article role="button" tabindex="0" class="route-card ${String(item.id)===selectedId?"selected":""}"${String(item.layer||"").toUpperCase()==="MC"&&mcLevel(item)?` style="--pane-accent:${layerColor(item.layer,item)}"`:""} data-ref-id="${esc(item.id)}" data-select-axiom="${esc(item.id)}" data-selection-unit="${esc(item.unit_id||String(item.id).split(':')[0])}" aria-pressed="false"><span class="route-card-id" ${axiomCopyAttributes(item.id)}>${esc(readerLayerLabel(item.layer||item.kind,item))} · ${esc(item.local_id||item.id)}</span><span class="route-card-text">${item.reading_html ?? esc(item.text||item.title)}</span><span class="route-card-via">${arr(item.feeds_ids).length?`FEEDS → ${arr(item.feeds_ids).map(esc).join(" · ")}`:item.feeds_id?`FEEDS → ${esc(item.feeds_id)}`:"REGISTERED ROUTE"}</span></article>${axiomCopyStatus()}<button type="button" class="axiom-routes" data-open-axiom-routes="${esc(item.id)}" aria-label="Open Routes for ${esc(item.id)}"${routeContinuationAttributes(item)} hidden>Routes →</button></div>`).join("");return routeReadingGroup(key,mc?`${readerLayerLabel("MC",first)} · ${title}`:title||"Registered sheet",rows.length,`<div class="route-list">${cards}</div>`,mc?` style="--pane-accent:${layerColor("MC",first)}"`:"")}).join("")
+  arr(items).forEach(item=>{const key=String(keyFor(item));if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item)})
+  return groups
+}
+function routeGroups(items,selectedId,stack){
+  return renderRouteGroups(groupRouteItems(items),selectedId,stack)
+}
+function routeReadingTitle(item,stack,key,unit,option){
+  if(!item)return ""
+  const readingId=String(item.unit_id||String(item.id||"").split(":")[0]||key)
+  const title=(...values)=>values.map(value=>String(value||"").trim()).find(value=>value&&value!==readingId&&value!==key&&value!==item.id)
+  const saved=title(item.sheet_title,item.chapter_title,item.kind==="passage"?item.title:"")
+  // A bare sheet code can mask the supplied chapter title. Only use the
+  // mounted stack for a matching, non-preserved reading from this book.
+  if(saved||item.source_pane||item.preserved||(item.work_id&&item.work_id!==stack?.work?.id))return saved||""
+  const mounted=String(unit?.id||"")===readingId?unit:arr(stack?.care_path).find(row=>String(row.id)===readingId)
+  const known=title(mounted?.identity?.title,mounted?.title)
+  if(known)return known
+  const stop=option||sliderOptions(stack,sheetLayerKey(item)).find(row=>String(row.id)===readingId)
+  return stop&&title(sliderTitle(stop))||""
+}
+function renderRouteGroups(groups,selectedId,stack,presentation=null){
+  return [...groups.entries()].map(([key,rows],index)=>{
+    const first=rows[0]||{},title=routeReadingTitle(first,stack,key)||key
+    const mc=String(first.layer||"").toUpperCase()==="MC"&&mcLevel(first)
+    const cards=rows.map(item=>{
+      const trace=arr(item.feeds_ids).length?`FEEDS → ${arr(item.feeds_ids).map(esc).join(" · ")}`:
+        item.feeds_id?`FEEDS → ${esc(item.feeds_id)}`:"REGISTERED ROUTE"
+      const footer=presentation?.hideTrace?"":`<span class="route-card-via">${trace}</span>`
+      return `<div class="axiom-row"${item.source_pane?` data-connection-source-pane="${esc(item.source_pane)}"`:""}><article role="button" tabindex="0" class="route-card ${String(item.id)===selectedId?"selected":""}"${String(item.layer||"").toUpperCase()==="MC"&&mcLevel(item)?` style="--pane-accent:${layerColor(item.layer,item)}"`:""} data-ref-id="${esc(item.id)}" data-select-axiom="${esc(item.id)}" data-selection-unit="${esc(item.unit_id||String(item.id).split(':')[0])}" aria-pressed="false"><span class="route-card-id" ${axiomCopyAttributes(item.id)}>${esc(readerLayerLabel(item.layer||item.kind,item))} · ${esc(item.local_id||item.label||item.id)}</span><span class="route-card-text">${item.reading_html ?? esc(item.text||item.title)}</span>${footer}</article>${axiomCopyStatus()}<button type="button" class="axiom-routes" data-open-axiom-routes="${esc(item.id)}" aria-label="Open Routes for ${esc(item.id)}"${routeContinuationAttributes(item)} hidden>Routes →</button></div>`
+    }).join("")
+    const heading=presentation?.title(first,title)||(mc?`${readerLayerLabel("MC",first)} · ${title}`:title||"Registered sheet")
+    return routeReadingGroup(key,heading,presentation?.hideCount?null:rows.length,`<div class="route-list">${cards}</div>`,
+      mc?` style="--pane-accent:${layerColor("MC",first)}"`:"",presentation?presentation.open(rows,index):true)
+  }).join("")
+}
+function groupedRouteDrawer({id,layer,color,attributes="",label,groups,stack,reference,direction,content,unit}){
+  const source=layer==="SOURCE",first=groups.size===1?groups.values().next().value[0]:null
+  const key=sheetLayerKey({...first,type:layer}),options=first?sliderOptions(stack,key):[]
+  const readingId=first?.unit_id||String(first?.id||"").split(":")[0]
+  const index=readingId?options.findIndex(option=>String(option.id)===String(readingId)):-1
+  const title=groups.size>1?`${groups.size} ${source?"source chapters":"readings"}`:routeReadingTitle(first,stack,readingId,unit,options[index])||label
+  const layerLabel=readerLayerLabel(layer,unit||first||id),work=first?.work_title||stack?.work?.title
+  const band=routeDrawerBand(`${layerLabel} · ${index<0?"Route":index+1}`,index,options.length)
+  const context=!source&&reference.id?`<p class="unit-drawer-route-context">${direction==="outgoing"?"From":"Into"} <span>${esc(reference.id)}</span></p>`:""
+  const header=unitDrawerHeading({label,work,title,actions:routeDrawerClose(),context,grouped:true})
+  const chrome=routeDrawerTitlebar(layerLabel,title,unitDrawerCount(index,options.length),label.toUpperCase())
+  const files=groups.size&&!(source&&reference.kind==="passage")?` data-route-grouped${groups.size===1?" data-route-single-reading":""}`:""
+  return `<section class="desk-window ${source?"source-pane":"care-pane"} route-pane" data-pane="${esc(id)}" data-layer="${esc(layer)}" data-unit-drawer data-route-drawer${files}${attributes} style="--pane-accent:${color}">${chrome}<div class="window-body">${band}<div class="unit-drawer-face">${header}<div class="${source?"route-source-copy":"route-focus"}">${content}</div></div></div></section>`
 }
 function sameLayerRouteItems(reference,direction){
   if(reference?.kind!=="axiom"||routeMode(reference)===(direction==="incoming"?"outgoing":"incoming"))return []
@@ -2265,27 +2782,146 @@ function sameLayerRouteItems(reference,direction){
   while(pending.length){const id=pending.pop();for(const edge of edges){const from=String(direction==="incoming"?edge.target_id:edge.source_id),to=String(direction==="incoming"?edge.source_id:edge.target_id);if(from===id&&!seen.has(to)){seen.add(to);pending.push(to)}}}
   return routeItems(reference,reference.layer).filter(item=>String(item.id)!==String(reference.id)&&seen.has(String(item.id))&&(reference.layer!=="MC"||!mcLevel(reference)||mcLevel(item)===mcLevel(reference)))
 }
-function sameLayerRoutePane(reference,direction,items){
+function sameLayerRoutePane(reference,direction,items,stack){
   if(!items.length)return ""
-  const layer=reference.layer,id=`route-${layer}-${direction}`,outgoing=direction==="outgoing",withinSheet=items.some(item=>String(item.unit_id)===String(reference.unit_id))
-  return `<section class="desk-window care-pane route-pane" data-pane="${esc(id)}" data-layer="${esc(layer)}" data-route-intermediate="${direction}" style="--pane-accent:${layerColor(layer)}"><div class="window-titlebar"><strong>${esc(layer)} / ${outgoing?"FOLLOWING":"FEEDING"} ${withinSheet?"AXIOMS":"SHEETS"}</strong><span>${items.length} EXACT</span></div><div class="window-body"><div class="route-focus">${routeFocusHead(reference,layer,direction)}${routeGroups(items,String(reference.id))}</div></div></section>`
+  const layer=reference.layer,id=`route-${layer}-${direction}`,groups=groupRouteItems(items)
+  const label=direction==="outgoing"?"Following axioms":"Feeding axioms"
+  return groupedRouteDrawer({id,layer,color:layerColor(layer,reference),attributes:` data-route-intermediate="${direction}"`,label,groups,stack,reference,direction,content:renderRouteGroups(groups,String(reference.id),stack)})
+}
+function sourcePassageText(passage){
+  return `<div class="passage-text" dir="auto">${passage.reading_block_html ?? esc(passage.text)}</div>`
+}
+function sourceContextProse(passage){
+  return passage&&passage.resolved!==false&&!passage.beautiful_apparatus_only&&!beautifulSourceDetail(passage)&&String(passage.reading_text??passage.text??"").trim()
+}
+function sourceContextExcerpt(passage,before){
+  const text=String(passage?.reading_text??passage?.text??"").replace(/\s+/gu," ").trim(),characters=Array.from(text),limit=240
+  if(characters.length<=limit)return text
+  if(before)return `…${characters.slice(-limit).join("").replace(/^\S+\s+/u,"").trimStart()}`
+  return `${characters.slice(0,limit).join("").replace(/\s+\S*$/u,"").trimEnd()}…`
+}
+function sourcePassageContext(context,address,article){
+  const excerpt=(side,text,label)=>typeof text==="string"&&text.trim()?`<aside class="route-source-context source-passage-context-${side}" data-source-context="${side}" aria-label="${label}"><p class="passage-text" dir="auto">${esc(text)}</p></aside>`:""
+  const before=excerpt("before",context?.before,"Previous in source"),after=excerpt("after",context?.after,"Next in source")
+  if(!before&&!after)return article
+  return `<details class="source-passage-context"><summary class="source-passage-context-toggle" aria-label="${esc(`Source context for ${address}`)}" title="Surrounding text"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg></summary>${before}</details>${article}${after}`
+}
+function sourcePassageContexts(passages){
+  const prose=arr(passages).filter(sourceContextProse),positions=new Map(prose.map((passage,index)=>[passage,index]))
+  return (passage,article)=>{
+    const index=positions.get(passage)
+    if(index===undefined)return article
+    return sourcePassageContext({
+      before:sourceContextExcerpt(prose[index-1],true),
+      after:sourceContextExcerpt(prose[index+1],false),
+    },passage.address||passage.id,article)
+  }
 }
 function sourceRoutePane(data,selectedId,reference){
   const sourceFocus=reference.kind==="passage",items=sourceFocus?[reference]:routeItems(reference,"SOURCE")
-  const passageCard=item=>`<div class="passage-row"><article${item.preserved?' data-studio-source-variant="preserved"':""} class="route-source-card ${String(item.id)===selectedId?"selected":""}" data-ref-id="${esc(item.id)}" data-select-passage="${esc(item.id)}" data-source-unit="${esc(item.unit_id||String(item.id).split(':')[0])}" role="button" tabindex="0" aria-pressed="false"><span class="passage-address"><span>${esc(item.id)}</span><b>${esc(item.sheet_title||item.title||"Exact source")}</b></span>${typeof item.reading_block_html === "string" ? `<div class="passage-text">${item.reading_block_html}</div>` : `<span class="passage-text">${esc(item.text)}</span>`}</article></div>`
-  const groups=new Map()
-  for(const item of items){const key=String(item.unit_id||String(item.id).split(':')[0]);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item)}
-  const passages=sourceFocus?items.map(passageCard).join(""):[...groups].map(([key,rows])=>routeReadingGroup(key,rows[0].sheet_title||rows[0].title||key,rows.length,`<div class="route-source-passages">${rows.map(passageCard).join("")}</div>`)).join("")
+  const chapter=data?.active_chapter,sourceUnit=item=>String(item.unit_id||String(item.id).split(":")[0])
+  // Reuse mounted presentation only when the passage and route registration
+  // agree on their wording and offsets.
+  const currentSource=!data?.preserved&&!reference.preserved&&!reference.source_pane
+  const canonical=chapter?.raw_unit_id&&!chapter.studio_manuscript&&currentSource&&
+    (!chapter.source_rendition_type||chapter.source_rendition_type==="canonical")
+  const mounted=new Map((canonical?arr(chapter.passages):[]).map(passage=>[String(passage.id),passage]))
+  const passageCard=item=>{
+    const id=String(item.id),unit=sourceUnit(item),passage=mounted.get(id)
+    const eligible=currentSource&&!item.preserved&&!item.source_pane&&item.resolved!==false&&item.route_available!==false&&
+      (!item.work_id||item.work_id===data?.work?.id)
+    const exact=eligible&&passage&&unit===chapter.raw_unit_id&&passage.route_available!==false&&
+      (!item.rendition_type||item.rendition_type==="canonical")&&(!item.source_variant_id||item.source_variant_id===chapter.source_variant_id)&&
+      (!item.language_code||item.language_code===chapter.source_language)&&
+      typeof item.text==="string"&&item.text.length&&item.text===passage.text&&
+      Number.isSafeInteger(item.char_start)&&Number.isSafeInteger(item.char_end)&&item.char_end>item.char_start&&
+      item.char_start===passage.char_start&&item.char_end===passage.char_end
+    const number=sourcePassageNumber(item)
+    // A chapter's display projection can move the whole passage into Notes.
+    // Keep the registered excerpt readable when that passage is opened in Routes.
+    const displayed=exact&&!passage.beautiful_apparatus_only&&passage.reading_block_html!=null?passage:item
+    const article=`<article${item.preserved?' data-studio-source-variant="preserved"':""} class="route-source-card ${id===selectedId?"selected":""}" data-ref-id="${esc(id)}" data-select-passage="${esc(id)}" data-source-unit="${esc(unit)}" role="button" tabindex="0" aria-label="Select passage${number?` ${esc(number)}`:""}" aria-pressed="false">${sourcePassageText(displayed)}</article>`
+    const card=`<div class="passage-row">${article}</div>`
+    return sourceFocus?`<div class="route-axiom-row">${card}${routeArrival(reference)}</div>`:card
+  }
+  const groups=groupRouteItems(items,sourceUnit)
+  const passageSheet=rows=>`<div class="route-source-passages">${rows.map(passageCard).join("")}</div>`
+  const passages=sourceFocus?passageSheet(items):[...groups].map(([key,rows])=>routeReadingGroup(key,routeReadingTitle(rows[0],data,key)||"Source chapter",rows.length,passageSheet(rows))).join("")
   const emptySource=arr(reference.linked_axioms).length?"Recorded links for this passage could not be resolved to available axioms.":"No recorded axiom uses this passage."
-  const content=sourceFocus?`<div class="route-axiom-row">${passages}${routeArrival(reference)}</div>${exactRouteEdges(reference).some(edge=>String(edge.source_id)===selectedId)?"":`<div class="route-empty">${emptySource}</div>`}`:passages||'<div class="route-empty">No registered passage has been resolved on this route yet. The axiom chain remains visible in the CARE panes.</div>'
-  return `<section class="desk-window source-pane route-pane" data-pane="source" data-layer="SOURCE" style="--pane-accent:#8a431d"><div class="window-titlebar"><strong>SOURCE / EXACT ROUTE</strong><span>${items.length} PASSAGES</span></div><div class="window-body"><div class="route-source-copy">${routeFocusHead(reference,"The source pane",sourceFocus?"outgoing":"incoming")}${content}</div></div></section>`
+  const content=sourceFocus?`${passages}${exactRouteEdges(reference).some(edge=>String(edge.source_id)===selectedId)?"":`<div class="route-empty">${emptySource}</div>`}`:passages||'<div class="route-empty">No registered passage has been resolved on this route yet. The axiom chain remains visible in the CARE panes.</div>'
+  return groupedRouteDrawer({id:"source",layer:"SOURCE",color:"#8a431d",label:"Exact route",groups,stack:data,reference,direction:sourceFocus?"outgoing":"incoming",content})
+}
+function readingRunEnd(stack,layer,current,{routing=false,presentation=false}={}){
+  const run=stack?.unfinished_reading_run,work=String(stack?.work?.id||'');
+  if(routing||presentation||!run||run.work_id!==work||!run.process_id||!['armed','running','interrupted','stopped'].includes(run.state))return '';
+  const options=sliderOptions(stack,layer),last=options.at(-1);
+  if(!last||String(last.id)!==String(current))return '';
+  return '<footer class="reading-run-end" data-reading-run-end hidden></footer>';
+}
+function readingRunPocket(stack,{routing=false}={}){
+  const run=stack?.unfinished_reading_run,work=String(stack?.work?.id||'');
+  if(routing||!run||run.work_id!==work||!run.process_id||!['armed','running','interrupted','stopped'].includes(run.state))return '';
+  const active=['armed','running'].includes(run.state),interrupted=run.state==='interrupted',message=active?'This reading is still being built':interrupted?'This run was interrupted. Finished work is saved.':'This run has more to finish',label=active?'View progress':'Finish this run';
+  return `<aside class="reading-run-pocket" data-reading-run-pocket hidden><button type="button" data-reading-import-run="${esc(run.process_id)}" data-reading-run-work="${esc(work)}" data-reading-run-attempt="${esc(run.pipeline_run_id||'')}" title="${esc(message)}" aria-label="${esc(label+' · '+(stack.work.title||'this book'))}"><i class="reading-run-end-lamp ${active?'is-running':interrupted?'is-interrupted':'needs-you'}" aria-hidden="true"></i><span>${label}</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5"/></svg></button></aside>`;
+}
+function readingRunGutter(rootBox,stripBox,panes,scale=1){
+  scale=Number.isFinite(scale)&&scale>0?scale:1;
+  const left=Math.max(rootBox.left,stripBox.left),right=Math.min(rootBox.right,stripBox.right),width=146,gap=12;
+  const visible=panes.filter(box=>box.width>0&&box.right>left&&box.left<right);
+  if(!visible.length)return null;
+  const bottom=Math.min(rootBox.bottom,stripBox.bottom);
+  if(Number.isFinite(bottom)&&bottom-stripBox.top<76*scale)return null;
+  const edge=Math.max(left,...visible.map(box=>Math.min(right,box.right)));
+  if(right-edge<(width+gap*2)*scale)return null;
+  return {left:(edge-rootBox.left)/scale+((right-edge)/scale-width)/2,top:(stripBox.top-rootBox.top)/scale+20};
+}
+function watchReadingRunPocket(runtime){
+  const root=runtime.root,view=root.ownerDocument?.defaultView;
+  if(!view?.requestAnimationFrame||!root.querySelector('[data-reading-run-pocket]'))return ()=>{};
+  let frame=null,disposed=false;
+  const fit=()=>{
+    frame=null;if(disposed)return;
+    const pocket=root.querySelector(':scope > [data-reading-run-pocket]')||root.querySelector('[data-reading-run-pocket]'),strip=root.querySelector(':scope > [data-strip]');
+    if(!pocket||!strip)return;
+    root.querySelectorAll('[data-reading-run-pocket]').forEach(other=>{if(other!==pocket)other.remove()});
+    const slots=[...root.querySelectorAll('[data-reading-run-end]')],panes=[...strip.querySelectorAll(':scope > .desk-window')].filter(pane=>!pane.hidden&&pane.getClientRects().length);
+    const active=root.ownerDocument.activeElement,focused=Boolean(active&&pocket.contains(active));
+    const hide=()=>{slots.forEach(slot=>{slot.hidden=true});pocket.hidden=true};
+    const run=runtime.data?.unfinished_reading_run,work=String(runtime.data?.stack?.work?.id||''),button=pocket.querySelector('button');
+    if(runtime.data?.mode!=='workspace'||runtime.data?.studio_embed||runtime.isRouting?.()||runtime.readerView==='outline'||!run||run.work_id!==work||!['armed','running','interrupted','stopped'].includes(run.state)||button?.dataset.readingImportRun!==run.process_id||button?.dataset.readingRunWork!==work||String(button?.dataset.readingRunAttempt||'')!==String(run.pipeline_run_id||'')){hide();return}
+    const rootBox=root.getBoundingClientRect(),stripBox=strip.getBoundingClientRect(),scale=rootBox.width/root.offsetWidth||1;
+    const place=readingRunGutter(rootBox,stripBox,panes.map(pane=>pane.getBoundingClientRect()),scale);
+    let parent=root;
+    if(place){pocket.dataset.placement='gutter';pocket.style.left=place.left+'px';pocket.style.top=place.top+'px'}
+    else{
+      const candidates=slots.filter(slot=>{const pane=slot.closest('.desk-window'),box=pane?.getBoundingClientRect();return pane&&!pane.hidden&&!pane.classList.contains('care-pane-minimized')&&box?.width>0&&box.right>stripBox.left&&box.left<stripBox.right});
+      parent=candidates.find(slot=>slot.closest('.source-pane'))||candidates.find(slot=>slot.closest('[data-pane]')?.dataset.pane===runtime.focused)||candidates[0];
+      if(!parent){hide();return}
+      parent.hidden=false;pocket.dataset.placement='tail';pocket.style.left='';pocket.style.top='';
+    }
+    if(pocket.parentElement!==parent)parent.append(pocket);
+    slots.forEach(slot=>{if(slot!==parent)slot.hidden=true});
+    pocket.hidden=false;
+    if(focused&&root.ownerDocument.activeElement!==active)active.focus({preventScroll:true});
+  };
+  const queue=()=>{if(!disposed&&frame===null)frame=view.requestAnimationFrame(fit)};
+  const resize=view.ResizeObserver?new view.ResizeObserver(queue):null;
+  resize?.observe(root);
+  const strip=root.querySelector(':scope > [data-strip]');
+  if(strip){resize?.observe(strip);strip.querySelectorAll(':scope > .desk-window').forEach(pane=>resize?.observe(pane));strip.addEventListener('scroll',queue,{passive:true})}
+  root.addEventListener('click',queue);view.addEventListener?.('resize',queue);view.visualViewport?.addEventListener?.('resize',queue);root.ownerDocument.fonts?.addEventListener?.('loadingdone',queue);
+  queue();
+  return ()=>{disposed=true;resize?.disconnect();strip?.removeEventListener('scroll',queue);root.removeEventListener('click',queue);view.removeEventListener?.('resize',queue);view.visualViewport?.removeEventListener?.('resize',queue);root.ownerDocument.fonts?.removeEventListener?.('loadingdone',queue);if(frame!==null)view.cancelAnimationFrame?.(frame)};
 }
 function bookReadingPane(classes,id,attributes,body,presentation){
   return presentation?presentation.pane(classes,attributes,body):`<section class="${classes}" data-pane="${esc(id)}" ${attributes}>${body}</section>`
 }
+function sourcePassageNumber(passage){
+  return passage.sequence||String(passage.id||"").match(/:P0*(\d+)$/i)?.[1]||""
+}
 function sourceBeautifulPassageAttributes(passage,detailsInUse=false){
   const projection=passage.beautiful_reading_block_html||''
-  const number=passage.sequence||String(passage.id).match(/:P0*(\d+)$/)?.[1]||String(passage.address||'').split('.').at(-1)||''
+  const number=sourcePassageNumber(passage)
   return `data-beautiful-passage-id="${esc(passage.id)}" data-beautiful-compact="${!detailsInUse&&beautifulSourceDetail(passage)}" data-beautiful-join-previous="${esc(passage.beautiful_join_previous||'')}" data-beautiful-passage-number="${esc(number)}" data-beautiful-omit-prefix="${esc(passage.beautiful_omit_prefix||'')}" data-beautiful-reading-html="${esc(projection)}" data-beautiful-original-html="${projection?esc(passage.reading_block_html||''):''}" data-beautiful-opening-foldable="${!detailsInUse&&beautifulHeadingDetail(passage)}"${passage.beautiful_title_page_role?` data-beautiful-title-page-role="${esc(passage.beautiful_title_page_role)}"`:''}${passage.beautiful_inline_figure===true?' data-beautiful-inline-figure="true"':''}`
 }
 function sourcePane(data,selectedId,reference,bookmarks=null,presentation=null){
@@ -2300,26 +2936,15 @@ function sourcePane(data,selectedId,reference,bookmarks=null,presentation=null){
   const contents=manuscript&&Array.isArray(chapter.studio_contents)?`<nav class="manuscript-contents" aria-label="Contents">${chapter.studio_contents.map(row=>`<button type="button" class="manuscript-contents-entry" data-chapter-id="${esc(row.raw_unit_id)}" data-contents-kind="${esc(row.kind)}" style="--contents-depth:${Math.max(0,Math.min(3,Number(row.depth)||0))}"><span>${esc(row.title)}</span><span aria-hidden="true">↗</span></button>`).join("")}</nav>`:""
   const passages=arr(chapter.passages).map(passage=>{
     if(passage.route_available===false)return `<div class="passage-row"><article class="passage" ${sourceBeautifulPassageAttributes(passage,sourceDetailsInUse.has(String(passage.id)))}><span class="passage-address">${esc(passage.address||"Translated paragraph")}</span><div class="passage-text" dir="auto">${passage.reading_block_html ?? esc(passage.text)}</div></article></div>`
-    const mark=presentation?presentation.mark(passage,chapter.raw_unit_id,"SOURCE"):bookmarks?sourceBookmarkButton(chapter.raw_unit_id,passage.id,bookmarks,passage.address||passage.id):""
-    const route=presentation?presentation.route(passage):`<button type="button" class="axiom-routes passage-routes" data-open-passage-routes="${esc(passage.id)}" aria-label="Open Routes for ${esc(passage.id)}" hidden>Routes →</button>`
-    return `<div class="passage-row${bookmarks||mark?" reader-has-mark":""}"><article class="passage ${String(passage.id)===selectedId?"selected":""}" data-ref-id="${esc(passage.id)}" data-select-passage="${esc(passage.id)}" data-source-unit="${esc(chapter.raw_unit_id)}"${presentation?.item(passage,chapter.raw_unit_id,"passage")||""} ${sourceBeautifulPassageAttributes(passage,sourceDetailsInUse.has(String(passage.id)))} role="button" tabindex="0" aria-pressed="false"${presentation?"":' aria-describedby="desk-selection-help"'}><span class="passage-address">${esc(passage.address||passage.id)}</span><div class="passage-text" dir="auto">${passage.reading_block_html ?? esc(passage.text)}</div></article>${route}${mark}</div>`
+    const address=passage.address&&passage.address!==passage.id?passage.address:sourcePassageNumber(passage)
+    const mark=presentation?presentation.mark(passage,chapter.raw_unit_id,"SOURCE"):bookmarks?sourceBookmarkButton(chapter.raw_unit_id,passage.id,bookmarks,address):""
+    const route=presentation?presentation.route(passage):`<button type="button" class="axiom-routes passage-routes" data-open-passage-routes="${esc(passage.id)}" aria-label="Open Routes for passage${address?` ${esc(address)}`:""}" hidden>Routes →</button>`
+    const article=`<article class="passage ${String(passage.id)===selectedId?"selected":""}" data-ref-id="${esc(passage.id)}" data-select-passage="${esc(passage.id)}" data-source-unit="${esc(chapter.raw_unit_id)}"${presentation?.item(passage,chapter.raw_unit_id,"passage")||""} ${sourceBeautifulPassageAttributes(passage,sourceDetailsInUse.has(String(passage.id)))} role="button" tabindex="0" aria-pressed="false"${presentation?"":' aria-describedby="desk-selection-help"'}><span class="passage-address">${esc(address)}</span>${sourcePassageText(passage)}</article>`
+    return `<div class="passage-row${bookmarks||mark?" reader-has-mark":""}">${article}${route}${mark}</div>`
   }).join("")
   const kicker=manuscript?(chapter.studio_book_page_kind==="chapter"?`CHAPTER ${chapter.chapter_number}`:chapter.studio_book_page_kind==="part"?chapter.slider_stop_label:chapter.title):`CHAPTER ${chapter.chapter_number||""} · ${chapter.source_rendition_type==="machine"?"MACHINE TRANSLATION":chapter.source_rendition_type==="supplied"?"SUPPLIED TRANSLATION":"EXACT SOURCE"}`
-  return bookReadingPane("desk-window source-pane","source",`data-layer="SOURCE" data-studio-manuscript="${manuscript}" data-studio-source-variant="${esc(chapter.source_rendition_type||"canonical")}" style="--pane-accent:#8a431d"`,`<div class="window-titlebar"><strong><span class="reader-full-title">SOURCE / ${esc(chapter.label||chapter.title)}</span><span class="reader-simple-title">SOURCE${chapter.chapter_number?` / ${esc(chapter.chapter_number)}`:""}</span></strong>${slider?.heading||""}<span>${manuscript?"SAVED SOURCE":`${arr(chapter.passages).length} PASSAGES`}</span>${presentation?presentation.bookmark(chapter):bookmarks?sourceBookmarkButton(chapter.raw_unit_id,"",bookmarks,chapter.title):""}</div>${slider?.rail||""}<div class="window-body" data-reading-id="${esc(chapter.raw_unit_id)}"><div class="source-layout"><main class="source-copy" data-beautiful-typeset-ready="${chapter.beautiful_typeset!==false}" data-beautiful-opening-titles="${esc(JSON.stringify(beautifulTextChapterTitles(chapter)))}" data-beautiful-opening-passage-id="${esc(chapter.beautiful_opening_passage_id||'')}"><header class="source-head"><span class="pane-kicker" data-slider-preview-kicker>${esc(kicker)}</span>${presentation?"":sheetVersionTrigger(sourceTranslationSheet(chapter),{pane:true})}${chapter.reading_title_context?`<p class="source-heading-context">${esc(chapter.reading_title_context)}</p>`:""}<h2><span class="reader-full-title" data-slider-preview-title>${esc(chapter.reading_title||chapter.title)}</span><span class="reader-simple-title" data-slider-preview-simple>${esc(paneSimpleTitle(chapter,data,"SOURCE"))}</span></h2>${readerPaneImprint(chapter,"SOURCE")}<p>${esc(data?.work?.author||"")}</p></header>${contents||passages||(manuscript?'<p class="trace-empty">This saved page is blank.</p>':'<p class="trace-empty">No registered passages in this chapter.</p>')}</main></div></div>`,presentation)
-}
-function traceLabel(item,layer){
-  if(String(layer).toUpperCase()==="SOURCE")return "Saved source passage"
-  const direct=[...new Set(arr(item.source_trace))],deep=[...new Set([...arr(item.deep_source_trace),...arr(item.matrix_trace)])].filter(id=>!direct.includes(id))
-  if(deep.length&&direct.length&&["XR","XS","SC","XA","CB"].includes(String(layer).toUpperCase()))return `${direct.length} direct trace${direct.length===1?"":"s"} · ${deep.length} deeper reference${deep.length===1?"":"s"}`
-  const traces=[...direct,...deep]
-  const passages=new Set(arr(item.passage_trace_ids).map(String))
-  if(String(layer).toUpperCase()==="CH"&&item.grounding_pending&&!passages.size)return "Grounding pending · new passage layer"
-  if(String(layer).toUpperCase()==="CH"&&passages.size){
-    const refs=[...new Set(traces.map(value=>String(value).trim().replace(/^[\[\]`]+|[\[\]`]+$/g,"")).filter(Boolean))]
-    const axioms=refs.filter(id=>!passages.has(id)&&!/^RAW_.*:P\d+$/i.test(id)),unresolved=refs.filter(id=>!passages.has(id)&&/^RAW_.*:P\d+$/i.test(id))
-    return [axioms.length?`${axioms.length} axiom trace${axioms.length===1?"":"s"}`:"",`${passages.size} passage trace${passages.size===1?"":"s"}`,unresolved.length?`${unresolved.length} unresolved passage reference${unresolved.length===1?"":"s"}`:""].filter(Boolean).join(" · ")
-  }
-  return traces.length?`${traces.length} exact trace${traces.length===1?"":"s"}`:"No explicit trace in this record"
+  const count=slider?.options?unitDrawerCount(slider.index,slider.options.length):""
+  return bookReadingPane("desk-window source-pane","source",`data-layer="SOURCE"${count?" data-source-chapter-count":""} data-studio-manuscript="${manuscript}" data-studio-source-variant="${esc(chapter.source_rendition_type||"canonical")}" style="--pane-accent:#8a431d"`,`<div class="window-titlebar"><strong${count?' class="source-folded-title"':""}><span class="reader-full-title">SOURCE / ${esc(chapter.label||chapter.title)}</span><span class="reader-simple-title">SOURCE${chapter.chapter_number?` / ${esc(chapter.chapter_number)}`:""}</span></strong>${slider?.heading||""}${count}<span>${manuscript?"SAVED SOURCE":`${arr(chapter.passages).length} PASSAGES`}</span>${presentation?presentation.bookmark(chapter):bookmarks?sourceBookmarkButton(chapter.raw_unit_id,"",bookmarks,chapter.title):""}</div>${slider?.rail||""}<div class="window-body" data-reading-id="${esc(chapter.raw_unit_id)}"><div class="source-layout"><main class="source-copy" data-beautiful-typeset-ready="${chapter.beautiful_typeset!==false}" data-beautiful-opening-titles="${esc(JSON.stringify(beautifulTextChapterTitles(chapter)))}" data-beautiful-opening-passage-id="${esc(chapter.beautiful_opening_passage_id||'')}" data-beautiful-verified-layout="${chapter.beautiful_verified_layout===true}"><header class="source-head"><span class="pane-kicker" data-slider-preview-kicker>${esc(kicker)}</span>${presentation?"":sheetVersionTrigger(sourceTranslationSheet(chapter),{pane:true})}${chapter.reading_title_context?`<p class="source-heading-context">${esc(chapter.reading_title_context)}</p>`:""}<h2><span class="reader-full-title" data-slider-preview-title>${esc(chapter.reading_title||chapter.title)}</span><span class="reader-simple-title" data-slider-preview-simple>${esc(paneSimpleTitle(chapter,data,"SOURCE"))}</span></h2><p>${esc(data?.work?.author||"")}</p></header>${contents||passages||(manuscript?'<p class="trace-empty">This saved page is blank.</p>':'<p class="trace-empty">No registered passages in this chapter.</p>')}${chapter.reading_inline_notes_html||""}</main></div>${readingRunEnd(data,'SOURCE',chapter.raw_unit_id,{routing:isRouteReference(reference),presentation:Boolean(presentation)})}</div>`,presentation)
 }
 function routeHistoryControls(history={},options={}){
   const historyAction=options.lateral?'data-lateral-route-history':options.connected?'data-connection-route-history':'data-route-history'
@@ -2327,37 +2952,67 @@ function routeHistoryControls(history={},options={}){
   const arrow=(direction,label,enabled,path)=>`<button type="button" class="route-history-arrow" ${historyAction}="${direction}" aria-label="${label}" title="${label}" ${enabled?"":"disabled"}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="${path}"/></svg></button>`
   return `<div class="route-history-actions" role="group" aria-label="Route navigation">${arrow(-1,"Previous route",history.can_back,"M16 10H4m6-6-6 6 6 6")}${arrow(1,"Next route",history.can_forward,"M4 10h12m-6-6 6 6-6 6")}<button type="button" class="route-close" ${closeAction} title="Close route and return to reading">Close route</button></div>`
 }
-function carePane(unit,index,selectedId,reference,stack,relocatedIds=new Set(),showVersions=false,bookmarks=[],fieldBookmarks=false,presentation=null){
+function carePane(unit,index,selectedId,reference,stack,relocatedIds=new Set(),versionControls=null,bookmarks=[],fieldBookmarks=false,presentation=null,savedRoute=null,comparison=null){
   const color=unit.pane_accent||layerColor(unit.type,unit)
   const focusLayer=String(reference?.layer||(reference?.kind==="passage"?"PASSAGE":"")).toUpperCase(),isRoute=isRouteReference(reference),isUpstream=isRoute&&readingRank(unit)<readingRank({...reference,layer:focusLayer}),isDownstream=isRoute&&routeMode(reference)!=="incoming"&&readingRank(unit)>readingRank({...reference,layer:focusLayer})
   const mcPartition=unit.type==="MC"&&Boolean(mcLevel(unit)||unit.mc_partitioned),isFocus=String(unit.id)===String(reference?.unit_id),routedItems=routeItemsForUnit(reference,unit),levelAttribute=unit.type==="MC"&&mcLevel(unit)?` data-mc-level="${mcLevel(unit)}"`:""
   if(isUpstream||isDownstream||(isRoute&&mcPartition&&!isFocus&&routedItems.length)){
-    const feeders=routedItems,grouped=routeGroups(feeders,selectedId)
-    return `<section class="desk-window care-pane route-pane" data-pane="${esc(unit.id)}" data-layer="${esc(unit.type)}"${levelAttribute} style="--pane-accent:${color}"><div class="window-titlebar"><strong>${esc(readerLayerLabel(unit.type,unit))} / ROUTE ${isDownstream?"DESTINATIONS":"FEEDERS"}</strong><span>${feeders.length} EXACT</span></div><div class="window-body"><div class="route-focus">${routeFocusHead(reference,`The ${unit.type} pane`,isDownstream?"outgoing":"incoming")}${grouped||`<div class="route-empty">This route does not name an explicit ${esc(unit.type)} axiom. It may jump across this scale or the trace may not yet be registered.</div>`}</div></div></section>`
+    const groups=groupRouteItems(routedItems),content=renderRouteGroups(groups,selectedId,stack)||`<div class="route-empty">This route does not name an explicit ${esc(unit.type)} axiom. It may jump across this scale or the trace may not yet be registered.</div>`
+    return groupedRouteDrawer({id:unit.id,layer:unit.type,color,attributes:levelAttribute,label:isDownstream?"Route destinations":"Route feeders",groups,stack,reference,direction:isDownstream?"outgoing":"incoming",content,unit})
   }
   const feederIds=new Set(routedItems.filter(item=>item.resolved!==false).map(item=>String(item.id)))
+  const noRouteIds=new Set(presentation?[]:arr(unit.no_route_ids))
   // Dialogue sheets keep their original entry point, including text-only dialogues.
   const dialogue=/^WORK_DLG_/i.test(String(stack?.work?.id||unit.work_id||''))||/^CH_DLG_/i.test(String(unit.id||unit.unit_id||''))
   const defaultSectionIndex=dialogue?0:Math.min(1,arr(unit.sections).length-1)
   const sections=arr(unit.sections).map((section,sectionIndex)=>{
-    const visibleItems=arr(section.items).filter(item=>String(item.id)===selectedId||!relocatedIds.has(String(item.id)))
-    if(!visibleItems.length&&arr(section.items).length)return ""
+    const sectionItems=arr(section.items)
+    const visibleItems=sectionItems.filter(item=>String(item.id)===selectedId||!relocatedIds.has(String(item.id)))
+    if(!visibleItems.length&&sectionItems.length)return ""
     const contains=visibleItems.some(item=>String(item.id)===selectedId||feederIds.has(String(item.id)))
     const items=visibleItems.map(item=>{
-      const content=`<span class="axiom-id" ${axiomCopyAttributes(item.id)}>${esc(item.address||item.id)} · ${esc(item.id)}</span><span class="axiom-text">${item.reading_html ?? esc(item.text)}</span><span class="axiom-trace">${esc(traceLabel(item,unit.type))}</span>`
-      if(isRoute){const button=`<article role="button" tabindex="0" class="axiom-button ${String(item.id)===selectedId?"selected":feederIds.has(String(item.id))?"route-feeder":""}" data-ref-id="${esc(item.id)}" data-select-axiom="${esc(item.id)}" data-selection-unit="${esc(unit.id)}" aria-pressed="false">${content}</article>`;return `<div class="axiom-row route-axiom-row">${button}${axiomCopyStatus()}${String(item.id)===selectedId?routeArrival(reference):`<button type="button" class="axiom-routes" data-open-axiom-routes="${esc(item.id)}" aria-label="Open Routes for ${esc(item.id)}" hidden>Routes →</button>`}</div>`}
-      const route=presentation?presentation.route(item):`<button type="button" class="axiom-routes" data-open-axiom-routes="${esc(item.id)}" aria-label="Open Routes for ${esc(item.id)}" hidden>Routes →</button>`
+      const address=String(item.address||"").trim().replace(/^(?:CH|CL|MC\d*|WB|CB)\./i,"")
+      const displayAddress=/^(?:[^.:]+\.)*\d+$/.test(address)?address:`${section.number||sectionIndex+1}.${String(sectionItems.indexOf(item)+1).padStart(2,"0")}`
+      const content=`<span class="axiom-id" data-reader-code="${esc(item.id)}">${esc(displayAddress)}</span><span class="axiom-text">${item.reading_html ?? esc(item.text)}</span>`
+      const noRoutes=item.resolved===false||noRouteIds.has(String(item.id))
+      const route=noRoutes?noRoutesMark:presentation?presentation.route(item):`<button type="button" class="axiom-routes" data-open-axiom-routes="${esc(item.id)}" aria-label="Open Routes for ${esc(item.id)}" hidden>Routes →</button>`
+      if(isRoute){
+        const button=`<article role="button" tabindex="0" class="axiom-button ${String(item.id)===selectedId?"selected":feederIds.has(String(item.id))?"route-feeder":""}" data-ref-id="${esc(item.id)}" data-select-axiom="${esc(item.id)}" data-selection-unit="${esc(unit.id)}" aria-pressed="false">${content}</article>`
+        return `<div class="axiom-row route-axiom-row">${button}${axiomCopyStatus()}${String(item.id)===selectedId?routeArrival(reference):route}</div>`
+      }
       const mark=presentation?.mark(item,unit.id,unit.type)||""
       return `<div class="axiom-row${mark?" reader-has-mark":""}"${item.source_pane?` data-connection-source-pane="${esc(item.source_pane)}"`:""}><article role="button" tabindex="0" class="axiom-button" data-ref-id="${esc(item.id)}" data-select-axiom="${esc(item.id)}" aria-pressed="false"${presentation?presentation.item(item,unit.id,"axiom"):' aria-describedby="desk-selection-help"'}>${content}</article>${axiomCopyStatus()}${route}${mark}</div>`
     }).join("")
-    return `<details class="care-section"${presentation?` data-section="${sectionIndex}"`:""}${section.source_pane?` data-connection-reading="${esc(section.source_pane)}"`:""} ${contains||(!isRoute&&sectionIndex===defaultSectionIndex)?"open":""}><summary><span>${esc(section.number||String(sectionIndex+1))} · ${esc(section.name)}</span><small>${visibleItems.length}</small></summary><div class="axiom-list">${items}</div></details>`
+    const excerpt=Boolean(savedRoute&&section.source_pane)
+    const summary=excerpt?`<span class="unit-drawer-excerpt-tab">${esc(section.name)}</span>`:`<span>${esc(section.number||String(sectionIndex+1))} · ${esc(section.name)}</span>`
+    return `<details class="care-section${excerpt?" unit-drawer-excerpt":""}"${presentation?` data-section="${sectionIndex}"`:""}${section.source_pane?` data-connection-reading="${esc(section.source_pane)}"`:""} ${contains||excerpt||(!isRoute&&sectionIndex===defaultSectionIndex)?"open":""}><summary>${summary}<small>${visibleItems.length}</small></summary><div class="axiom-list">${items}</div></details>`
   }).join("")
   const identity=unit.identity||{}
-  const sheetItems=new Set(arr(unit.sections).flatMap(section=>arr(section.items)).map(item=>String(item.id))),levelPeers=isRoute&&mcPartition&&isFocus?routedItems.filter(item=>!sheetItems.has(String(item.id))&&String(item.id)!==selectedId):[],levelPeerMarkup=levelPeers.length?`<div class="mc-level-peers">${routeGroups(levelPeers,selectedId)}</div>`:""
-  const selectedNote=isRoute&&String(unit.type).toUpperCase()===focusLayer&&(!mcPartition||isFocus)?`<div class="route-recipient"><span>${routeMode(reference)==="incoming"?"Receiving at":routeMode(reference)==="both"?"Flowing through":"Flowing from"} <b>${esc(identity.title||unit.title||unit.id)}</b></span><button type="button" class="route-close route-pane-close" data-clear-reference aria-label="Close route focus" title="Close route"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>`:""
+  const sheetItems=new Set(arr(unit.sections).flatMap(section=>arr(section.items)).map(item=>String(item.id))),levelPeers=isRoute&&mcPartition&&isFocus?routedItems.filter(item=>!sheetItems.has(String(item.id))&&String(item.id)!==selectedId):[],levelPeerMarkup=levelPeers.length?`<div class="mc-level-peers">${routeGroups(levelPeers,selectedId,stack)}</div>`:""
+  const routeRecipient=isRoute&&String(unit.type).toUpperCase()===focusLayer&&(!mcPartition||isFocus)
+  const selectedNote=routeRecipient?`<div class="route-recipient"><span>${routeMode(reference)==="incoming"?"Receiving at":routeMode(reference)==="both"?"Flowing through":"Flowing from"} <b>${esc(identity.title||unit.title||unit.id)}</b></span>${routeDrawerClose()}</div>`:""
   const sectionActions=!isRoute&&arr(unit.sections).length?`<div class="sheet-actions" role="group" aria-label="${esc(identity.title||unit.title||unit.id)} sections"><button type="button" data-sheet-sections="collapse" aria-label="Collapse all sections" title="Collapse all sections"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 3 4 4 4-4M4 10h12m-10 7 4-4 4 4"/></svg></button><button type="button" data-sheet-sections="expand" aria-label="Expand all sections" title="Expand all sections"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 4-4 4 4M4 10h12m-10 4 4 4 4-4"/></svg></button></div>`:""
-  const slider=!isRoute&&(paneSliderParts(stack,unit.reader_slot||unit.type,unit.reader_option_id||unit.id,{docked:true})||presentation?.slider?.())
-  return bookReadingPane("desk-window care-pane",unit.id,`data-layer="${esc(unit.type)}"${levelAttribute}${isRoute?"":" data-reading-sheet"}${unit.reader_slot?` data-reader-slot="${esc(unit.reader_slot)}"`:""} style="--pane-accent:${color}"`,`<div class="window-titlebar"><strong>${isRoute?`${esc(readerLayerLabel(unit.type,unit))} / ${esc(identity.title||unit.title||unit.id)}`:`<span class="reader-full-title">${esc(readerLayerLabel(unit.type,unit))} / ${esc(identity.title||unit.title||unit.id)}</span><span class="reader-simple-title">${esc(readerLayerLabel(unit.type,unit))} / ${esc(["CL","MC"].includes(unit.type)?paneSimpleTitle(unit,stack):unit.type==="CH"?`Chapter ${unit.chapter_number||unit.sequence_number||arr(stack?.sheet_options?.CH).findIndex(row=>String(row.id)===String(unit.id))+1||index+1}`:unit.type==="WB"?"Whole book":identity.title||unit.title||unit.id)}</span>`}</strong>${slider?.heading||""}<span>${unit.item_count??arr(unit.items).length} AXIOMS</span>${presentation?presentation.bookmark(unit):showVersions&&!isRoute?paneBookmarkButton(unit,bookmarks,fieldBookmarks):""}</div>${slider?.rail||""}<div class="window-body" data-reading-id="${esc(unit.reader_option_id||unit.id)}"><header class="care-head">${showVersions&&!isRoute?sheetVersionTrigger(unit,{pane:true}):""}<span class="pane-kicker"${isRoute?"":" data-slider-preview-kicker"}>${esc(identity.kicker||unit.type||"CARE SHEET")}</span><div class="care-heading"><h2>${isRoute?esc(identity.title||unit.title||unit.label):`<span class="reader-full-title" data-slider-preview-title>${esc(identity.title||unit.title||unit.label)}</span><span class="reader-simple-title" data-slider-preview-simple>${esc(paneSimpleTitle(unit,stack))}</span>`}</h2>${sectionActions}</div>${readerPaneImprint(unit)}<p${isRoute?"":` data-slider-preview-context${["CL","MC"].includes(unit.type)?` class="title-chapter-trail" title="${esc(identity.context||unit.id)}"`:""}`}>${esc(identity.context||unit.id)}</p></header>${selectedNote}${levelPeerMarkup}<div class="care-sections">${sections||'<p class="trace-empty">No readable axioms in this sheet.</p>'}</div></div>`,presentation)
+  const readingId=unit.reader_option_id||unit.id,key=sheetLayerKey(unit)
+  const slider=!isRoute&&(paneSliderParts(stack,unit.type,readingId,{key,docked:true})||presentation?.slider?.())
+  const routeFile=isRoute||Boolean(savedRoute),drawerNoun=drawerUnitNoun(unit.type)
+  const showVersions=Boolean(versionControls),versionTool=showVersions&&!routeFile?sheetVersionTrigger(unit,{pane:true,allowSingle:Boolean(comparison||versionControls.switchBuilds),readingModes:Boolean(comparison||versionControls.switchBuilds),buildChoices:versionControls.switchBuilds?sheetBuildVersionChoices(unit):[]}):""
+  if(!presentation&&(savedRoute||drawerNoun&&(isRoute||slider?.options))){
+    const options=slider?.options||sliderOptions(stack,key),position=slider?.index??options.findIndex(option=>String(option.id)===String(readingId))
+    const number=position+1,title=savedRoute?.title||identity.title||unit.title||unit.label||unit.id,layer=readerLayerLabel(unit.type,unit)
+    const count=unitDrawerCount(position,options.length)
+    const tabs=routeFile?routeDrawerBand(`${layer} · ${number||"Route"}`,position,options.length):`<div class="unit-drawer-tabs" data-drawer-tabs data-drawer-index="${position}" role="group" aria-label="Nearby readings">${drawerTabs(options,position,unit.type)}</div>`
+    const actions=routeRecipient?`<div class="route-recipient">${routeDrawerClose()}</div>`:routeFile?"":sectionActions
+    const label=savedRoute?`${layer} · Saved route`:number?`${drawerNoun} ${number}`:drawerNoun
+    const context=savedRoute&&identity.context?`<p class="unit-drawer-route-context">${esc(identity.context)}</p>`:""
+    const heading=unitDrawerHeading({label,work:stack?.work?.title||unit.work_title,title,tools:versionTool,actions,imprint:readerPaneImprint(unit),context,preview:!routeFile,grouped:savedRoute?.grouped})
+    const face=`<div class="unit-drawer-face">${heading}${levelPeerMarkup}<div class="care-sections">${sections||'<p class="trace-empty">No readable axioms in this sheet.</p>'}</div></div>`
+    const attributes=`data-layer="${esc(unit.type)}"${levelAttribute} data-unit-drawer${routeFile?" data-route-drawer":""}${savedRoute?.grouped?" data-route-grouped":""}${isRoute?"":" data-reading-sheet"}${unit.reader_slot?` data-reader-slot="${esc(unit.reader_slot)}"`:""} style="--pane-accent:${color}"`
+    const paneTools=showVersions?paneBookmarkButton(unit,bookmarks,fieldBookmarks):""
+    const chrome=routeFile?routeDrawerTitlebar(layer,title,count):unitDrawerTitlebar(layer,comparison?.title||title,comparison?.heading||slider?.heading||"",count,paneTools,comparison?.brand||"")
+    const motionIndex=routeFile?"":` data-drawer-reading-index="${position}"`
+    return bookReadingPane("desk-window care-pane",comparison?.pane||unit.id,attributes+(comparison?.attributes||""),`${chrome}${comparison?.rail||slider?.rail||""}<div class="window-body" data-reading-id="${esc(readingId)}"${motionIndex}>${tabs}${face}${readingRunEnd(stack,key,readingId,{routing:routeFile})}</div>`)
+  }
+  return bookReadingPane("desk-window care-pane",unit.id,`data-layer="${esc(unit.type)}"${levelAttribute}${isRoute?"":" data-reading-sheet"}${unit.reader_slot?` data-reader-slot="${esc(unit.reader_slot)}"`:""} style="--pane-accent:${color}"`,`<div class="window-titlebar"><strong>${isRoute?`${esc(readerLayerLabel(unit.type,unit))} / ${esc(identity.title||unit.title||unit.id)}`:`<span class="reader-full-title">${esc(readerLayerLabel(unit.type,unit))} / ${esc(identity.title||unit.title||unit.id)}</span><span class="reader-simple-title">${esc(readerLayerLabel(unit.type,unit))} / ${esc(["CL","MC"].includes(unit.type)?paneSimpleTitle(unit,stack):unit.type==="CH"?`Chapter ${unit.chapter_number||unit.sequence_number||arr(stack?.sheet_options?.CH).findIndex(row=>String(row.id)===String(unit.id))+1||index+1}`:unit.type==="WB"?"Whole book":identity.title||unit.title||unit.id)}</span>`}</strong>${slider?.heading||""}<span>${unit.item_count??arr(unit.items).length} AXIOMS</span>${presentation?presentation.bookmark(unit):showVersions&&!isRoute?paneBookmarkButton(unit,bookmarks,fieldBookmarks):""}</div>${slider?.rail||""}<div class="window-body" data-reading-id="${esc(unit.reader_option_id||unit.id)}"><header class="care-head">${versionTool}<span class="pane-kicker"${isRoute?"":" data-slider-preview-kicker"}>${esc(identity.kicker||unit.type||"CARE SHEET")}</span><div class="care-heading"><h2>${isRoute?esc(identity.title||unit.title||unit.label):`<span class="reader-full-title" data-slider-preview-title>${esc(identity.title||unit.title||unit.label)}</span><span class="reader-simple-title" data-slider-preview-simple>${esc(paneCompactHeading(unit,stack))}</span>`}</h2>${sectionActions}</div>${readerPaneImprint(unit)}<p${isRoute?"":` data-slider-preview-context${["CL","MC"].includes(unit.type)?` class="title-chapter-trail" title="${esc(identity.context||unit.id)}"`:""}`}>${esc(identity.context||unit.id)}</p></header>${selectedNote}${levelPeerMarkup}<div class="care-sections">${sections||'<p class="trace-empty">No readable axioms in this sheet.</p>'}</div>${readingRunEnd(stack,unit.reader_slot||sheetLayerKey(unit),unit.reader_option_id||unit.id,{routing:isRoute,presentation:Boolean(presentation)})}</div>`,presentation)
 }
 function traceGroup(title,items,empty){
   const rows=arr(items).map(item=>`<button type="button" class="trace-card" data-ref-id="${esc(item.id)}" ${item.kind==="unresolved"?"disabled":""}><strong>${esc(item.layer||item.kind)} · ${esc(item.id)}</strong><span>${esc(textClip(item.reading_text ?? item.text ?? item.title,220))}</span></button>`).join("")
@@ -2375,7 +3030,6 @@ function inspectorPane(reference,reviewer,rating){
       traceGroup("USED BY · LATER LAYERS",reference.used_by_elsewhere,"No derived axiom explicitly names it yet.")
   return `<section class="desk-window inspector-pane" data-pane="inspector" style="--pane-accent:${layerColor(reference.layer,reference)}"><div class="window-titlebar"><strong>TRACE INSPECTOR / ${esc(reference.layer||reference.kind)}</strong><span>${source?"PASSAGE":"AXIOM"}</span></div><div class="window-body"><article class="inspector-content"><button type="button" class="route-close" data-clear-reference>× CLOSE FOCUS</button><div class="inspect-id">${esc(reference.id)}</div><h3 class="inspect-title">${esc(reference.title||reference.id)}</h3>${source && typeof reference.reading_block_html === "string" ? `<div class="inspect-text source">${reference.reading_block_html}</div>` : `<p class="inspect-text ${source?"source":""}">${reference.reading_html ?? esc(reference.text)}</p>`}<p class="inspect-meta">${esc(reference.metadata||"")}</p>${source?"":`<div class="rating-box"><div class="rating-head"><strong>${esc(reviewer||"Reader")}'S RATING</strong><span>${Number(rating||0)?`${Number(rating)} / 5`:"NOT RATED"}</span></div><div class="stars">${stars}</div></div>`}${groups}</article></div></section>`
 }
-function loadingScreen(){return `<div class="load-screen" data-load-screen><div class="load-box"><div class="load-title"><span>OPENING CARE DESK</span><span>READING LINEAGE</span></div><div class="care-wire"><div class="wire-node">CH</div><div class="wire-node">CL</div><div class="wire-node">MC</div><div class="wire-node">WB</div></div><div class="load-caption">Keeping source and every scale in one navigable line…</div></div></div>`}
 function connectionControls(data){return connectionDiscoveryControls(data)}
 
 function connectionTabRail(tabs,data){
@@ -2445,9 +3099,10 @@ function connectionFieldWindows(connection){
       unit.identity={...unit.identity,kicker:`${connectionLayerLabel(pane)} · ${pane.grouped_panes.length} traced readings`}
     }
     if(pane.layer==="MC"){unit.pane_accent=connectionMacroColor(pane);unit.mc_level=connectionMacroLevel(pane)}
-    let html=carePane(unit,index,reference?.id||"",null,{})
+    const savedRoute=reference?{grouped:Boolean(pane.grouped_panes),title:pane.grouped_panes?`${pane.grouped_panes.length} readings`:pane.title||unit.title}:null
+    let html=carePane(unit,index,reference?.id||"",null,{},undefined,false,[],false,null,savedRoute)
     if(pane.layer==="MC")html=html.replace('<div class="window-titlebar"><strong>MC /',`<div class="window-titlebar"><strong>${connectionLayerLabel(pane)} /`)
-    if(pane.grouped_panes)html=html.replace('<div class="window-body"',connectionLayerSlider(pane)+'<div class="window-body"').replace(/(<details class="care-section"[^>]*)(>)/g,(_,attributes,end)=>attributes.includes(" open")?attributes+end:attributes+" open"+end)
+    if(pane.grouped_panes)html=html.replace('<div class="window-body"',connectionLayerSlider(pane)+'<div class="window-body"')
     if(reference){if(!wholeSheet)html=html.replaceAll('class="axiom-button"',`class="axiom-button route-feeder"`);html=html.replace(`data-ref-id="${esc(reference.id)}"`, `data-ref-id="${esc(reference.id)}" data-connection-selected="true"`)}
     if(wholeSheet)html=html.replace('<header class="care-head">',`<header class="care-head" data-ref-id="${esc(wholeSheet.id)}" data-connection-whole-sheet="true">`)
     const note=(pane.role==="origin"?`<p class="connection-edition">${esc(pane.source_verification==="hash-recorded-import-closure"?"Original imported source · input edition not certified":pane.historical_input_verified===false?"Recorded source · matched preserved edition":pane.provenance_verified?"Saved source edition":"Recorded source · edition not certified")}${pane.version?` · ${esc(pane.version)}`:""}</p>`:"")+(pane.historical_input_verified===false?'<p class="connection-edition">Original run did not pin its input edition.</p>':"")+(wholeSheet?'<p class="connection-edition">Whole-book reference · no individual axiom specified</p>':"")
@@ -2487,8 +3142,8 @@ function connectionBookWindows(stack){
   const reference=stack.reference||null,selectedId=String(reference?.id||""),workId=String(stack.work?.id||""),outgoingOnly=reference?.kind==="axiom"&&routeMode(reference)==="outgoing"
   const units=studyPanes(stack,reference),partitionedMC=reference?.layer==="MC"&&Boolean(mcLevel(reference)||units.some(unit=>unit.type==="MC"&&unit.mc_partitioned))
   const incoming=partitionedMC?[]:sameLayerRouteItems(reference,"incoming"),outgoing=partitionedMC?[]:sameLayerRouteItems(reference,"outgoing").filter(item=>!incoming.some(peer=>peer.id===item.id)),relocated=new Set([...incoming,...outgoing].map(item=>String(item.id)))
-  const rows=units.flatMap((unit,index)=>{const focus=String(unit.id)===String(reference?.unit_id);return [focus?sameLayerRoutePane(reference,"incoming",incoming):"",carePane(unit,index,selectedId,reference,stack,focus?relocated:new Set()),focus?sameLayerRoutePane(reference,"outgoing",outgoing):""]})
-  const windows=[...rows.reverse(),outgoingOnly?"":sourcePane(stack,selectedId,reference)].join("").replaceAll('<div class="window-titlebar"><strong>',`<div class="window-titlebar"><strong>${esc(stack.work?.title||"Connected book")} · `)
+  const rows=units.flatMap((unit,index)=>{const focus=String(unit.id)===String(reference?.unit_id);return [focus?sameLayerRoutePane(reference,"incoming",incoming,stack):"",carePane(unit,index,selectedId,reference,stack,focus?relocated:new Set()),focus?sameLayerRoutePane(reference,"outgoing",outgoing,stack):""]})
+  const windows=[...rows.reverse(),outgoingOnly?"":sourcePane(stack,selectedId,reference)].join("").replace(/(<div class="window-titlebar"><strong(?: class="unit-drawer-folded-title")?>)/g,opening=>`${opening}${esc(stack.work?.title||"Connected book")} · `)
   const edition=`<span class="connection-edition-label">${esc(stack.edition_label||"Current Library edition")}</span>`
   return connectionScopeMarkup(windows.replaceAll('<header class="care-head">',`<header class="care-head">${edition}`).replaceAll('<header class="source-head">',`<header class="source-head">${edition}`),"book",workId)
 }
@@ -2500,7 +3155,7 @@ function connectionWindows(data){
   return {windows:field.windows+others.map(connectionBookWindows).join(""),tabs,threePaneRoute:connection.field==="lateral"&&Boolean(connection.reference)&&field.panes.length===3&&!field.windows.includes("connection-unresolved")}
 }
 function workspace(data){
-  const stack=data?.stack||{},reference=data?.reference||null,selectedId=String(reference?.id||data?.selected_reference_id||"")
+  const stack={...(data?.stack||{}),unfinished_reading_run:data?.mode==="workspace"&&!data?.studio_embed?data?.unfinished_reading_run:null},reference=data?.reference||null,selectedId=String(reference?.id||data?.selected_reference_id||"")
   const connectedRouting=Boolean(data?.connection?.reference)
   const outgoingOnly=reference?.kind==="axiom"&&routeMode(reference)==="outgoing"
   const panes=studyPanes(stack,reference),partitionedMC=reference?.layer==="MC"&&Boolean(mcLevel(reference)||panes.some(unit=>unit.type==="MC"&&unit.mc_partitioned))
@@ -2511,11 +3166,13 @@ function workspace(data){
   const tabs=(originalReaderPayload(data)?paneTab("original","ORIGINAL"):"")+(dialogueMedia(data)?paneTab("dialogue-media",dialogueMedia(data).kind==="audio"?"AUDIO":"VIDEO"):"")+(connectedRouting?"":[outgoingOnly?"":paneTab("source","SOURCE"),dialogueExchangePane(data)?paneTab("dialogue-exchange","EXCHANGE"):"",...panes.map(unit=>`${isFocus(unit)&&incomingPeers.length?paneTab(`route-${unit.type}-incoming`,`${unit.type} · IN`):""}${paneTab(unit.id,readerLayerLabel(unit.type,unit))}${isFocus(unit)&&outgoingPeers.length?paneTab(`route-${unit.type}-outgoing`,`${unit.type} · OUT`):""}`)].join(""))+connected.tabs+(dialogueThinkerPane(data)?paneTab("dialogue-thinkers","THINKERS"):"")+(dialogueWBPane(data)?paneTab("dialogue-wb","WB SOURCE"):"")
   const retained=id=>arr(data.retained_reading_panes).includes(String(id))?`<section data-retained-pane="${esc(id)}"></section>`:""
   const bookmarks=data?.reading_bookmarks_available===false?null:bookBookmarks(data)
-  const windows=originalReaderPane(data)+dialoguePane(data)+(connectedRouting?"":[outgoingOnly?"":retained("source")||sourcePane(stack,selectedId,reference,bookmarks),dialogueExchangePane(data),...panes.map((unit,index)=>`${isFocus(unit)?sameLayerRoutePane(reference,"incoming",incomingPeers):""}${retained(unit.id)||carePane(unit,index,selectedId,reference,stack,isFocus(unit)?relocatedIds:new Set(),true,bookmarks)}${isFocus(unit)?sameLayerRoutePane(reference,"outgoing",outgoingPeers):""}`)].join(""))+connected.windows+dialogueThinkerPane(data)+dialogueWBPane(data)
+  const versionControls={switchBuilds:canSwitchSheetBuilds(data)}
+  const windows=originalReaderPane(data)+dialoguePane(data)+(connectedRouting?"":[outgoingOnly?"":retained("source")||sourcePane(stack,selectedId,reference,bookmarks),dialogueExchangePane(data),...panes.map((unit,index)=>`${isFocus(unit)?sameLayerRoutePane(reference,"incoming",incomingPeers,stack):""}${retained(unit.id)||carePane(unit,index,selectedId,reference,stack,isFocus(unit)?relocatedIds:new Set(),versionControls,bookmarks)}${isFocus(unit)?sameLayerRoutePane(reference,"outgoing",outgoingPeers,stack):""}`)].join(""))+connected.windows+dialogueThinkerPane(data)+dialogueWBPane(data)
   const activeRoute=connectedRouting?data.connection.reference:reference
   const routeLabel=routeMode(activeRoute)==="incoming"?`${esc(activeRoute?.layer)} → SOURCE`:routeMode(activeRoute)==="both"?`SOURCE → ${esc(activeRoute?.layer)} → WB`:`${esc(activeRoute?.layer)} → WB`
+  const routeLayout=routeLayoutControls(windows)
   const routeToolbar=connectedRouting||isRouteReference(reference)?`<div class="route-toolbar"><span>ROUTE · ${routeLabel}</span>${routeHistoryControls((connectedRouting?data.connection.route_history:data?.route_history)||{},{connected:connectedRouting})}</div>`:""
-  return `<div class="desk-toolbar desk-menu-toolbar">${readerMenuBar(data,tabs)}${routeToolbar}<div class="desk-title" title="${esc(stack?.work?.title||"CARE STUDY")}"><strong>${esc(stack?.work?.title||"CARE STUDY")}</strong><span>${esc(stack?.work?.author||"")}</span></div></div><div class="desk-strip${connected.threePaneRoute?" lateral-route-three":""}" data-strip>${windows}${connectionDiscoveryPane(data)}</div>${dialogueDock(data)}<div class="desk-status"><span class="status-cell focus" data-focus-label>FOCUS · SOURCE</span><span class="status-cell">${arr(stack.chapters).length} CHAPTERS</span><span class="status-cell">${panes.length} CARE PANES</span><span class="status-help">${isRouteReference(reference)?`Select to read · Routes opens a new route · Close route returns to every sheet`:"Click to select · ↑ ↓ move axioms · Tab to Routes · [ and ] move panes"}</span></div>${isRouteReference(reference)?"":'<span id="desk-selection-help" class="desk-selection-help">Select this passage or axiom. Up and Down move through passages or expanded sections of this sheet; Home and End move to the first and last visible axiom. Tab to the Routes button to open Routes.</span>'}${loadingScreen()}`
+  return `<div class="desk-toolbar desk-menu-toolbar">${readerMenuBar(data,tabs,{routeLayout})}${routeToolbar}<div class="desk-title" title="${esc(stack?.work?.title||"CARE STUDY")}"><strong>${esc(stack?.work?.title||"CARE STUDY")}</strong><span>${esc(stack?.work?.author||"")}</span></div></div><div class="desk-strip${connected.threePaneRoute?" lateral-route-three":""}" data-strip>${windows}${connectionDiscoveryPane(data)}</div>${readingRunPocket(stack,{routing:connectedRouting||isRouteReference(reference)})}${dialogueDock(data)}<div class="desk-status"><span class="status-cell focus" data-focus-label>FOCUS · SOURCE</span><span class="status-cell">${arr(stack.chapters).length} CHAPTERS</span><span class="status-cell">${panes.length} CARE PANES</span><span class="status-help">${isRouteReference(reference)?`Select to read · Routes opens a new route · Close route returns to every sheet`:"Click to select · ↑ ↓ move axioms · Tab to Routes · [ and ] move panes"}</span></div>${isRouteReference(reference)?"":'<span id="desk-selection-help" class="desk-selection-help">Select this passage or axiom. Up and Down move through passages or expanded sections of this sheet; Home and End move to the first and last visible axiom. Tab to the Routes button to open Routes.</span>'}`
 }
 const SHELF_STATE_KEY="care-studio-shelf/1"
 const SHELF_SORTS=[["title","Title · A–Z"],["title-desc","Title · Z–A"],["author","Author · A–Z"],["newest","Year · newest"],["oldest","Year · oldest"],["added","Recently added"],["visited","Recently visited"],["coverage","Most CARE layers"]]
@@ -2523,9 +3180,63 @@ const SHELF_FIELDS=[["lateral","Laterals"],["corpus","Corpora"],["numo","NUMO"],
 const SHELF_TABS=[["all","All"],["book","Books"],["lateral","Laterals"],["corpus","Corpora"]]
 const shelfFieldLabel=field=>field==="dialogue"?"Dialogues":SHELF_FIELDS.find(([id])=>id===field)?.[1]||"Reading"
 const isShelfField=book=>SHELF_FIELDS.some(([id])=>id===book.field)
-const shelfScope=data=>["lateral","corpus","dialogue"].includes(data?.library_scope)?data.library_scope:""
+const shelfScope=data=>["lateral","corpus","dialogue","beta"].includes(data?.library_scope)?data.library_scope:""
 const shelfTheme=(data,state)=>shelfScope(data)||(!data?.active_study_set&&!state.collection&&["lateral","corpus","dialogue"].includes(state.kind)?state.kind:"")
 const shelfDefaults=(scope="")=>({kind:scope||"book",query:"",sort:"title",author:"",language:"",layer:"",era:"",document_type:"",subject:"",collection:"",filtersOpen:false})
+// Shelf visits are presentation state, not library content or user records.
+const SHELF_HISTORY_KEY='__careWorkspaceView'
+const SHELF_HISTORY_TEXT=['kind','query','sort','author','language','layer','era','document_type','subject','collection','sourceCollection','sourceScope','sourceLayout','sourcePreviousSort','sourceArtwork']
+function shelfHistoryAllowed(data){return data?.mode==='library'&&!data.ephemeral_workspace&&!data.source_library?.compact}
+function shelfHistoryScope(data){return String(data?.source_library?.identity||shelfScope(data)||'library').slice(0,200)}
+function shelfHistoryClean(value){if(!value||typeof value!=='object'||Array.isArray(value))return null;const clean={};for(const name of SHELF_HISTORY_TEXT)if(typeof value[name]==='string')clean[name]=value[name].slice(0,name==='query'?500:200);if(typeof value.filtersOpen==='boolean')clean.filtersOpen=value.filtersOpen;return clean}
+function shelfHistoryValidate(data,value){
+ if(!shelfHistoryAllowed(data)||!value||value.version!==1||value.kind!==(data.source_library?'source_shelf':'library_shelf')||value.scope!==shelfHistoryScope(data))return null;
+ const saved=shelfHistoryClean(value.shelf);if(!saved)return null;
+ const state={...shelfDefaults(shelfScope(data)),...saved};
+ if(data.source_library){if(state.sourceCollection&&!arr(data.books).some(book=>String(book.source_collection?.id)===state.sourceCollection))return null;if(!SOURCE_LIBRARY_SCOPES.some(([id])=>id===state.sourceScope))state.sourceScope='all';if(!['added','title','title-desc','author',...(state.sourceCollection?['source-order']:[])].includes(state.sort))state.sort='added';state.sourceLayout=state.sourceLayout==='list'?'list':'grid';}
+ else{if(state.collection&&!arr(data.books).some(book=>String(book.id)===state.collection&&isCollection(book)))return null;if(![...SHELF_SORTS.map(([id])=>id),'collection','study_set'].includes(state.sort))state.sort='title';state.kind=[...SHELF_TABS.map(([id])=>id),...SHELF_FIELDS.map(([id])=>id),'dialogue','study_sets','beta'].includes(state.kind)?state.kind:shelfScope(data)||'book';}
+ const top=typeof value.scrollTop==='number'&&Number.isFinite(value.scrollTop)?Math.max(0,Math.min(10000000,value.scrollTop)):0;
+ return {shelf:state,scrollTop:top};
+}
+function shelfHistorySnapshot(runtime){
+ const data=runtime.data;if(!shelfHistoryAllowed(data))return null;const shelf=shelfHistoryClean(runtime.shelf);if(!shelf)return null;
+ const collection=data.source_library?arr(data.books).find(book=>String(book.source_collection?.id)===shelf.sourceCollection)?.source_collection:arr(data.books).find(book=>String(book.id)===shelf.collection&&isCollection(book));
+ const source=Boolean(data.source_library),collectionId=source?shelf.sourceCollection:shelf.collection,identity=collectionId?'collection:'+collectionId:source?'scope:'+(shelf.sourceScope||'all'):'kind:'+(shelf.kind||'book');
+ const raw=runtime.root.querySelector('.library-window')?.scrollTop||0,scrollTop=Number.isFinite(raw)?Math.max(0,Math.min(10000000,raw)):0;
+ return {version:1,kind:source?'source_shelf':'library_shelf',scope:shelfHistoryScope(data),identity:String(identity).slice(0,240),title:String(collection?.title||(source?'CARE Import':'CARE Library')).slice(0,300),shelf,scrollTop};
+}
+function publishShelfHistory(runtime){
+ if(runtime.shelfHistoryRestoring||runtime.root.isConnected===false)return;
+ const snapshot=shelfHistorySnapshot(runtime),doc=runtime.root.ownerDocument,view=doc.defaultView;
+ if(!snapshot||!view?.CustomEvent||typeof doc.dispatchEvent!=='function')return;
+ doc.dispatchEvent(new view.CustomEvent(runtime.data.studio_embed?'care-pane-shelf-view':'care-history-view',{detail:snapshot}));
+}
+function readShelfHistoryVisit(runtime,data){
+ if(data?.studio_embed||!shelfHistoryAllowed(data))return null;
+ return shelfHistoryValidate(data,runtime.root.ownerDocument.defaultView?.history?.state?.[SHELF_HISTORY_KEY]);
+}
+function restoreShelfHistoryVisit(runtime,value){
+ const restored=shelfHistoryValidate(runtime.data,value);if(!restored)return false;runtime.shelfHistoryRestoring=true;
+ try{runtime.shelf=restored.shelf;if(SHELF_SORTS.some(([id])=>id===restored.shelf.sort))runtime.mainShelfSort=restored.shelf.sort;runtime.paintShelf(true);const viewport=runtime.root.querySelector('.library-window');if(viewport)viewport.scrollTop=restored.scrollTop;}finally{runtime.shelfHistoryRestoring=false}return true;
+}
+function watchShelfHistory(runtime){
+ if(!shelfHistoryAllowed(runtime.data))return ()=>{};const root=runtime.root,doc=root.ownerDocument,view=doc.defaultView;if(!view?.addEventListener||!doc?.addEventListener)return ()=>{};let frame=null;
+ const flush=()=>{if(frame!==null){view.cancelAnimationFrame?.(frame);frame=null}publishShelfHistory(runtime)};
+ const queue=event=>{if(event?.target&&!event.target.closest?.('.library-window'))return;if(frame!==null)return;frame=view.requestAnimationFrame(()=>{frame=null;publishShelfHistory(runtime)})};
+ const restore=event=>{if(restoreShelfHistoryVisit(runtime,event.detail?.view))event.preventDefault?.()};
+ const departing=event=>{if(frame!==null&&!root.contains?.(event.target))flush()};
+ const embedded=Boolean(runtime.data.studio_embed);
+ const readyEvent=embedded?'care-pane-shelf-ready':'care-history-ready',restoreEvent=embedded?'care-pane-shelf-restore':'care-history-restore';
+ doc.addEventListener('pointerdown',departing,true);doc.addEventListener(readyEvent,flush);doc.addEventListener(restoreEvent,restore);root.addEventListener('scroll',queue,true);
+ if(embedded)flush();
+ else view.addEventListener('care-workspace-checkpoint',flush);
+ return ()=>{
+   if(root.isConnected)flush();else if(frame!==null)view.cancelAnimationFrame?.(frame);
+   doc.removeEventListener('pointerdown',departing,true);doc.removeEventListener(readyEvent,flush);doc.removeEventListener(restoreEvent,restore);root.removeEventListener('scroll',queue,true);
+   if(!embedded)view.removeEventListener('care-workspace-checkpoint',flush);
+ };
+}
+
 function shelfStateFor(data,state){
   const scope=shelfScope(data)
   if(scope)return {...state,kind:scope,collection:"",...(["lateral","corpus"].includes(scope)?{document_type:"",subject:""}:{})}
@@ -2539,9 +3250,11 @@ const corpusStudySetBook=book=>book&&studySetRef(book).kind==="book"&&arr(book.l
 const shelfText=value=>String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase()
 const isCollection=book=>book.item_type==="collection"&&arr(book.members).length>0
 const shelfLeaves=books=>arr(books).flatMap(book=>isCollection(book)?shelfLeaves(book.members):[book])
+const betaShelfBooks=data=>shelfLeaves(data?.books).filter(book=>book.beta_available===true&&!isShelfField(book))
+const shelfWorkBooks=data=>shelfScope(data)==="beta"?betaShelfBooks(data):shelfLeaves(data?.books)
 const studioShelfBooks=data=>!data?.studio_embed&&!data?.active_study_set&&!shelfScope(data)?arr(data?.studio_books):[]
-const librarySelectionAvailable=data=>Boolean(data?.library_selection_enabled)&&!shelfScope(data)
-const libraryBooks=data=>new Map(shelfLeaves(data?.books).filter(book=>book.id&&!isShelfField(book)&&book.item_type!=="collection"&&!book.archived).map(book=>[String(book.id),book]))
+const librarySelectionAvailable=data=>Boolean(data?.library_selection_enabled)&&(!shelfScope(data)||shelfScope(data)==="beta")
+const libraryBooks=data=>new Map(shelfWorkBooks(data).filter(book=>book.id&&!isShelfField(book)&&book.item_type!=="collection"&&!book.archived&&book.available_locally!==false).map(book=>[String(book.id),book]))
 const librarySelectedIds=data=>{const books=libraryBooks(data);return [...new Set(arr(data?.selected_work_ids).map(String))].filter(id=>books.has(id))}
 const librarySelecting=data=>typeof data?.library_selecting==="boolean"?data.library_selecting:librarySelectedIds(data).length>0
 const LIBRARY_SELECTING_KEY="care-library-selecting/1"
@@ -2554,7 +3267,7 @@ function paintLibrarySelectionControls(runtime,selecting){
   for(const [control,previous] of runtime.librarySelectionOuterControls||[]){control.inert=previous.inert;control.style.opacity=previous.opacity}
   runtime.librarySelectionOuterControls?.clear()
 }
-const libraryMemberIds=book=>[...new Set(shelfLeaves([book]).filter(item=>item.id&&!isShelfField(item)&&!["collection","study_set","studio_book"].includes(item.item_type)&&!item.archived).map(item=>String(item.id)))]
+const libraryMemberIds=book=>[...new Set(shelfLeaves([book]).filter(item=>item.id&&!isShelfField(item)&&!["collection","study_set","studio_book"].includes(item.item_type)&&!item.archived&&item.available_locally!==false).map(item=>String(item.id)))]
 function libraryCheckState(book,selected){
   const ids=libraryMemberIds(book),count=ids.filter(id=>selected.has(id)).length
   return count===0?"false":count===ids.length?"true":"mixed"
@@ -2650,7 +3363,7 @@ function setupLibrarySelection(runtime){
       return runtime.emitLibrarySelection("compose_corpus",{work_ids:[]})
     }
     const publish=target.closest("[data-library-selection-action=publish_beta]")
-    if(publish&&runtime.data.library_selection_enabled){const scope=shelfScope(runtime.data);runtime.emitLibrarySelection("publish_beta",{publication_kind:scope==="dialogue"?"book":scope||"book"});return true}
+    if(publish&&runtime.data.library_selection_enabled){const scope=shelfScope(runtime.data);runtime.emitLibrarySelection("publish_beta",{publication_kind:["dialogue","beta"].includes(scope)?"book":scope||"book"});return true}
     if(!librarySelectionAvailable(runtime.data))return false
     if(target.closest("[data-library-selection-toggle]")){runtime.setLibrarySelecting(!runtime.librarySelecting);return true}
     if(target.closest("[data-library-selection-clear]")){runtime.setLibrarySelected([]);root.querySelector("[data-library-selection-toggle]")?.focus({preventScroll:true});return true}
@@ -2695,7 +3408,7 @@ function shelfMatches(book,state,{ignoreQuery=false}={}){
 }
 function shelfSelection(data,state){
   state=shelfStateFor(data,state)
-  const scope=shelfScope(data),all=scope==='dialogue'?shelfLeaves(data?.books).filter(book=>book.content_kind==='dialogue'):scope?[]:[...arr(data?.books),...studioShelfBooks(data)],collection=all.find(book=>String(book.id)===state.collection&&isCollection(book))
+  const scope=shelfScope(data),all=scope==='dialogue'?shelfLeaves(data?.books).filter(book=>book.content_kind==='dialogue'):scope==='beta'?betaShelfBooks(data):scope?[]:[...arr(data?.books),...studioShelfBooks(data)],collection=all.find(book=>String(book.id)===state.collection&&isCollection(book))
   const fields=arr(data?.fields).filter(book=>isShelfField(book)&&(!scope||book.field===scope))
   const sets=!scope&&!collection&&!data.active_study_set&&["all","study_sets"].includes(state.kind)
     ?arr(data.study_sets).map(set=>({...set,item_type:"study_set"})):[]
@@ -2846,11 +3559,15 @@ function shelfCard(book,data={}){
   const cover=collection?boundStack(volume,book.members):volume
   const layers=arr(book.layers).map(layer=>`<b>${esc(layer)}</b>`).join("")
   const kind=collection?`${count} ${book.content_kind==="lecture"?"lectures":"volumes"}`:book.content_kind==="lecture"?"Lecture":book.content_kind==="dialogue"?"Dialogue":""
+  if(book.available_locally===false){
+    const hint="Not saved on this Mac. Downloads from CARE Library beta are coming later."
+    return `<div class="book-card book-beta-remote" data-beta-work="${esc(book.beta_work_id||book.id)}" title="${hint}"><button type="button" class="book-open" disabled aria-label="${esc(`${book.title} — available on beta, not saved on this Mac`)}"><span class="book-object">${cover}</span><span class="book-copy">${shelfTitle(book.title)}<span>${esc(book.author)}${book.year?` · ${esc(book.year)}`:""}</span><span class="book-beta-status"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 15h9a3.5 3.5 0 0 0 .6-6.95A5.1 5.1 0 0 0 5.2 7 4 4 0 0 0 5.5 15Z"/></svg>On beta · not on this Mac</span><span class="book-layers">${layers}</span></span></button></div>`
+  }
   const menu=collection&&!studySetsAvailable(data)?"":shelfMenuToggle(book,collection?"Collection options":dialogue?"Dialogue options":"Book options")
   const canSelect=librarySelectionAvailable(data)&&libraryMemberIds(book).length>0,checked=libraryCheckState(book,new Set(librarySelectedIds(data)))
   const selection=canSelect?`<button type="button" class="book-selection" data-library-select="${esc(book.id)}" role="checkbox" aria-checked="${checked}" aria-label="${esc(collection?`Select all ${count} books in ${book.title}`:`Select ${book.title}`)}"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="3"/><path data-selection-mark d="${checked==="mixed"?"M6 10h8":checked==="true"?"m6 10 3 3 5-6":""}"/></svg></button>`:""
   const cardIdentity=collection?(menu?`data-book-collection="${esc(book.id)}"`:""):`data-book-work="${esc(book.id)}"`
-  return `<div class="book-card ${collection?"book-collection":dialogue?"book-dialogue":""} ${canSelect&&checked==="true"?"is-selected":canSelect&&checked==="mixed"?"is-part-selected":""}" ${cardIdentity}><button type="button" class="book-open" ${collection?"data-open-collection":"data-open-work"}="${esc(book.id)}" data-reading-title="${esc(book.title)}" aria-label="${esc(`${collection?"Open collection":"Study"}: ${book.title}${collection?`, ${kind}`:""}`)}"><span class="book-object">${cover}</span><span class="book-copy">${shelfTitle(book.title)}<span>${esc(book.author)}${book.year?` · ${esc(book.year)}`:""}</span><span class="book-layers">${kind?`<b class="book-kind">${esc(kind)}</b>`:""}${book.archived?'<b class="book-kind">Archived</b>':""}${layers}</span></span></button>${selection}${menu}</div>`
+  return `<div class="book-card ${collection?"book-collection":dialogue?"book-dialogue":""} ${canSelect&&checked==="true"?"is-selected":canSelect&&checked==="mixed"?"is-part-selected":""}" ${cardIdentity}><button type="button" class="book-open" ${collection?"data-open-collection":"data-open-work"}="${esc(book.id)}" data-reading-title="${esc(book.title)}" aria-label="${esc(`${collection?"Open collection":"Study"}: ${book.title}${collection?`, ${kind}`:""}`)}"><span class="book-object">${cover}</span><span class="book-copy">${shelfTitle(book.title)}<span>${esc(book.author)}${book.year?` · ${esc(book.year)}`:""}</span><span class="book-layers">${kind?`<b class="book-kind">${esc(kind)}</b>`:""}${book.archived?'<b class="book-kind">Archived</b>':""}${layers}</span></span></button>${shelfRunIndicator(book)}${selection}${menu}</div>`
 }
 function setupBookMenu(runtime){
   const root=runtime.root,doc=root.ownerDocument,view=doc.defaultView
@@ -2866,14 +3583,15 @@ function setupBookMenu(runtime){
     current.toggle?.removeAttribute("aria-controls")
     if(restoreFocus&&current.anchor?.isConnected!==false)current.anchor?.focus({preventScroll:true})
   }
-  runtime.openBookMenu=(card,{anchor=null,x=null,y=null,last=false,pickSet=false}={})=>{
+  runtime.openBookMenu=(card,{anchor=null,x=null,y=null,last=false,pickSet=false,readingUnit=''}={})=>{
     if(runtime.librarySelecting&&librarySelectionAvailable(runtime.data))return false
     runtime.closeBookMenu()
-    const fieldId=String(card?.dataset.bookField||""),workId=String(card?.dataset.bookWork||""),collectionId=String(card?.dataset.bookCollection||"")
-    const book=collectionId&&studySetsAvailable(runtime.data)?arr(runtime.data?.books).find(item=>String(item.id)===collectionId&&isCollection(item)):
+    const fieldId=String(card?.dataset.bookField||""),collectionId=String(card?.dataset.bookCollection||"")
+    const book=readingUnit?runtime.data?.stack?.work:collectionId&&studySetsAvailable(runtime.data)?arr(runtime.data?.books).find(item=>String(item.id)===collectionId&&isCollection(item)):
       fieldId?arr(runtime.data?.fields).find(item=>String(item.id)===fieldId&&(["lateral","corpus"].includes(item.field)||studySetsAvailable(runtime.data))):
-      shelfLeaves(runtime.data?.books).find(item=>String(item.id)===workId&&item.item_type!=="collection")
-    if(!book||fieldId&&!runtime.data?.library_selection_enabled||!(fieldId||workId||collectionId))return false
+      shelfWorkBooks(runtime.data).find(item=>String(item.id)===String(card?.dataset.bookWork||"")&&item.item_type!=="collection")
+    const workId=String(readingUnit?book?.id||"":card?.dataset.bookWork||"")
+    if(!book||book.available_locally===false||fieldId&&!runtime.data?.library_selection_enabled||!(fieldId||workId||collectionId))return false
     const toggle=card.querySelector("[data-book-menu-toggle]"),origin=anchor||openControl(card),rect=(origin||card).getBoundingClientRect()
     const menu=doc.createElement("div");menu.className="book-context-menu";menu.id="care-book-context-menu";menu.setAttribute("data-book-context-menu","");menu.setAttribute("role","menu")
     menu.setAttribute("aria-label",pickSet?`Add ${book.title||"this item"} to a study set`:`Options for ${book.title||"this book"}`)
@@ -2884,6 +3602,8 @@ function setupBookMenu(runtime){
       ["copy_title","Copy title",'<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M4 13H3V3h10v1"/>'],
       ["field_archive","Archive",'<path d="M3 3h14v4H3zM4 7v10h12V7M8 10h4"/>'],
     ]:[["book_portrait","Book portrait",'<path d="M3 3h6v14H3zM11 3h6v14h-6z"/>'],["author_library","Author’s library",'<circle cx="10" cy="6" r="3"/><path d="M4 17c0-7 12-7 12 0"/>'],["book_info","Book info",'<circle cx="10" cy="10" r="7"/><path d="M10 9v5m0-8h.01"/>'],["translate_book","Translate book",'<path d="M2 4h10M7 2v2M4 4c0 5 5 7 7 8M10 4c0 5-5 7-8 8m9 5 4-10 4 10m-6-3h4"/>'],["restart_book","Start again from scratch",'<path d="M3 9a7 7 0 1 1 1 6M3 3v6h6"/>'],["copy_title","Copy title",'<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M4 13H3V3h10v1"/>'],book.archived?["restore_book","Restore",'<path d="M4 7v10h12V7M3 3h14v4H3zM10 14V9m-2 2 2-2 2 2"/>']:["archive_book","Archive",'<path d="M3 3h14v4H3zM4 7v10h12V7M8 10h4"/>']]
+    const lineageAction=["open_lineage","Open in CARE Lineage",lineageMenuIcon]
+    if(workId&&!fieldId&&runtime.data.lineage_available&&!book.studio_book)actions.unshift(lineageAction)
     if(!fieldId&&runtime.data.library_selection_enabled&&libraryBooks(runtime.data).has(workId))actions.splice(3,0,["publish_beta","Publish to beta",'<path d="M10 13V3m-4 4 4-4 4 4M3 12v5h14v-5"/>'])
     if(!fieldId&&runtime.data.library_selection_enabled&&libraryBooks(runtime.data).has(workId))actions.splice(4,0,["update_beta_version","Update beta version",'<path d="M3 9a7 7 0 1 1 1 6M3 3v6h6"/>'])
     if(workId&&runtime.data.library_selection_enabled&&!runtime.data.studio_embed&&libraryBooks(runtime.data).has(workId))actions.splice(3,0,["compose_corpus","Choose readings for a corpus…",'<path d="M3 4h11M3 9h11M3 14h5m7-1v6m-3-3h6"/>'])
@@ -2893,6 +3613,7 @@ function setupBookMenu(runtime){
       actions.unshift(["study_set_add","Add to study set…",'<path d="M3 4h9M3 8h9M3 12h5m6 0h4m-2-2v4"/>'])
       if(runtime.data.active_study_set)actions.splice(1,0,["study_set_remove","Remove from this study set",'<path d="M3 4h9M3 8h9M3 12h5m6 0h4"/>'])
     }
+    if(workId&&book.run_activity?.process_id&&!runtime.data?.source_library)actions.unshift(["finish_run",book.run_activity.status==="running"?"View in Run Room":"Finish in Run Room",'<path d="M6 3v14l11-7z"/>'])
     if(runtime.data?.source_library){
       actions.splice(0,actions.length,...arr(book.source_actions).map(item=>[item.action,item.label,'<path d="M3 10h13m-5-5 5 5-5 5"/>']),["copy_title","Copy title",'<rect x="7" y="7" width="10" height="10" rx="2"/>'])
     }
@@ -2901,7 +3622,7 @@ function setupBookMenu(runtime){
                       ["open_in_library","Open in CARE Library",'<path d="M3 4h3v13H3zM8 4h3v13H8zM13 4l3-1 3 13-3 1z"/>'])
     }
     const sets=arr(runtime.data?.study_sets)
-    const choices=pickSet?[
+    const choices=readingUnit?[lineageAction]:pickSet?[
       ["study_set_back","Back to options",'<path d="M16 10H4m5-5-5 5 5 5"/>'],
       ...sets.map(set=>["study_set_add_direct",set.title,'<path d="M4 4h12v13H4zM7 8h6m-6 4h6"/>',set.id]),
       ["study_set_create","New study set…",'<path d="M10 4v12m-6-6h12"/>'],
@@ -2916,7 +3637,7 @@ function setupBookMenu(runtime){
       const text=doc.createElement("span");text.setAttribute("data-book-menu-label","");text.textContent=label;button.append(icon,text);menu.append(button)
     }
     const status=doc.createElement("span");status.className="book-menu-status";status.setAttribute("role","status");menu.append(status)
-    const current={element:menu,card,book,toggle,anchor:origin,status,feedbackTimer:null,pickSet,placement:{anchor:origin,x,y}};runtime.bookMenu=current
+    const current={element:menu,card,book,toggle,anchor:origin,status,feedbackTimer:null,pickSet,readingUnit,placement:{anchor:origin,x,y}};runtime.bookMenu=current
     root.append(menu);card.classList.add("menu-open");toggle?.setAttribute("aria-expanded","true");toggle?.setAttribute("aria-controls",menu.id)
     const bounds=menu.getBoundingClientRect(),width=view?.innerWidth||doc.documentElement?.clientWidth||1024,height=view?.innerHeight||doc.documentElement?.clientHeight||768
     menu.style.left=`${Math.max(8,Math.min(x??rect.right-bounds.width,width-bounds.width-8))}px`
@@ -2987,10 +3708,12 @@ function setupBookMenu(runtime){
       runtime.closeBookMenu({restoreFocus:true})
       return runtime.emitLibrarySelection(action,{work_ids:[work_id],publication_kind:"book"})
     }
+    if(action==="finish_run"&&!current.book.run_activity?.process_id)return false
     if(action==="send_book"&&!runtime.data.send_library_book_available)return false
-    if(!["book_info","send_book","translate_book","restart_book","archive_book","restore_book","book_portrait","author_library"].includes(action))return false
+    if(action==="open_lineage"&&!runtime.data.lineage_available)return false
+    if(!["book_info","send_book","translate_book","restart_book","archive_book","restore_book","book_portrait","author_library","finish_run","open_lineage"].includes(action))return false
     const work_id=String(current.book.id);runtime.closeBookMenu({restoreFocus:true})
-    runtime.api?.setTriggerValue("book_action",{action,work_id,nonce:`${Date.now()}-${Math.random()}`});return true
+    runtime.api?.setTriggerValue("book_action",{action,work_id,...(current.readingUnit?{unit_id:current.readingUnit}:{}),nonce:`${Date.now()}-${Math.random()}`});return true
   }
   runtime.onBookMenuClick=event=>{
     const action=event.target?.closest?.("[data-book-menu-action]")
@@ -3002,7 +3725,15 @@ function setupBookMenu(runtime){
     return true
   }
   runtime.onBookContextMenu=event=>{
-    const card=cardFor(event.target);if(!card)return
+    const card=cardFor(event.target)
+    if(!card){
+      const heading=event.target?.closest?.('.window-titlebar'),pane=heading?.closest('.desk-window[data-pane]')
+      const unit=runtime.data?.lineage_available&&pane&&readingLineageUnit(runtime,pane.dataset.pane)
+      if(unit&&runtime.openBookMenu(pane,{anchor:heading,x:event.clientX,y:event.clientY,readingUnit:unit})){
+        event.preventDefault();event.stopPropagation()
+      }
+      return
+    }
     if(runtime.librarySelecting&&librarySelectionAvailable(runtime.data)){event.preventDefault();event.stopPropagation();return}
     if(runtime.openBookMenu(card,{anchor:openControl(card),x:event.clientX,y:event.clientY})){event.preventDefault();event.stopPropagation()}
   }
@@ -3045,17 +3776,37 @@ function setupBookMenu(runtime){
   runtime.onBookMenuScroll=event=>{if(runtime.bookMenu&&!event.target?.closest?.("[data-book-context-menu]"))runtime.closeBookMenu()}
   runtime.onBookMenuResize=()=>runtime.closeBookMenu()
 }
+function collectionShelfHeading(collection,{source=false,studySet=false,count=0,shown=count,order=false,editable=false,activity=""}={}){
+  if(!collection)return ""
+  const back=source?"Back to Imports":studySet?"Back to Study set":"Back to Library"
+  const label=source?"books":"volumes",quantity=shown===count?`${count} ${count===1?label.slice(0,-1):label}`:`${shown} of ${count} ${label}`
+  return `<header class="library-collection-heading" aria-label="Collection shelf">
+    <button type="button" class="library-collection-back" ${source?"data-source-collection-back":"data-close-collection"}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10H4m5-5-5 5 5 5"/></svg><span>${back}</span></button>
+    <div class="library-collection-copy"><h2>${esc(collection.title)}</h2><p class="library-collection-meta">Collection · ${quantity}${order?" · Contents order":""}</p>${activity}</div>
+    ${editable?`<button type="button" class="library-edit-collection" data-library-edit-collection="${esc(collection.id)}">Edit collection</button>`:""}
+  </header>`
+}
+function libraryCollectionClick(runtime,event){
+  const collection=event.target.closest?.("[data-open-collection]")
+  if(collection){runtime.shelf={...shelfDefaults(),kind:"all",collection:collection.dataset.openCollection,sort:"collection"};runtime.paintShelf(true);runtime.root?.querySelector?.("[data-close-collection]")?.focus();return true}
+  if(event.target.closest?.("[data-close-collection]")){const previous=runtime.shelf.collection;runtime.shelf={...shelfDefaults(),sort:runtime.mainShelfSort,...(runtime.data?.active_study_set?{kind:"all",sort:"study_set"}:{})};runtime.paintShelf(true);runtime.root?.querySelector?.(`[data-open-collection="${CSS.escape(previous)}"]`)?.focus();return true}
+  return false
+}
 function shelfHasFilters(state){return Boolean(state.query||state.author||state.language||state.layer||state.era||state.document_type||state.subject)}
 function shelfResults(data,state){
   if(data?.source_library)return sourceLibraryResults(data,state)
   state=shelfStateFor(data,state)
   const selection=shelfSelection(data,state),count=selection.items.length
+  if(shelfScope(data)==="beta"){
+    const local=selection.items.filter(book=>book.available_locally!==false).length,cloud=count-local
+    return {selection,summary:`<span>${count} beta ${count===1?"book":"books"} · ${local} on this Mac</span>${shelfHasFilters(state)?'<button type="button" data-shelf-reset>Clear filters</button>':cloud?`<span>${cloud} cloud ${cloud===1?"book is":"books are"} not saved on this Mac yet</span>`:count?'<span>All these beta books are saved on this Mac</span>':""}`,cards:shelfGridCards(data,state,selection.items)||`<div class="library-empty"><strong>${selection.total?"No beta books match":"The beta collection is not available yet"}</strong><p>${selection.total?"Try another title, author, or combination of filters.":"Beta books will appear here when their catalogue is available."}</p></div>`}
+  }
   if(data.active_study_set&&!selection.total&&!selection.fieldTotal)return {selection,summary:"",cards:'<div class="library-empty"><strong>Make this set your own</strong><p>Choose “Add from Library” to bring books onto this shelf. You can also add a book or reading from its three-dot menu.</p></div>'}
   if(state.kind==="study_sets")return {selection,summary:`<span>${count} study ${count===1?"set":"sets"}</span>`,cards:selection.items.map(studySetCard).join("")||`<div class="library-empty"><strong>${state.query?"No study sets match that search":"Your study sets begin here"}</strong><p>${state.query?"Try another name.":"Create a set, then add books and readings for a project."}</p></div>`}
   const fieldTab=SHELF_FIELDS.some(([id])=>id===state.kind),hasEntries=selection.total+selection.fieldTotal+selection.setTotal>0
   const label=state.kind==="dialogue"?`${count} ${count===1?"dialogue":"dialogues"}${shelfHasFilters(state)?` · ${selection.total} in your library`:""}`:selection.collection?`${count} of ${selection.base.length} volumes`:fieldTab?`${count} ${count===1?"reading":"readings"} · ${shelfFieldLabel(state.kind)}`:`${count} shelf ${count===1?"entry":"entries"} · ${selection.total} works${selection.fieldTotal?` · ${selection.fieldTotal} readings`:""}${selection.setTotal?` · ${selection.setTotal} study ${selection.setTotal===1?"set":"sets"}`:""}`
   const fieldEmpty=fieldTab&&!arr(data?.fields).some(field=>field.field===state.kind)
-  return {selection,summary:`<span>${esc(label)}${state.kind==="collection"?" · Collections":""}</span>${shelfHasFilters(state)?'<button type="button" data-shelf-reset>Clear filters</button>':`<span>${state.kind==="dialogue"?"Follow a thought through different voices":selection.collection?"Choose a volume to begin":selection.fieldTotal?"Books, connections and their source routes":"Collections open to their own shelves"}</span>`}`,cards:selection.items.map(book=>shelfCard(book,data)).join("")||`<div class="library-empty"><strong>${fieldEmpty?`No ${esc(shelfFieldLabel(state.kind))} saved yet`:hasEntries?"No titles on this shelf":state.kind==="dialogue"?"Your dialogue shelf begins here":"Your library begins here"}</strong><p>${fieldEmpty?"Saved readings appear here, ready to open alongside their sources.":hasEntries?"Try another title, author, or combination of filters.":state.kind==="dialogue"?"Add a conversation to bring its voices into your library.":"Add a book to start your collection."}</p>${hasEntries&&!fieldEmpty?'<button type="button" data-shelf-reset>Clear filters</button>':""}</div>`}
+  return {selection,summary:`${selection.collection?collectionShelfHeading(selection.collection,{studySet:Boolean(data.active_study_set),count:selection.base.length,shown:count,order:state.sort==="collection",editable:Boolean(selection.collection.user_collection&&librarySelectionAvailable(data)),activity:shelfCollectionRunProgress(selection.base)}):`<span>${esc(label)}${state.kind==="collection"?" · Collections":""}</span>`}${shelfHasFilters(state)?'<button type="button" data-shelf-reset>Clear filters</button>':selection.collection?"":`<span>${state.kind==="dialogue"?"Follow a thought through different voices":selection.fieldTotal?"Books, connections and their source routes":"Collections open to their own shelves"}</span>`}`,cards:shelfGridCards(data,state,selection.items)||`<div class="library-empty"><strong>${fieldEmpty?`No ${esc(shelfFieldLabel(state.kind))} saved yet`:hasEntries?"No titles on this shelf":state.kind==="dialogue"?"Your dialogue shelf begins here":"Your library begins here"}</strong><p>${fieldEmpty?"Saved readings appear here, ready to open alongside their sources.":hasEntries?"Try another title, author, or combination of filters.":state.kind==="dialogue"?"Add a conversation to bring its voices into your library.":"Add a book to start your collection."}</p>${hasEntries&&!fieldEmpty?'<button type="button" data-shelf-reset>Clear filters</button>':""}</div>`}
 }
 const STUDY_SET_MARK='<svg viewBox="0 0 28 28" aria-hidden="true"><rect x="5" y="5" width="13" height="17" rx="2"/><path d="M21 8h1a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H11M9 10h5m-5 4h5m-5 4h3"/></svg>'
 const SHELF_CONTROL_PATHS={
@@ -3068,12 +3819,13 @@ const SHELF_CONTROL_PATHS={
 const shelfControlIcon=name=>`<svg class="library-control-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="${SHELF_CONTROL_PATHS[name]}"/></svg>`
 function shelfCategory(data,state,collection){
   if(data?.source_library)return sourceLibraryCategory(data,state)
-  if(shelfScope(data))return ""
+  const beta=shelfScope(data)==="beta"
+  if(shelfScope(data)&&!beta)return ""
   const tabs=data.active_study_set?SHELF_TABS.filter(([id])=>id!=="collection"):studySetsAvailable(data)&&!collection?[...SHELF_TABS,["study_sets","Study sets"]]:SHELF_TABS
-  const label=tabs.find(([id])=>id===state.kind)?.[1]||"All"
+  const label=beta?"Beta":tabs.find(([id])=>id===state.kind)?.[1]||"All"
   const myBooks=data.my_books_available&&!data.studio_embed?'<button type="button" data-open-my-books>My books</button>':""
   const choices=tabs.filter(([id])=>!collection||!["collection","lateral","corpus"].includes(id)).map(([id,label])=>
-    `<button type="button" data-shelf-kind="${id}" class="${state.kind===id?"active":""}" aria-pressed="${state.kind===id}">${label}</button>${id==="book"?myBooks:""}`).join("")
+    `<button type="button" ${beta?`data-open-main-library data-library-kind="${id}"${!data.main_library_available||data.studio_embed?" disabled":""}`:`data-shelf-kind="${id}"`} class="${!beta&&state.kind===id?"active":""}" aria-pressed="${!beta&&state.kind===id}">${label}</button>${id==="book"?myBooks:""}`).join("")
   return `<details class="library-category" data-shelf-category data-shelf-actions>
     <summary title="Browse library, ${label}" aria-label="Browse library, ${label}">${shelfControlIcon("category")}<span data-shelf-category-label>${label}</span></summary>
     <div class="library-more-panel" role="group" aria-label="Library categories">${choices}${data.web_study_sets?'<button type="button" data-open-web-study-sets>Study sets</button>':""}</div>
@@ -3220,7 +3972,7 @@ function studySetHeading(set,pickerOpen=false){
 function library(data,state=shelfDefaults()){
   if(data?.source_library?.compact)return sourceLibrary(data,state)
   state=shelfStateFor(data,state)
-  const scope=shelfScope(data),all=scope==='dialogue'?shelfLeaves(data?.books).filter(book=>book.content_kind==='dialogue'):scope?arr(data?.fields).filter(book=>book.field===scope):[...shelfLeaves(data?.books),...arr(data?.fields),...studioShelfBooks(data)],result=shelfResults(data,state),collection=result.selection.collection
+  const scope=shelfScope(data),all=scope==='dialogue'?shelfLeaves(data?.books).filter(book=>book.content_kind==='dialogue'):scope==='beta'?betaShelfBooks(data):scope?arr(data?.fields).filter(book=>book.field===scope):[...shelfLeaves(data?.books),...arr(data?.fields),...studioShelfBooks(data)],result=shelfResults(data,state),collection=result.selection.collection
   const options=(pairs,value)=>pairs.map(([id,label])=>`<option value="${esc(id)}" ${id===value?"selected":""}>${esc(label)}</option>`).join("")
   const authors=[...new Set(all.flatMap(book=>[book.author,...arr(book.author_names)]).filter(Boolean))].sort((a,b)=>a.localeCompare(b))
   const languages=[...new Map(all.map(book=>[book.language_code,book.language_name||book.language_code]).filter(([code])=>code)).entries()].sort((a,b)=>a[1].localeCompare(b[1]))
@@ -3233,15 +3985,13 @@ function library(data,state=shelfDefaults()){
   const pickerOpen=Boolean(data.active_study_set)&&Array.isArray(data.study_set_picker_items)
   const shelfResultsMarkup=`<div class="library-summary" data-shelf-summary role="status" aria-live="polite">${result.summary}</div><div class="library-grid" data-shelf-grid>${result.cards}</div>`
   return `<div class="library-window${data.source_library?" source-library-window":""}" data-library-scope="${scope}" data-library-theme="${data.source_library?"source":shelfTheme(data,state)}" data-selecting="${selecting}"${data.source_library?` data-source-layout="${state.sourceLayout==="list"?"list":"grid"}" data-source-compact="false"`:""}>
-    ${studySetHeading(data.active_study_set,pickerOpen)}
-    ${collection?`<header class="library-head"><div><button type="button" class="library-back" data-close-collection>← ${data.active_study_set?"Study set":"All library"}</button><h2>${esc(collection.title)}</h2></div>${collection.user_collection&&canSelect?`<button type="button" class="library-edit-collection" data-library-edit-collection="${esc(collection.id)}">Edit collection</button>`:""}</header>`:""}
     <div class="library-toolbar">
       <div class="library-controls">
         ${shelfCategory(data,state,collection)}
         <div class="library-tools">
           <label class="library-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m12.5 12.5 4 4"/></svg><input type="search" data-shelf-input="query" aria-label="Find on this shelf" placeholder="${setsTab?"Find a study set…":"Find a title or author…"}" value="${esc(state.query)}"></label>
           <div class="library-tool-actions">
-            <label class="library-sort" title="Sort library"><select data-shelf-input="sort" aria-label="Sort library">${options(data.source_library?SHELF_SORTS.filter(([id])=>["title","title-desc","author","added"].includes(id)):collection?[["collection","Collection order"],...SHELF_SORTS]:data.active_study_set?[["study_set","Set order"],...SHELF_SORTS]:SHELF_SORTS,state.sort)}</select>${shelfControlIcon("sort")}</label>
+            <label class="library-sort" title="Sort library"><select data-shelf-input="sort" aria-label="Sort library">${options(data.source_library?[...(state.sourceCollection?[["source-order","Contents order"]]:[]),...SHELF_SORTS.filter(([id])=>["title","title-desc","author","added"].includes(id))]:collection?[["collection","Collection order"],...SHELF_SORTS]:data.active_study_set?[["study_set","Set order"],...SHELF_SORTS]:SHELF_SORTS,state.sort)}</select>${shelfControlIcon("sort")}</label>
             ${setsTab?`<button type="button" class="study-set-new" data-study-set-action="study_set_new" aria-label="New study set" title="New study set">${shelfControlIcon("add")}<span class="library-control-label">New study set</span></button>`:`<button type="button" class="library-filter-toggle ${filterCount?"active":""}" data-shelf-filters aria-label="${filterLabel}" title="${filterLabel}" aria-expanded="${state.filtersOpen}" aria-controls="shelf-filters">${shelfControlIcon("filter")}<span class="library-control-label">${filterLabel}</span></button>`}
             ${data.source_library?sourceLibraryAddControl():canSelect?`<button type="button" class="library-select-toggle" data-library-selection-toggle aria-label="${selectionLabel}" title="${selectionLabel}" aria-pressed="${selecting}">${shelfControlIcon("select")}<span class="library-control-label">${selectionLabel}</span></button>`:""}
             ${data.library_selection_enabled&&!data.studio_embed&&(scope==="corpus"||state.kind==="corpus")?`<button type="button" class="library-select-toggle" data-library-selection-action="compose_corpus" aria-label="Compose corpus" title="Compose corpus">${shelfControlIcon("add")}<span class="library-control-label">Compose corpus</span></button>`:""}
@@ -3264,6 +4014,7 @@ function library(data,state=shelfDefaults()){
         <label>Year<select data-shelf-input="era" title="Original writing year">${options([["","All periods"],["before1800","Before 1800"],["1800","1800–1899"],["1900","1900–1999"],["2000","2000 onwards"],["undated","Undated"]],state.era)}</select></label>
       </div>
     </div>
+    ${studySetHeading(data.active_study_set,pickerOpen)}
     ${pickerOpen?`<div class="study-set-workspace"><section class="study-set-canvas" data-study-set-drop aria-label="Study set shelf"><div class="study-set-drop" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2v10m-3-3 3 3 3-3M4 13v4h12v-4"/></svg>Drop items onto this set</div>${shelfResultsMarkup}</section>${studySetPickerPane(data)}</div>`:shelfResultsMarkup}
     ${canSelect?`<aside class="library-selection-tray" data-library-selection-tray aria-label="Selected books" ${selecting?"":"hidden"}>${librarySelectionTray(data)}</aside>`:""}
   </div>`
@@ -3287,6 +4038,7 @@ function centreSelectedReference(root,reference){
 const routeCardScope=card=>card?.closest?.("[data-connection-source-pane]")?.dataset.connectionSourcePane||card?.closest?.("[data-connection-field]")?.dataset.connectionField||""
 function paintRouteHover(runtime,event){
   const root=runtime.root,book=event.target?.closest?.('[data-connection-book]')?.dataset.connectionBook
+  if(root.dataset?.keyboardReading==="true"&&event.type?.startsWith("pointer"))return
   const reference=book?arr(runtime.data?.connection?.other_stacks).find(stack=>String(stack.work?.id)===book)?.reference:runtime.data?.connection?.reference||runtime.data?.reference
   if(!isRouteReference(reference))return
   const leaving=event.type==="pointerout"||event.type==="focusout",card=event.target?.closest?.("[data-ref-id]")
@@ -3299,57 +4051,161 @@ function paintRouteHover(runtime,event){
   root.querySelectorAll("[data-route-members]").forEach(group=>{group.style.opacity=!id||group.dataset.routeMembers.split("|").some(member=>related.has(key(member,group.dataset.routeScope||"")))?"1":".25"})
   runtime.queueThreads()
 }
+let deskThreadOverlayCount=0
+function deskThreadViewport(svg,root){
+  const bounds=svg.getBoundingClientRect?.()||root.getBoundingClientRect()
+  const viewBox=`0 0 ${bounds.width} ${bounds.height}`
+  if(svg.careThreadViewBox!==viewBox){svg.setAttribute("viewBox",viewBox);svg.careThreadViewBox=viewBox}
+  return bounds
+}
+function deskThreadMeasure(){
+  const rects=new Map()
+  return element=>{
+    if(!element)return null
+    if(!rects.has(element))rects.set(element,element.getBoundingClientRect())
+    return rects.get(element)
+  }
+}
+function deskThreadEndpoint(card,measure,{foldable=false}={}){
+  if(card.closest("[hidden]"))return null
+  const pane=card.closest("[data-pane]"),folded=pane?.classList?.contains("care-pane-minimized")
+  if(folded&&!foldable)return null
+  // Closed details can retain the card's old bounds in WebKit. Follow the
+  // outermost closed section, since only its own summary can still be seen.
+  const closedDetails="details:not([open])"
+  let group=folded?null:card.closest(closedDetails)
+  for(let outer=group?.parentElement?.closest(closedDetails);outer;outer=group.parentElement?.closest(closedDetails))group=outer
+  const endpoint=folded?pane:group?group.querySelector(":scope > summary"):card
+  const rect=measure(endpoint),body=measure(folded?pane:card.closest(".window-body"))
+  return rect?.width&&rect.height&&body?.height?{pane,rect,body,collapsed:Boolean(folded||group)}:null
+}
+function deskThreadAnchor(rect,body,right,bounds,clip){
+  const top=Math.max(body.top,clip.top??body.top),bottom=Math.min(body.bottom,clip.bottom??body.bottom)
+  if(bottom-top<=14)return null
+  const x=right?rect.right-3:rect.left+3
+  const visibleTop=Math.max(rect.top,top),visibleBottom=Math.min(rect.top+rect.height,bottom)
+  const onCard=visibleBottom-visibleTop>=8
+  const y=onCard?(visibleTop+visibleBottom)/2:rect.top+rect.height/2
+  const horizontal=x<clip.left?"left":x>clip.right?"right":""
+  const vertical=onCard?"":y<top?"above":"below"
+  return {x:x-bounds.left,y:y-bounds.top,top,bottom,horizontal,vertical,continuation:horizontal||vertical}
+}
+function connectionThreadGeometry(a,b,ab,bb,bounds,clip,samePane=false){
+  if(!ab?.height||!bb?.height||!a.width||!b.width||clip.right-clip.left<=6)return null
+  const forward=a.left<b.left
+  const from=deskThreadAnchor(a,ab,!samePane&&forward,bounds,clip)
+  const to=deskThreadAnchor(b,bb,!samePane&&!forward,bounds,clip)
+  if(!from||!to||(from.horizontal&&from.horizontal===to.horizontal)||
+    (from.vertical&&from.vertical===to.vertical&&from.top===to.top&&from.bottom===to.bottom))return null
+  const {x:x1,y:y1}=from,{x:x2,y:y2}=to,bend=(x2-x1)*.48
+  const gutter=Math.max(clip.left,Math.min(a.left,b.left)-13)-bounds.left
+  return {from,to,x1,x2,y1,y2,controlX1:samePane?gutter:x1+bend,controlX2:samePane?gutter:x2-bend,
+    sourceVisible:!from.continuation,targetVisible:!to.continuation}
+}
+function deskThreadClips(svg,bounds,clip){
+  const prefix=svg.careThreadGradientPrefix||(svg.careThreadGradientPrefix=`care-route-thread-${++deskThreadOverlayCount}`)
+  const regions=new Map()
+  return {
+    prefix,
+    attributes({from,to}){
+      if(!from.continuation&&!to.continuation)return ""
+      const top=Math.min(from.top,to.top)-bounds.top,bottom=Math.max(from.bottom,to.bottom)-bounds.top
+      const left=clip.left-bounds.left,right=clip.right-bounds.left
+      const fadeX=[from.horizontal,to.horizontal],fadeY=[from.vertical,to.vertical]
+      const key=JSON.stringify([left,right,top,bottom,...fadeX,...fadeY])
+      if(!regions.has(key)){
+        const id=`${prefix}-clip-${regions.size}`,width=right-left,height=bottom-top
+        const rectangle=`x="${left}" y="${top}" width="${width}" height="${height}"`
+        const gradient=(name,vertical,start,end,distance)=>`<linearGradient id="${name}" ${vertical?'x2="0" y2="1"':''}><stop stop-color="white" stop-opacity="${start?0:1}"/><stop offset="${Math.min(.45,24/distance)}" stop-color="white"/><stop offset="${Math.max(.55,1-24/distance)}" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="${end?0:1}"/></linearGradient>`
+        const mask=(name,fill,inner="")=>`<mask id="${name}" maskUnits="userSpaceOnUse" ${rectangle}><rect ${rectangle} fill="url(#${fill})" ${inner}/></mask>`
+        const vertical=fadeY.some(Boolean),horizontal=fadeX.some(Boolean)
+        let markup=`<clipPath id="${id}"><rect ${rectangle}/></clipPath>`,fade=""
+        if(vertical){
+          fade=`${id}-vertical`
+          markup+=gradient(`${id}-y`,true,fadeY.includes("above"),fadeY.includes("below"),height)+mask(fade,`${id}-y`)
+        }
+        if(horizontal){
+          markup+=gradient(`${id}-x`,false,fadeX.includes("left"),fadeX.includes("right"),width)+mask(`${id}-horizontal`,`${id}-x`,fade?`mask="url(#${fade})"`:"")
+          fade=`${id}-horizontal`
+        }
+        regions.set(key,{attributes:`clip-path="url(#${id})"${fade?` mask="url(#${fade})"`:""}`,markup})
+      }
+      return regions.get(key).attributes
+    },
+    markup(){return regions.size?`<defs>${[...regions.values()].map(region=>region.markup).join("")}</defs>`:""}
+  }
+}
+function deskThreadMarkers(){
+  const markers=new Map()
+  return {
+    add(point,color,active,collapsed){
+      if(point.continuation)return
+      const {x,y}=point,direction=collapsed?"below":""
+      const key=JSON.stringify([x,y,direction])
+      if(!markers.has(key)||active)markers.set(key,{x,y,direction,color,active})
+    },
+    markup(){
+      return [...markers.values()].map(({x,y,direction,color,active})=>{
+        if(!direction)return `<circle class="route-port" cx="${x}" cy="${y}" r="${active?3.2:2.3}" stroke="${color}"/>`
+        const d=`M ${x-2.5} ${y-3} L ${x} ${y} L ${x+2.5} ${y-3}`
+        return `<path class="route-edge-continuation" data-direction="${direction}" stroke="${color}" d="${d}"/>`
+      }).join("")
+    }
+  }
+}
 function drawRouteThreads(runtime){
   const root=runtime.root,reference=runtime.data?.reference,strip=root.querySelector("[data-strip]")
   let svg=root.querySelector("[data-route-threads]")
   if(!isRouteReference(reference)||!strip){svg?.remove();return}
   if(!svg){svg=root.ownerDocument.createElementNS("http://www.w3.org/2000/svg","svg");svg.setAttribute("class","route-threads");svg.setAttribute("data-route-threads","");svg.setAttribute("aria-hidden","true");root.append(svg)}
-  const bounds=root.getBoundingClientRect(),clip=strip.getBoundingClientRect(),cards=new Map()
-  root.querySelectorAll(".route-card[data-ref-id],.route-source-card[data-ref-id],.axiom-button[data-ref-id]").forEach(card=>{if(!card.closest("[data-connection-book],[data-connection-field],[data-studio-filter-hidden]"))cards.set(card.dataset.refId,card)})
-  const geometry=new Map(),edgeSlots=new Map(),rects=new Map()
-  const measured=element=>{if(!element)return null;if(!rects.has(element))rects.set(element,element.getBoundingClientRect());return rects.get(element)}
-  cards.forEach((card,id)=>{
-    const group=card.closest("details[data-route-reading]:not([open])"),endpoint=group?.querySelector?.("summary")||card
-    const rect=measured(endpoint),body=measured(card.closest(".window-body"))
-    if(!body||rect.width<=0||rect.height<=0)return
-    const outsideX=rect.right<=clip.left?"left":rect.left>=clip.right?"right":""
-    const middle=rect.top+rect.height/2,offscreen=rect.bottom<=body.top+8?"above":rect.top>=body.bottom-8?"below":""
-    let y=Math.max(body.top+10,Math.min(body.bottom-10,middle))
-    if(offscreen){const key=`${body.left}|${offscreen}`,slot=edgeSlots.get(key)||0;edgeSlots.set(key,slot+1);const spread=Math.min(slot*6,Math.max(0,(body.bottom-body.top-20)/3));y=offscreen==="above"?body.top+8+spread:body.bottom-8-spread}
-    geometry.set(id,{rect,body,y,offscreen,outsideX,pane:card.closest("[data-pane]")})
+  const bounds=deskThreadViewport(svg,root),clip=strip.getBoundingClientRect(),cards=new Map(),measure=deskThreadMeasure()
+  const clips=deskThreadClips(svg,bounds,clip)
+  const edges=exactRouteEdges(reference),ids=new Set(edges.flatMap(edge=>[String(edge.source_id),String(edge.target_id)]))
+  root.querySelectorAll(".route-card[data-ref-id],.route-source-card[data-ref-id],.passage[data-ref-id],.axiom-button[data-ref-id]").forEach(card=>{
+    const id=runtime.routeCardId?runtime.routeCardId(card):card.dataset.refId
+    if(!ids.has(id)||card.closest("[data-connection-book],[data-connection-field],[data-studio-filter-hidden]"))return
+    const endpoint=deskThreadEndpoint(card,measure,{foldable:Boolean(runtime.routeCardId)})
+    if(endpoint)cards.set(id,endpoint)
   })
-  const drawable=exactRouteEdges(reference).filter(edge=>{
-    const from=geometry.get(String(edge.source_id)),to=geometry.get(String(edge.target_id))
-    return from&&to&&!(from.outsideX&&from.outsideX===to.outsideX)
+  const drawable=edges.flatMap((edge,index)=>{
+    const a=cards.get(String(edge.source_id)),b=cards.get(String(edge.target_id))
+    if(!a||!b||runtime.routeCardId&&a.rect===b.rect)return []
+    const geometry=connectionThreadGeometry(a.rect,b.rect,a.body,b.body,bounds,clip,Boolean(a.pane&&a.pane===b.pane))
+    if(!geometry||runtime.visibleRouteEndpoints&&(!geometry.sourceVisible||!geometry.targetVisible||a.collapsed||b.collapsed))return []
+    return [{edge,index,a,b,geometry,reducible:geometry.sourceVisible&&geometry.targetVisible&&!a.collapsed&&!b.collapsed}]
   })
-  const fullyVisible=edge=>{const a=geometry.get(String(edge.source_id)),b=geometry.get(String(edge.target_id));return !a.offscreen&&!b.offscreen&&!a.outsideX&&!b.outsideX}
-  const retained=new Set(displayRouteEdges(drawable.filter(fullyVisible),runtime.connectionView))
-  const paths=drawable.filter(edge=>!fullyVisible(edge)||retained.has(edge)).map((edge,index)=>{
-    const from=geometry.get(String(edge.source_id)),to=geometry.get(String(edge.target_id))
-    if(!from||!to)return ""
-    const samePane=from.pane===to.pane,a=from.rect,b=to.rect,forward=a.left<b.left
-    const clampX=x=>Math.max(clip.left+3,Math.min(clip.right-3,x))-bounds.left
-    const x1=clampX(samePane?a.left+2:forward?a.right-3:a.left+3),x2=clampX(samePane?b.left+2:forward?b.left+3:b.right-3)
-    const y1=from.y-bounds.top,y2=to.y-bounds.top,bend=Math.max(18,Math.abs(x2-x1)*.52),sign=forward?1:-1
-    const color=layerColor(edge.source_layer,edge.source_id),targetColor=layerColor(edge.target_layer,edge.target_id),active=[String(edge.source_id),String(edge.target_id)].includes(runtime.hoverReference)
-    const continuation=(point,x,y,stroke)=>point.outsideX?`<path class="route-edge-continuation" stroke="${stroke}" d="M ${x+(point.outsideX==='left'?5:-5)} ${y-4} L ${x} ${y} L ${x+(point.outsideX==='left'?5:-5)} ${y+4}"/>`:point.offscreen?`<path class="route-edge-continuation" stroke="${stroke}" d="M ${x-2.5} ${y+(point.offscreen==='above'?-4:4)} l 2.5 ${point.offscreen==='above'?-2.5:2.5} l 2.5 ${point.offscreen==='above'?2.5:-2.5}"/>`:""
-    return `<defs><linearGradient id="route-thread-${index}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"><stop stop-color="${color}"/><stop offset="1" stop-color="${targetColor}"/></linearGradient></defs><path class="route-thread ${active?"active":""}" data-route-source="${esc(edge.source_id)}" data-route-target="${esc(edge.target_id)}" stroke="url(#route-thread-${index})" d="M ${x1} ${y1} C ${samePane?clampX(a.left-13):x1+bend*sign} ${y1},${samePane?clampX(b.left-13):x2-bend*sign} ${y2},${x2} ${y2}"/><circle class="route-port" cx="${x1}" cy="${y1}" r="${active?3.2:2.3}" stroke="${color}"/>${continuation(from,x1,y1,color)}<circle class="route-port" cx="${x2}" cy="${y2}" r="${active?3.2:2.3}" stroke="${targetColor}"/>${continuation(to,x2,y2,targetColor)}`
+  const retained=new Set(displayRouteEdges(drawable.filter(row=>row.reducible).map(row=>row.edge),runtime.connectionView))
+  const markers=deskThreadMarkers(),gradients=[],folded=new Set()
+  const panes=runtime.routeCardId?[...strip.children]:[]
+  const routePath=(a,b,{x1,y1,x2,y2,controlX1,controlX2})=>{
+    const first=panes.indexOf(a.pane),second=panes.indexOf(b.pane)
+    if(first<0||second<0||Math.abs(first-second)<2)return `M ${x1} ${y1} C ${controlX1} ${y1},${controlX2} ${y2},${x2} ${y2}`
+    // With more than two readers, take a continuous path above intervening
+    // panes so the line never disappears or crosses an unrelated card.
+    const dir=Math.sign(second-first),start=measure(a.pane),end=measure(b.pane)
+    const left=(dir>0?start.right:start.left)+dir*3-bounds.left
+    const right=(dir>0?end.left:end.right)-dir*3-bounds.left
+    const top=Math.max(clip.top+1,Math.min(start.top,end.top)-5)-bounds.top
+    return `M ${x1} ${y1} C ${left} ${y1},${left} ${y1},${left} ${y1-10} V ${top+4} Q ${left} ${top},${left+dir*4} ${top} H ${right-dir*4} Q ${right} ${top},${right} ${top+4} V ${y2-10} C ${right} ${y2},${right} ${y2},${x2} ${y2}`
+  }
+  const paths=drawable.filter(row=>!row.reducible||retained.has(row.edge)).map(({edge,index,a,b,geometry})=>{
+    const {from,to,x1,x2,y1,y2,controlX1,controlX2}=geometry
+    const color=runtime.routeThreadColor?.(edge,'source')||layerColor(edge.source_layer,edge.source_id),targetColor=runtime.routeThreadColor?.(edge,'target')||layerColor(edge.target_layer,edge.target_id)
+    const active=[String(edge.source_id),String(edge.target_id)].includes(runtime.hoverReference)
+    if(runtime.routeCardId&&(a.collapsed||b.collapsed)){
+      const key=JSON.stringify([x1,y1,x2,y2,color,targetColor,Boolean(edge.overlap)])
+      if(folded.has(key)&&!active)return ""
+      folded.add(key)
+    }
+    markers.add(from,color,active,a.collapsed)
+    markers.add(to,targetColor,active,b.collapsed)
+    const gradient=`${clips.prefix}-${index}`
+    gradients.push(`<linearGradient id="${gradient}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"><stop stop-color="${color}"/><stop offset="1" stop-color="${targetColor}"/></linearGradient>`)
+    const dash=edge.overlap||edge.indirect?' stroke-dasharray="5 4"':""
+    const evidence=edge.evidence_source_id?`<title>${[edge.evidence_source_id,...arr(edge.via),edge.evidence_target_id||edge.target_id].map(esc).join(' → ')}</title>`:""
+    return `<g data-route-thread-key="${gradient}">${evidence}<path class="route-thread ${active?"active":""}" data-route-source="${esc(edge.source_id)}" data-route-target="${esc(edge.target_id)}" stroke="url(#${gradient}) ${color}"${dash} ${clips.attributes(geometry)} d="${routePath(a,b,geometry)}"/></g>`
   }).join("")
-  svg.setAttribute("viewBox",`0 0 ${bounds.width} ${bounds.height}`);paintRouteThreadLayer(svg,paths)
-}
-function connectionThreadGeometry(a,b,ab,bb,bounds,clip,samePane=false){
-  if(!ab||!bb||!a.width||!b.width||!ab.height||!bb.height)return null
-  const visible=rect=>rect.right>clip.left&&rect.left<clip.right,sourceVisible=visible(a),targetVisible=visible(b)
-  if(!sourceVisible&&!targetVisible)return null
-  const forward=a.left<b.left,clampX=x=>Math.max(clip.left+2,Math.min(clip.right-2,x))-bounds.left
-  const x1=clampX(samePane?a.left+3:forward?a.right-3:a.left+3),x2=clampX(samePane?b.left+3:forward?b.left+3:b.right-3)
-  const y1=Math.max(ab.top+12,Math.min(ab.bottom-12,a.top+a.height/2))-bounds.top,y2=Math.max(bb.top+12,Math.min(bb.bottom-12,b.top+b.height/2))-bounds.top
-  const bend=Math.max(18,Math.abs(x2-x1)*.52)*(forward?1:-1)
-  // A feeder pane may contain several saved sheets. Its internal ancestry
-  // stays beside the cards instead of crossing their text to the opposite edge.
-  const gutter=clampX(Math.min(a.left,b.left)+3-18)
-  const controlX1=samePane?gutter:x1+bend,controlX2=samePane?gutter:x2-bend
-  return {x1,x2,y1,y2,bend,controlX1,controlX2,sourceVisible,targetVisible}
+  paintRouteThreadLayer(svg,clips.markup()+(gradients.length?`<defs>${gradients.join("")}</defs>`:"")+paths+markers.markup())
 }
 function drawConnectionThreads(runtime){
   const root=runtime.root,connection=runtime.data?.connection,strip=root.querySelector("[data-strip]")
@@ -3357,28 +4213,29 @@ function drawConnectionThreads(runtime){
   const groups=[{reference:connection?.reference,kind:"field"},...arr(connection?.other_stacks).filter(stack=>stack.reference).map(stack=>({reference:stack.reference,kind:"book",workId:String(stack.work?.id||"")}))]
   if(!strip||!groups.some(group=>group.reference)){svg?.remove();return}
   if(!svg){svg=root.ownerDocument.createElementNS("http://www.w3.org/2000/svg","svg");svg.setAttribute("class","route-threads");svg.setAttribute("data-connection-threads","");svg.setAttribute("aria-hidden","true");root.append(svg)}
-  const bounds=root.getBoundingClientRect(),clip=strip.getBoundingClientRect()
+  const bounds=deskThreadViewport(svg,root),clip=strip.getBoundingClientRect(),measure=deskThreadMeasure(),markers=deskThreadMarkers(),clips=deskThreadClips(svg,bounds,clip)
   const paths=groups.flatMap(group=>{
     const cards=new Map()
     root.querySelectorAll("[data-connection-field] [data-ref-id],[data-connection-book] [data-ref-id]").forEach(card=>{if(card.closest("[data-studio-filter-hidden]"))return;const pane=card.closest("[data-connection-field],[data-connection-book]");if(group.kind==="book"&&pane.dataset.connectionBook!==group.workId||group.kind==="field"&&!pane.dataset.connectionField)return;cards.set(`${group.kind==="field"?(card.closest("[data-connection-source-pane]")?.dataset.connectionSourcePane||pane.dataset.connectionField):""}|${card.dataset.refId}`,card)})
-    const drawable=exactRouteEdges(group.reference).map(edge=>{
+    const drawable=exactRouteEdges(group.reference).flatMap((edge,index)=>{
       const source=cards.get(`${group.kind==="field"?edge.source_pane||"":""}|${edge.source_id}`),target=cards.get(`${group.kind==="field"?edge.target_pane||"":""}|${edge.target_id}`)
-      if(!source||!target)return null
-      const endpoint=card=>{const pane=card.closest("[data-pane]"),folded=pane?.classList.contains("care-pane-minimized");return {pane,folded,rect:folded?pane.getBoundingClientRect():card.getBoundingClientRect(),body:folded?pane.getBoundingClientRect():card.closest(".window-body")?.getBoundingClientRect()}}
-      const from=endpoint(source),to=endpoint(target),a=from.rect,b=to.rect,ab=from.body,bb=to.body
-      const geometry=connectionThreadGeometry(a,b,ab,bb,bounds,clip,Boolean(from.pane&&from.pane===to.pane))
-      return geometry?{edge,geometry,reducible:geometry.sourceVisible&&geometry.targetVisible&&!from.folded&&!to.folded&&a.bottom>ab.top+8&&a.top<ab.bottom-8&&b.bottom>bb.top+8&&b.top<bb.bottom-8}:null
-    }).filter(Boolean)
+      if(!source||!target)return []
+      const a=deskThreadEndpoint(source,measure,{foldable:true}),b=deskThreadEndpoint(target,measure,{foldable:true})
+      if(!a||!b)return []
+      const geometry=connectionThreadGeometry(a.rect,b.rect,a.body,b.body,bounds,clip,Boolean(a.pane&&a.pane===b.pane))
+      return geometry?[{edge,index,a,b,geometry,reducible:geometry.sourceVisible&&geometry.targetVisible&&!a.collapsed&&!b.collapsed}]:[]
+    })
     const endpoint=(row,side)=>JSON.stringify([group.kind==="field"?row.edge[side+'_pane']||"":"",String(row.edge[side+'_id'])])
     const retained=new Set(displayRouteEdges(drawable.filter(row=>row.reducible),runtime.connectionView,endpoint))
-    return drawable.filter(row=>!row.reducible||retained.has(row)).map(({edge,geometry})=>{
-      const {x1,x2,y1,y2,controlX1,controlX2,sourceVisible,targetVisible}=geometry,color=layerColor(edge.source_layer,edge.source_id),active=(runtime.hoverReference===String(edge.source_id)&&(!runtime.hoverScope||runtime.hoverScope===edge.source_pane))||(runtime.hoverReference===String(edge.target_id)&&(!runtime.hoverScope||runtime.hoverScope===edge.target_pane))
-      const port=(x,y,visible,layer,identity)=>visible?`<circle class="route-port" cx="${x}" cy="${y}" r="${active?3.2:2.3}" stroke="${layerColor(layer,identity)}"/>`:`<path class="route-thread" stroke="${layerColor(layer,identity)}" d="M ${x+(x<bounds.width/2?5:-5)} ${y-4} L ${x} ${y} L ${x+(x<bounds.width/2?5:-5)} ${y+4}"/>`
-      return `<g><title>${esc(edge.source_id)} → ${esc(edge.target_id)}${!sourceVisible||!targetVisible?" · continue along the panes":""}</title><path class="route-thread${active?" active":""}" ${edge.collapsed||arr(edge.via).length?'stroke-dasharray="5 4"':""} stroke="${color}" d="M ${x1} ${y1} C ${controlX1} ${y1},${controlX2} ${y2},${x2} ${y2}"/>${port(x1,y1,sourceVisible,edge.source_layer,edge.source_id)}${port(x2,y2,targetVisible,edge.target_layer,edge.target_id)}</g>`
-
+    return drawable.filter(row=>!row.reducible||retained.has(row)).map(({edge,index,a,b,geometry})=>{
+      const {from,to,x1,x2,y1,y2,controlX1,controlX2,sourceVisible,targetVisible}=geometry,color=layerColor(edge.source_layer,edge.source_id),active=(runtime.hoverReference===String(edge.source_id)&&(!runtime.hoverScope||runtime.hoverScope===edge.source_pane))||(runtime.hoverReference===String(edge.target_id)&&(!runtime.hoverScope||runtime.hoverScope===edge.target_pane))
+      markers.add(from,color,active,a.collapsed)
+      markers.add(to,layerColor(edge.target_layer,edge.target_id),active,b.collapsed)
+      const key=esc(JSON.stringify([group.kind,group.workId,index]))
+      return `<g data-route-thread-key="${key}"><title>${esc(edge.source_id)} → ${esc(edge.target_id)}${!sourceVisible||!targetVisible?" · continues outside view":""}</title><path class="route-thread${active?" active":""}" ${edge.collapsed||arr(edge.via).length?'stroke-dasharray="5 4"':""} stroke="${color}" ${clips.attributes(geometry)} d="M ${x1} ${y1} C ${controlX1} ${y1},${controlX2} ${y2},${x2} ${y2}"/></g>`
     })
   }).join("")
-  svg.setAttribute("viewBox",`0 0 ${bounds.width} ${bounds.height}`);paintRouteThreadLayer(svg,paths)
+  paintRouteThreadLayer(svg,clips.markup()+paths+markers.markup())
 }
 function connectionViewportKey(connection){
   if(!connection?.id)return ""
@@ -3548,6 +4405,11 @@ function readingPaneAvailable(pane){
 function readingPaneBounds(pane){
   return (pane.querySelector('.window-body,.pane-body')||pane).getBoundingClientRect()
 }
+function readingTrackOrder(panes,strip){
+  if(!strip)return panes
+  const start=pinnedTrackPane(strip,"start"),end=pinnedTrackPane(strip,"end")
+  return [...(start?[start]:[]),...panes.filter(pane=>pane!==start&&pane!==end),...(end?[end]:[])]
+}
 function readingCardNear(cards,bounds,y=bounds.top){
   let closest=null,distance=Infinity,visible=false
   y=Math.max(bounds.top,Math.min(bounds.bottom,y))
@@ -3568,7 +4430,8 @@ function moveReadingSelection(event,pane,card,cardsInPane,select){
   if(horizontal){
     const bounds=readingPaneBounds(pane),{top,bottom}=bounds,rect=current?.getBoundingClientRect()
     const y=rect?Math.max(top,Math.min(bottom,(rect.top+rect.bottom)/2)):top
-    const panes=[...pane.parentElement.children],index=panes.indexOf(pane)
+    const strip=pane.parentElement
+    const panes=readingTrackOrder([...strip.children],strip),index=panes.indexOf(pane)
     for(let i=index+direction;i>=0&&i<panes.length;i+=direction){
       const neighbor=panes[i]
       if(!neighbor.matches('[data-pane]')||!readingPaneAvailable(neighbor))continue
@@ -3585,7 +4448,12 @@ function moveReadingSelection(event,pane,card,cardsInPane,select){
   }
   if(!destination&&!current)return false
   event.preventDefault()
-  if(destination){destination.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});select(destination)}
+  if(destination){
+    const strip=pane.parentElement,left=strip.scrollLeft
+    destination.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})
+    if(destination.closest('[data-pane-pinned]')&&strip.scrollLeft!==left)strip.scrollLeft=left
+    select(destination)
+  }
   return true
 }
 function readingPaneSlider(root,pane){
@@ -3616,6 +4484,24 @@ function restorePaneReadingFocus(root,saved){
   const step=saved.direction&&root.dataset.careSliderArrows==="true"&&input.closest("[data-slider-row]")?.querySelector(`[data-slider-step="${saved.direction}"]:not(:disabled)`)
   ;(step||input).focus({preventScroll:true})
 }
+function drawerReadingBodies(root){
+  const bodies=new Map()
+  for(const body of root.querySelectorAll(".window-body[data-drawer-reading-index]")){
+    if(body.dataset?.drawerReadingIndex===undefined)continue
+    const pane=body.closest("[data-unit-drawer]")
+    if(pane)bodies.set(JSON.stringify([pane.dataset.connectionBook||"",paneLayerKey(pane)]),body)
+  }
+  return bodies
+}
+function animateDrawerChanges(root,previous){
+  if(!previous?.size)return
+  for(const [key,body] of drawerReadingBodies(root)){
+    const before=previous.get(key)
+    if(!before||before.dataset.readingId===body.dataset.readingId)continue
+    const delta=Number(body.dataset.drawerReadingIndex)-Number(before.dataset.drawerReadingIndex)
+    if(delta)body.dataset.drawerMotion=delta>0?"forward":"backward"
+  }
+}
 function setup(root,studioEmbed=false){
   let savedTextScale=1
   try{if(!studioEmbed)savedTextScale=Number(studyDeskStorage(root,'sessionStorage')?.getItem(TEXT_SCALE_KEY)??1)}catch(_){}
@@ -3626,7 +4512,7 @@ function setup(root,studioEmbed=false){
     if(!savedSkin){const legacy=String(storage?.getItem(LEGACY_SKIN_KEY)||"");savedSkin=["library","classic"].includes(legacy)?legacy:"care"}
   }catch(_){}
   if(!["care","library","classic"].includes(savedSkin))savedSkin="care"
-  const runtime={root,api:null,data:null,signature:"",referenceId:"",scrollTimer:null,loadTimer:null,focused:"source",skin:savedSkin,textScaleIndex:Math.max(0,Math.min(TEXT_SCALES.length-1,Number.isFinite(savedTextScale)?savedTextScale:1))}
+  const runtime={root,api:null,data:null,signature:"",referenceId:"",scrollTimer:null,focused:"source",skin:savedSkin,textScaleIndex:Math.max(0,Math.min(TEXT_SCALES.length-1,Number.isFinite(savedTextScale)?savedTextScale:1))}
   setupBookMenu(runtime)
   // Reading selection stays local when the viewer has the exact card.
   // Server state is a fallback for a viewer that has not loaded the card yet.
@@ -3693,6 +4579,7 @@ function setup(root,studioEmbed=false){
     const visiblePassages=passages.filter(runtime.readingPassageVisible),passageTab=visiblePassages.find(button=>button===selected)||visiblePassages[0]
     passages.forEach(button=>{
       const active=button===selected
+      if(!active)delete button.dataset.readingArrival
       button.classList.toggle("selected",active)
       button.setAttribute("aria-pressed",String(active))
       button.tabIndex=button===passageTab?0:-1
@@ -3718,7 +4605,7 @@ function setup(root,studioEmbed=false){
     runtime.selectedAxiom=selection
     if(!routing)runtime.originalDeskChapter?.(runtime.data?.stack?.active_raw_unit_id)
     runtime.paintSelection()
-    studyNavigationPrioritizeRoute(runtime,selection.passage_id||selection.axiom_id)
+    if(!button.parentElement?.querySelector('.reader-no-routes'))studyNavigationPrioritizeRoute(runtime,selection.passage_id||selection.axiom_id)
     button.focus({preventScroll:true})
     if(button!==requested)button.scrollIntoView({block:"nearest",inline:"nearest",behavior:"auto"})
     const view=root.ownerDocument.defaultView
@@ -3737,11 +4624,17 @@ function setup(root,studioEmbed=false){
     if(card&&['Enter',' '].includes(event.key)){event.preventDefault();select(card);return true}
     if((!card&&!fromSlider&&!target?.closest?.('.window-body'))||liveReadingSelection(root))return false
     return moveReadingSelection(event,target.closest('[data-pane]'),card,runtime.visibleAxioms,button=>{
+      if(button!==card)root.dataset.keyboardReading="true"
       select(button)
       runtime.focused=button.closest('[data-pane]').dataset.pane
       runtime.focusScrollLeft=root.querySelector('[data-strip]')?.scrollLeft
       runtime.paintFocus()
     })
+  }
+  runtime.onReadingPointerMove=event=>{
+    if(!root.dataset.keyboardReading||(event.pointerType!=="mouse"&&event.pointerType!=="pen"))return
+    delete root.dataset.keyboardReading
+    paintRouteHover(runtime,event)
   }
   runtime.rememberSections=pane=>runtime.sectionMemory.set(pane.dataset.pane,[...pane.querySelectorAll(".care-section")].map(section=>section.open))
   runtime.onSectionsClick=event=>{
@@ -3773,19 +4666,24 @@ function setup(root,studioEmbed=false){
       const signature=`sources:${data.source_library.identity||"sources"}`
       if(runtime.shelfSignature===signature)return false
       runtime.shelfSignature=signature
+      const visit=readShelfHistoryVisit(runtime,data);if(visit){runtime.shelf=visit.shelf;runtime.shelfHistoryRestoreTop=visit.scrollTop;return true}
       let saved={};try{saved=JSON.parse(studyDeskStorage(root,'sessionStorage')?.getItem(`${SHELF_STATE_KEY}:sources:${data.source_library.identity||"sources"}`)||"{}")}catch(_){}
-      runtime.shelf={...shelfDefaults(),sort:["added","title","title-desc","author"].includes(saved.sort)?saved.sort:"added",sourceScope:SOURCE_LIBRARY_SCOPES.some(([id])=>id===saved.sourceScope)?saved.sourceScope:"all",sourceLayout:saved.sourceLayout==="list"?"list":"grid",sourceArtwork:sourceLibraryArtPreference(root)}
+      const sourceCollection=arr(data.books).some(book=>book.source_collection?.id===saved.sourceCollection)?saved.sourceCollection:""
+      runtime.shelf={...shelfDefaults(),sort:["added","title","title-desc","author",...(sourceCollection?["source-order"]:[])].includes(saved.sort)?saved.sort:"added",sourceScope:SOURCE_LIBRARY_SCOPES.some(([id])=>id===saved.sourceScope)?saved.sourceScope:"all",sourceCollection,sourcePreviousSort:["added","title","title-desc","author"].includes(saved.sourcePreviousSort)?saved.sourcePreviousSort:"added",sourceLayout:saved.sourceLayout==="list"?"list":"grid",sourceArtwork:sourceLibraryArtPreference(root)}
       return true
     }
     const setId=String(data?.active_study_set?.id||""),previousSet=runtime.shelfSetId
-    const signature=JSON.stringify([shelfScope(data),data?.shelf_request||"",setId])
+    const requestedKind=!shelfScope(data)&&!setId&&[...SHELF_TABS.map(([id])=>id),"study_sets"].includes(data?.library_kind)?data.library_kind:""
+    const signature=JSON.stringify([shelfScope(data),data?.shelf_request||"",setId,requestedKind])
     if(runtime.shelfSignature===signature)return false
     runtime.shelfSignature=signature
     runtime.shelfSetId=setId
+    const visit=readShelfHistoryVisit(runtime,data);if(visit&&(!requestedKind||visit.shelf.kind===requestedKind)){runtime.shelf=visit.shelf;runtime.shelfHistoryRestoreTop=visit.scrollTop;if(SHELF_SORTS.some(([id])=>id===visit.shelf.sort))runtime.mainShelfSort=visit.shelf.sort;return true}
     const sort=!previousSet&&!runtime.shelf.collection&&SHELF_SORTS.some(([id])=>id===runtime.shelf.sort)?runtime.shelf.sort:runtime.mainShelfSort
     runtime.mainShelfSort=sort
     runtime.shelf={...shelfDefaults(shelfScope(data)),sort}
     if(setId){runtime.shelf.kind="all";runtime.shelf.sort="study_set"}
+    else if(requestedKind)runtime.shelf.kind=requestedKind
     else if(previousSet&&studySetsAvailable(data)&&!shelfScope(data)&&!runtime.browseLibraryFromSet)runtime.shelf.kind="study_sets"
     runtime.browseLibraryFromSet=false
     return true
@@ -3844,13 +4742,14 @@ function setup(root,studioEmbed=false){
   runtime.paintShelf=(full=false)=>{
     runtime.closeBookMenu()
     runtime.saveShelf()
-    if(full){root.innerHTML=library(runtime.librarySelectionData(),runtime.shelf);runtime.paintShelfTheme();runtime.applySkin();runtime.paintLibrarySelection();return}
+    if(full){root.innerHTML=library(runtime.librarySelectionData(),runtime.shelf);runtime.paintShelfTheme();runtime.applySkin();runtime.paintLibrarySelection();publishShelfHistory(runtime);return}
     const result=shelfResults(runtime.librarySelectionData(),runtime.shelf),grid=root.querySelector("[data-shelf-grid]"),summary=root.querySelector("[data-shelf-summary]")
     if(grid)grid.innerHTML=result.cards
     if(summary)summary.innerHTML=result.summary
     runtime.paintShelfTheme()
     runtime.paintShelfControls()
     runtime.paintLibrarySelection()
+    publishShelfHistory(runtime)
   }
   runtime.onShelfInput=event=>{if(runtime.onStudySetPickerInput(event))return;const input=event.target.closest?.("[data-shelf-input]");if(!input||!["query","sort","author","language","layer","era","document_type","subject"].includes(input.dataset.shelfInput)||runtime.shelf[input.dataset.shelfInput]===input.value)return;runtime.shelf[input.dataset.shelfInput]=input.value;runtime.paintShelf()}
   runtime.listen=(node,event,handler,options)=>{node.addEventListener(event,handler,options)}
@@ -3870,7 +4769,10 @@ function setup(root,studioEmbed=false){
     if(mode!==routeMode(runtime.data.reference))runtime.api?.setTriggerValue("set_route_mode",mode)
   }
   runtime.onClick=event=>{
+    const unfinished=event.target?.closest?.('[data-reading-import-run]');
+    if(unfinished){const run=runtime.data?.unfinished_reading_run,work=String(runtime.data?.stack?.work?.id||'');if(runtime.data?.mode==='workspace'&&!runtime.data?.studio_embed&&run&&run.work_id===work&&unfinished.dataset.readingRunWork===work&&unfinished.dataset.readingImportRun===run.process_id&&String(unfinished.dataset.readingRunAttempt||'')===String(run.pipeline_run_id||''))runtime.api?.setTriggerValue('book_action',{action:'open_import_run',work_id:work,process_id:run.process_id,pipeline_run_id:run.pipeline_run_id||'',nonce:`${Date.now()}-${Math.random().toString(36).slice(2)}`});return}
     if(runtime.data?.mode==="library"){
+      publishShelfHistory(runtime)
       const details=event.target.closest("button")?.closest("[data-shelf-actions][open]")
       if(details)runtime.closeShelfActions(details,{restoreFocus:true})
       if(event.target.closest("summary")){
@@ -3882,6 +4784,7 @@ function setup(root,studioEmbed=false){
     }
     if(runtime.onLibrarySelectionClick(event))return
     if(portraitMenuAction(runtime,event))return
+    if(activateShelfRun(runtime,event))return
     if(sourceLibraryClick(runtime,event))return
     if(runtime.onOriginalClick?.(event))return
     if(runtime.onBookMenuClick(event))return
@@ -3896,8 +4799,7 @@ function setup(root,studioEmbed=false){
     const routes=event.target.closest("[data-open-axiom-routes],[data-open-passage-routes]")
     if(routes&&!routes.hidden){runtime.openPreparedReference(routes.dataset.openPassageRoutes||routes.dataset.openAxiomRoutes);return}
     if(runtime.onSliderClick?.(event))return
-    const collection=event.target.closest("[data-open-collection]");if(collection){runtime.shelf={...shelfDefaults(),kind:"all",collection:collection.dataset.openCollection,sort:"collection"};runtime.paintShelf(true);root.querySelector("[data-close-collection]")?.focus();return}
-    const closeCollection=event.target.closest("[data-close-collection]");if(closeCollection){const previous=runtime.shelf.collection;runtime.shelf={...shelfDefaults(),sort:runtime.mainShelfSort,...(runtime.data?.active_study_set?{kind:"all",sort:"study_set"}:{})};runtime.paintShelf(true);root.querySelector(`[data-open-collection="${CSS.escape(previous)}"]`)?.focus();return}
+    if(libraryCollectionClick(runtime,event))return
     if(runtime.data?.web_study_sets&&event.target.closest("[data-open-web-study-sets],[data-new-web-study-set]")){
       runtime.api?.setTriggerValue("open_study_sets",{create:Boolean(event.target.closest("[data-new-web-study-set]"))})
       return
@@ -3909,15 +4811,17 @@ function setup(root,studioEmbed=false){
       return
     }
     const kind=event.target.closest("[data-shelf-kind]");if(kind){if(runtime.shelf.kind!==kind.dataset.shelfKind){const next=kind.dataset.shelfKind,full=runtime.shelf.kind==="study_sets"||next==="study_sets";runtime.shelf.kind=next;runtime.paintShelf(full);if(full)root.querySelector("[data-shelf-category] summary")?.focus({preventScroll:true})}return}
+    if(event.target.closest("[data-open-beta]")){if(runtime.data.beta_available&&!runtime.data.studio_embed&&shelfScope(runtime.data)!=="beta")runtime.api?.setTriggerValue("open_beta",true);return}
+    const mainLibrary=event.target.closest("[data-open-main-library]");if(mainLibrary){const kind=mainLibrary.dataset.libraryKind||"book";if(!mainLibrary.disabled&&runtime.data.main_library_available&&!runtime.data.studio_embed&&[...SHELF_TABS.map(([id])=>id),"study_sets"].includes(kind))runtime.api?.setTriggerValue("open_library",{kind,nonce:`${Date.now()}-${Math.random().toString(36).slice(2)}`});return}
     if(event.target.closest("[data-open-my-books]")){runtime.api?.setTriggerValue("open_my_books",true);return}
     const archive=event.target.closest("[data-open-archive]");if(archive){runtime.api?.setTriggerValue("open_archive",true);return}
     const inbox=event.target.closest("[data-care-inbox]");if(inbox){runtime.api?.setTriggerValue("open_care_inbox",true);return}
     const received=event.target.closest("[data-received-books]");if(received){runtime.api?.setTriggerValue("received_books",true);return}
     const transfer=event.target.closest("[data-library-transfer]");if(transfer){if(runtime.data?.mode==='library'&&runtime.data.library_transfer_available&&!runtime.data.studio_embed&&['send','import'].includes(transfer.dataset.libraryTransfer))runtime.api?.setTriggerValue("library_transfer",transfer.dataset.libraryTransfer);return}
-    const filters=event.target.closest("[data-shelf-filters]");if(filters){runtime.closeBookMenu();runtime.shelf.filtersOpen=!runtime.shelf.filtersOpen;runtime.saveShelf();runtime.paintShelfControls();return}
+    const filters=event.target.closest("[data-shelf-filters]");if(filters){runtime.closeBookMenu();runtime.shelf.filtersOpen=!runtime.shelf.filtersOpen;runtime.saveShelf();runtime.paintShelfControls();publishShelfHistory(runtime);return}
     const reset=event.target.closest("[data-shelf-reset]");if(reset){runtime.shelf={...shelfDefaults(shelfScope(runtime.data)),kind:runtime.shelf.kind,sort:runtime.shelf.sort,collection:runtime.shelf.collection,filtersOpen:runtime.shelf.filtersOpen};runtime.paintShelf(true);root.querySelector("[data-shelf-input='query']")?.focus();return}
     const field=event.target.closest("[data-open-field]");if(field){runtime.api?.setTriggerValue("open_field",String(field.dataset.openField));return}
-    const work=event.target.closest("[data-open-work]");if(work){const book=arr(runtime.data.books).find(book=>String(book.id)===work.dataset.openWork);if(book&&runtime.data.book_opening_modes&&!runtime.data.source_library){openShelfReading(runtime,book);return}runtime.api?.setTriggerValue("open_work",work.dataset.openWork);return}
+    const work=event.target.closest("[data-open-work]");if(work){const book=shelfWorkBooks(runtime.data).find(book=>String(book.id)===work.dataset.openWork);if(work.disabled||book?.available_locally===false||shelfScope(runtime.data)==="beta"&&!book)return;if(book&&runtime.data.book_opening_modes&&!runtime.data.source_library){openShelfReading(runtime,book);return}publishShelfHistory(runtime);runtime.api?.setTriggerValue("open_work",work.dataset.openWork);return}
     const chapter=event.target.closest("[data-chapter-id]");if(chapter){runtime.originalDeskChapter?.(chapter.dataset.chapterId);if(!studyNavigationChoose(runtime,"SOURCE",chapter.dataset.chapterId))runtime.api?.setTriggerValue("open_chapter",chapter.dataset.chapterId);return}
     const routeHistory=event.target.closest("[data-route-history]");if(routeHistory){const direction=Number(routeHistory.dataset.routeHistory);if(!routeHistory.disabled&&[-1,1].includes(direction))runtime.api?.setTriggerValue("navigate_route",direction);return}
     const clear=event.target.closest("[data-clear-reference]");if(clear){runtime.api?.setTriggerValue("clear_reference",true);return}
@@ -3928,8 +4832,10 @@ function setup(root,studioEmbed=false){
     const pane=event.target.closest("[data-pane-target]");if(pane){runtime.focus(pane.dataset.paneTarget);return}
     const step=event.target.closest("[data-step]");if(step){runtime.step(Number(step.dataset.step));return}
   }
-  runtime.paintSlider=(input,position,neighbors=false)=>paintReadingSlider(
-    input,position,sliderOptions(runtime.data?.stack,input.dataset.sheetSlider),{neighbors,scrubbing:runtime.touchSlider?.input===input}
+  runtime.paintSlider=(input,position,neighbors=false,pan=true)=>paintReadingSlider(
+    input,position,sliderOptions(runtime.data?.stack,input.dataset.sheetSlider),{
+      neighbors,scrubbing:runtime.sliderPointer?.touch===true&&runtime.sliderGesture===input,pan:pan&&runtime.sliderGesture!==input
+    }
   )
   runtime.paintSliderWindow=input=>{
     const stack=runtime.sliderStack?.(input)||runtime.connectionStack?.(input)||runtime.data?.stack
@@ -3943,13 +4849,17 @@ function setup(root,studioEmbed=false){
     runtime.paintSlider(input,index,!runtime.sliderGesture)
     if(layer==="ORIGINAL"){runtime.sliderJumpFocus=null;runtime.originalGo?.(option.id);return}
     const activeUnit=arr(runtime.data?.stack?.care_path).find(unit=>sheetLayerKey(unit)===layer||(!unit.reader_slot&&unit.type===layer)),active=layer==="SOURCE"?runtime.data?.stack?.active_raw_unit_id:activeUnit?.reader_option_id||activeUnit?.id
-    if(String(option.id)===String(active))return
+    const desired=runtime.navigation?.desired
+    if(String(option.id)===String(active)&&(!desired||desired.layer===layer&&desired.id===String(active)))return
     const destination=`${layer}:${option.id}`
     if(runtime.pendingSlider===destination)return
     runtime.pendingSlider=destination
     runtime.pendingLayer=layer
     runtime.originalDeskChapter?.(layer==="SOURCE"?option.id:option.raw_unit_id)
-    if(studyNavigationChoose(runtime,layer,String(option.id)))return
+    // Painting the thumb and title is immediate. Wait for the exact reading
+    // response before replacing the body, so a cached chapter cannot flash
+    // through the viewport again when the service refreshes its content.
+    if(studyNavigationChoose(runtime,layer,String(option.id),{preview:false}))return
     root.setAttribute("aria-busy","true")
     runtime.api?.setTriggerValue(layer==="SOURCE"?"open_chapter":"open_sheet",String(option.id))
   }
@@ -3965,52 +4875,27 @@ function setup(root,studioEmbed=false){
     }
     return true
   }
-  runtime.onSliderStart=event=>{
-    const input=event.target.closest?.('[data-sheet-slider]')
-    if(!input||input.disabled||runtime.isRouting()||runtime.touchSlider||event.isPrimary===false)return
-    runtime.sliderGesture=input
-    if(!studioEmbed&&event.pointerType==='touch'&&input.dataset.sheetSlider!=='ORIGINAL'){
-      const track=input.closest('[data-slider-track]')
-      runtime.touchSlider={input,track,pointerId:event.pointerId,value:input.value}
-      track?.setAttribute('data-touch-scrubbing','')
-    }
-  }
-  runtime.onSliderEnd=event=>{
-    const input=runtime.sliderGesture
-    if(!input)return
-    const touch=runtime.touchSlider,cancelled=event.type==='pointercancel'
-    if(touch&&event.pointerId!==touch.pointerId)return
-    // A cancelled vertical gesture should restore the detent without panning
-    // the rail, even if the browser briefly moved the native range.
-    if(touch&&cancelled)runtime.paintSlider(input,touch.value)
-    touch?.track?.removeAttribute('data-touch-scrubbing')
-    runtime.touchSlider=null
-    runtime.sliderGesture=null
-    if(!cancelled&&input.isConnected!==false)runtime.chooseSlider(input,input.value)
-    studyNavigationSchedule(runtime)
-    studyNavigationPrefetch(runtime)
-  }
+  setupReadingSliderGesture(runtime,{studioEmbed,afterRelease:()=>{studyNavigationSchedule(runtime);studyNavigationPrefetch(runtime)}})
   runtime.onSliderInput=event=>{
     const input=event.target.closest?.("[data-sheet-slider]")
     if(!input||input.disabled||runtime.isRouting())return
     const options=sliderOptions(runtime.data?.stack,input.dataset.sheetSlider)
     runtime.paintSlider(input,sliderMagneticPosition(input.value,options.length))
-    // Keep the rail and the reading surface stable while a finger scrubs.
-    // Mouse users can still see prepared readings as they drag.
-    if(runtime.touchSlider?.input===input)return
-    if(runtime.sliderGesture===input&&studyNavigationEligible(runtime.data)){
-      const option=options[sliderIndex(input.value,options.length)]
-      const request=option&&studyNavigationRequest(runtime,input.dataset.sheetSlider,option.id,runtime.data.stack.active_raw_unit_id)
-      // Draw exact prepared readings during the gesture; send only its final
-      // destination when released. Cold destinations retain the live preview.
-      if(request&&studyNavigationSnapshot(runtime,request))runtime.chooseSlider(input,input.value)
-    }
   }
   runtime.onSliderChange=event=>{
     const input=event.target.closest?.("[data-sheet-slider]")
-    if(input&&runtime.touchSlider?.input!==input)runtime.chooseSlider(input,input.value)
+    if(input&&event.type!=="pointerup"&&runtime.sliderGesture!==input)runtime.chooseSlider(input,input.value)
   }
   runtime.onSliderClick=event=>{
+    const tab=event.target.closest?.("[data-drawer-unit]")
+    if(tab){
+      const input=tab.closest("[data-unit-drawer]")?.querySelector("[data-sheet-slider]")
+      if(input&&!input.disabled&&!runtime.isRouting()){
+        input.focus({preventScroll:true})
+        runtime.chooseSlider(input,tab.dataset.drawerUnit)
+      }
+      return true
+    }
     const step=event.target.closest?.("[data-slider-step]")
     if(step){
       if(step.disabled||root.dataset?.careSliderArrows!=="true")return true
@@ -4047,29 +4932,20 @@ function setup(root,studioEmbed=false){
     else runtime.chooseSlider(input,position)
     return true
   }
-  runtime.onSliderWheel=event=>{
-    if(event.ctrlKey||event.metaKey)return false
-    const track=event.target.closest?.("[data-slider-track]")
-    if(!track||track.scrollWidth<=track.clientWidth+2||(!event.shiftKey&&Math.abs(event.deltaX)<=Math.abs(event.deltaY)))return false
-    const delta=event.shiftKey&&Math.abs(event.deltaY)>Math.abs(event.deltaX)?event.deltaY:event.deltaX,unit=event.deltaMode===1?16:event.deltaMode===2?track.clientWidth:1
-    track.scrollLeft=Math.max(0,Math.min(track.scrollWidth-track.clientWidth,track.scrollLeft+delta*unit))
-    event.preventDefault();event.stopPropagation()
-    return true
-  }
+  runtime.onSliderWheel=scrollReadingSlider
   runtime.rememberSliders=()=>root.querySelectorAll("[data-sheet-slider]").forEach(input=>{
     const track=input.closest("[data-slider-track]")
     if(track)runtime.sliderScrollPositions.set(sliderMemoryKey(input),track.scrollLeft)
   })
-  runtime.refreshSliders=(scope=root)=>scope.querySelectorAll("[data-sheet-slider]").forEach(input=>{
+  runtime.refreshSliders=(scope=root,preserveOffsets=false)=>scope.querySelectorAll("[data-sheet-slider]").forEach(input=>{
+    if(runtime.sliderGesture===input)return
     const track=input.closest("[data-slider-track]"),saved=runtime.sliderScrollPositions.get(sliderMemoryKey(input))
     if(track&&saved!==undefined)track.scrollLeft=saved
-    // A reused rail may still point to the previous sheet when a different
-    // pane navigates. Only the rail currently being dragged owns a preview.
-    const layer=input.dataset.sheetSlider
-    const readingId=layer!=="ORIGINAL"&&runtime.sliderGesture!==input&&!input.closest("[data-connection-book]")
-      ? input.closest("[data-pane]")?.querySelector("[data-reading-id]")?.dataset?.readingId : null
+    const layer=input.dataset.sheetSlider,desired=runtime.navigation?.desired
+    const readingId=layer!=="ORIGINAL"&&!input.closest("[data-connection-book]")
+      ? (desired?.layer===layer?desired.id:input.closest("[data-pane]")?.querySelector("[data-reading-id]")?.dataset?.readingId) : null
     const index=readingId ? sliderOptions(runtime.data?.stack,layer).findIndex(option=>String(option.id)===readingId) : -1
-    runtime.paintSlider(input,index>=0?index:input.value,!runtime.sliderGesture)
+    runtime.paintSlider(input,index>=0?index:input.value,!runtime.sliderGesture,!preserveOffsets||saved===undefined)
   })
   runtime.attachPaneKeyFocus=()=>{
     const click=event=>{
@@ -4115,18 +4991,30 @@ function setup(root,studioEmbed=false){
     const view=root.ownerDocument.defaultView
     if(runtime.scrollTimer)view?.clearTimeout(runtime.scrollTimer)
     runtime.scrollTimer=null
+    runtime.pendingLayer=null
     runtime.focused=id
-    const rect=target.getBoundingClientRect(),bounds=strip.getBoundingClientRect()
     // A tab is a discrete destination. Keep its selection through the scroll
     // event, including where the viewport cannot centre a pane near an edge.
-    strip.scrollTo({left:Math.max(0,strip.scrollLeft+(rect.left+rect.width/2-bounds.left)/readerLayoutScale(strip,bounds)-strip.clientWidth/2),behavior:"instant"})
+    if(!isTrackPanePinned(target)){
+      const rect=target.getBoundingClientRect(),bounds=strip.getBoundingClientRect()
+      const centre=(paneTrackLeft(strip,bounds,target)+paneTrackRight(strip,bounds,target))/2
+      strip.scrollTo({left:Math.max(0,strip.scrollLeft+(rect.left+rect.width/2-centre)/readerLayoutScale(strip,bounds)),behavior:"instant"})
+    }
     runtime.focusScrollLeft=strip.scrollLeft
     runtime.paintFocus()
   }
-  runtime.step=direction=>{const panes=[...root.querySelectorAll("[data-pane]")].filter(pane=>!pane.hidden);if(!panes.length)return;let index=Math.max(0,panes.findIndex(pane=>pane.dataset.pane===runtime.focused));index=Math.max(0,Math.min(panes.length-1,index+direction));runtime.focus(panes[index].dataset.pane)}
+  runtime.step=direction=>{
+    const strip=root.querySelector("[data-strip]")
+    const panes=readingTrackOrder([...root.querySelectorAll("[data-pane]")].filter(pane=>!pane.hidden),strip)
+    if(!panes.length)return
+    const index=Math.max(0,panes.findIndex(pane=>pane.dataset.pane===runtime.focused))
+    runtime.focus(panes[Math.max(0,Math.min(panes.length-1,index+direction))].dataset.pane)
+  }
   runtime.nearest=()=>{
-    const strip=root.querySelector("[data-strip]"),panes=[...root.querySelectorAll("[data-pane]")].filter(pane=>!pane.hidden)
-    if(!strip||!panes.length)return "source"
+    const strip=root.querySelector("[data-strip]")
+    const panes=[...root.querySelectorAll("[data-pane]")].filter(pane=>!pane.hidden&&!isTrackPanePinned(pane))
+    if(!strip)return "source"
+    if(!panes.length)return (pinnedTrackPane(strip,"start")||pinnedTrackPane(strip,"end"))?.dataset.pane||"source"
     // Edge panes align to the content edge, so they need not be nearest the
     // viewport centre. Keep their tab selected when the strip reaches an end.
     const maxLeft=strip.scrollWidth-strip.clientWidth
@@ -4134,7 +5022,8 @@ function setup(root,studioEmbed=false){
       if(strip.scrollLeft<=1)return panes[0].dataset.pane
       if(strip.scrollLeft>=maxLeft-1)return panes.at(-1).dataset.pane
     }
-    const stripBounds=strip.getBoundingClientRect(),centre=stripBounds.left+(stripBounds.width||strip.clientWidth)/2
+    const stripBounds=strip.getBoundingClientRect()
+    const centre=(paneTrackLeft(strip,stripBounds,null)+paneTrackRight(strip,stripBounds,null))/2
     let id=panes[0].dataset.pane,distance=Infinity
     panes.forEach(pane=>{const rect=pane.getBoundingClientRect(),next=Math.abs(rect.left+rect.width/2-centre);if(next<distance){distance=next;id=pane.dataset.pane}})
     return id
@@ -4148,6 +5037,7 @@ function setup(root,studioEmbed=false){
     runtime.scrollTimer=null
     if(runtime.focusScrollLeft!=null&&Math.abs(strip.scrollLeft-runtime.focusScrollLeft)<1)return
     runtime.focusScrollLeft=null
+    runtime.pendingLayer=null
     runtime.scrollTimer=view.setTimeout(()=>{runtime.scrollTimer=null;runtime.focused=runtime.nearest();runtime.paintFocus()},90)
   }
   runtime.onWheel=event=>{
@@ -4172,7 +5062,7 @@ function setup(root,studioEmbed=false){
     paintRouteHover(runtime,event)
     if(event.type==='pointerover'||event.type==='focusin'){
       const button=event.target?.closest?.('[data-select-axiom],[data-select-passage],[data-open-axiom-routes],[data-open-passage-routes],[data-ref-id]')
-      if(button)studyNavigationPrioritizeRoute(runtime,button.dataset.selectAxiom||button.dataset.selectPassage||button.dataset.openAxiomRoutes||button.dataset.openPassageRoutes||button.dataset.refId)
+      if(button&&!button.parentElement?.querySelector('.reader-no-routes'))studyNavigationPrioritizeRoute(runtime,button.dataset.selectAxiom||button.dataset.selectPassage||button.dataset.openAxiomRoutes||button.dataset.openPassageRoutes||button.dataset.refId)
     }
   }
   setupConnectionReader(runtime)
@@ -4207,7 +5097,7 @@ function setup(root,studioEmbed=false){
 
 const readingFindLimit=3000
 const readingFindOwners=new WeakMap()
-const readingFindSkip='button,input,textarea,select,script,style,summary,[aria-hidden="true"],[data-pane-find],[data-pane-find-overlay],.axiom-id,.axiom-trace,.passage-address,.item-address,.item-links,.source-head,.care-head,.pane-intro,.inspector-empty'
+const readingFindSkip='button,input,textarea,select,script,style,summary,[aria-hidden="true"],[data-pane-find],[data-pane-find-overlay],.axiom-id,.axiom-trace,.passage-address,.route-source-context,.item-address,.item-links,.source-head,.care-head,.pane-intro,.inspector-empty'
 const readingFindBoundary='p,div,h1,h2,h3,h4,h5,h6,blockquote,pre,li,td,th,br,hr'
 
 function readingFindScopes(root){
@@ -4592,6 +5482,7 @@ function workspaceCheckpoint(runtime) {
   // React may call cleanup after detaching the old host. Detached scroll boxes
   // report zero; never let teardown overwrite the last live reading position.
   if (!runtime.workId || !strip || !root.isConnected || !strip.clientWidth || !strip.clientHeight) return
+  runtime.rememberSliders?.()
   const positions = [...root.querySelectorAll('.desk-window[data-pane]')].map(pane => {
     const body = pane.querySelector('.window-body')
     return [pane.dataset.pane, {readingId:body?.dataset.readingId || '', top:body?.scrollTop || 0, left:body?.scrollLeft || 0,
@@ -4599,7 +5490,7 @@ function workspaceCheckpoint(runtime) {
   })
   const saved = {version:1, workId:runtime.workId, signature:runtime.signature, referenceId:runtime.referenceId, context:runtime.workspaceContentContext ?? runtime.data?.workspace_context ?? '',
     focused:runtime.focused, left:strip.scrollLeft, skin:runtime.skin, textScaleIndex:runtime.textScaleIndex,
-    positions, selectedAxiom:runtime.selectedAxiom, sections:[...runtime.sectionMemory],
+    positions, sliderOffsets:[...(runtime.sliderScrollPositions || [])], selectedAxiom:runtime.selectedAxiom, sections:[...runtime.sectionMemory],
     bookPosition:runtime.bookPosition ? {...runtime.bookPosition,positions:[...runtime.bookPosition.positions]} : null}
   const connectionId = runtime.data?.connection?.id || ''
   workspaceSnapshots.set(workspaceSnapshotSlot(runtime.workId,connectionId), saved)
@@ -4608,6 +5499,9 @@ function workspaceCheckpoint(runtime) {
 function workspaceRestoreRuntime(runtime, saved) {
   if (!saved) return
   const pairs = value => Array.isArray(value) ? value.filter(row=>Array.isArray(row)&&row.length===2&&typeof row[0]==='string') : []
+  if(runtime.sliderScrollPositions)for(const [key,offset] of pairs(saved.sliderOffsets)){
+    if(Number.isFinite(offset)&&offset>=0)runtime.sliderScrollPositions.set(key,offset)
+  }
   runtime.sectionMemory = new Map(pairs(saved.sections))
   runtime.selectedAxiom = saved.selectedAxiom?.work_id === runtime.data?.stack?.work?.id ? saved.selectedAxiom : null
   runtime.bookPosition = saved.bookPosition ? {...saved.bookPosition,positions:new Map(pairs(saved.bookPosition.positions))} : null
@@ -4615,8 +5509,10 @@ function workspaceRestoreRuntime(runtime, saved) {
   if (Number.isInteger(saved.textScaleIndex)) runtime.textScaleIndex = Math.max(0,Math.min(TEXT_SCALES.length-1,saved.textScaleIndex))
 }
 function workspaceRestorePosition(runtime, saved) {
-  if (!saved) return
+  if (!saved) return false
   const root = runtime.root
+  const strip = root.querySelector('[data-strip]')
+  if (!strip?.clientWidth || !strip.clientHeight) return false
   const number = value => Number.isFinite(value) ? Math.max(0,value) : 0
   for (const row of Array.isArray(saved.positions) ? saved.positions : []) {
     if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1]) continue
@@ -4628,10 +5524,11 @@ function workspaceRestorePosition(runtime, saved) {
     if (Array.isArray(position.sections)) pane.querySelectorAll('.care-section').forEach((section,index)=>{if(typeof position.sections[index]==='boolean')section.open=position.sections[index]})
     body.scrollTop = number(position.top); body.scrollLeft = number(position.left)
   }
-  const strip = root.querySelector('[data-strip]')
-  if (strip) strip.scrollLeft = number(saved.left)
+  strip.scrollLeft = number(saved.left)
+  runtime.focusScrollLeft = strip.scrollLeft
   if (typeof saved.focused === 'string' && root.querySelector(`[data-pane="${CSS.escape(saved.focused)}"]`)) runtime.focused = saved.focused
   runtime.paintSelection(); runtime.paintFocus(); runtime.queueThreads()
+  return true
 }
 function workspaceWatchReader(runtime) {
   const root = runtime.root, view = root.ownerDocument.defaultView
@@ -4688,8 +5585,16 @@ function paintRouteThreadLayer(svg,markup){
   next.innerHTML=markup
   const sync=(parent,wanted)=>{
     const children=[...wanted.childNodes]
+    const key=node=>node?.getAttribute?.("data-route-thread-key")
+    const mounted=new Map()
+    for(const node of parent.childNodes){const id=key(node);if(id)mounted.set(id,node)}
     for(let index=0;index<children.length;index++){
       const source=children[index];let target=parent.childNodes[index]
+      const id=key(source)
+      if(id&&key(target)!==id){
+        target=mounted.get(id)||source.cloneNode(true)
+        parent.insertBefore(target,parent.childNodes[index]||null)
+      }
       if(!target||target.nodeType!==source.nodeType||target.nodeName!==source.nodeName){parent.insertBefore(source.cloneNode(true),target||null);if(target)parent.removeChild(target);continue}
       if(source.nodeType!==1){if(target.nodeValue!==source.nodeValue)target.nodeValue=source.nodeValue;continue}
       for(const attribute of [...target.attributes])if(!source.hasAttribute(attribute.name))target.removeAttribute(attribute.name)
@@ -4769,18 +5674,29 @@ function setupConnectionResolution(runtime){
 
 
 const paneSizeStates=new WeakMap()
+const isSourcePane=pane=>pane.dataset.layer==='SOURCE'
+const compactPaneWidths=pane=>Boolean(pane.matches?.('.care-pane:is([data-layer="CH"],[data-layer="CL"],[data-layer="MC"],[data-layer="WB"])'))
+const binaryPaneWidths=pane=>isSourcePane(pane)||compactPaneWidths(pane)
+const nextPaneSize=(pane,size)=>size==="wide"&&!binaryPaneWidths(pane)?"full":size==="wide"||size==="full"?"standard":"wide"
 function fitPaneSize(pane){
   const strip=pane.parentElement,view=pane.ownerDocument?.defaultView
   if(!pane.dataset.paneSize||!strip?.matches?.('[data-strip]')||!view?.getComputedStyle)return
   const style=view.getComputedStyle(strip),available=strip.clientWidth-(parseFloat(style.paddingLeft)||0)-(parseFloat(style.paddingRight)||0)
   if(available<=0)return
   const state=paneSizeStates.get(pane)
+  const wide=pane.dataset.paneSize==='wide',standard=Number(pane.dataset.paneStandardWidth)||0
+  const axiomWide=wide&&standard>0&&compactPaneWidths(pane)
+  const sourceWide=wide&&isSourcePane(pane)
+  const axiomWideLimit=axiomWide?Math.min(Math.round(standard*1.24),available*.94):Infinity
+  const sourceWideLimit=sourceWide?available-Math.min(72,Math.max(0,(available-standard)*.25)):Infinity
   let preferred=state?.preferredWidth
   if(!preferred){
     preferred=available
-    if(pane.dataset.paneSize==='wide'){
+    const wideLimit=available-Math.min(56,Math.max(0,(available-standard)*.35))
+    if(axiomWide)preferred=Math.min(wideLimit,axiomWideLimit)
+    else if(sourceWide)preferred=Math.max(Math.round(standard*1.38),Math.min(880,Math.round(available*.8)))
+    else if(wide){
       // Layout widths exclude both local track zoom and any corpus zoom.
-      const standard=Number(pane.dataset.paneStandardWidth)||0
       const peers=[pane.nextElementSibling,pane.previousElementSibling]
       const neighbour=peers.find(other=>other&&!other.hidden&&other.matches?.('.desk-window[data-pane],.field-pane[data-pane]')&&!other.classList.contains('care-pane-minimized'))
       const neighbourWidth=neighbour?(neighbour.dataset.paneSize?Number(neighbour.dataset.paneStandardWidth):neighbour.offsetWidth)||0:0
@@ -4788,42 +5704,198 @@ function fitPaneSize(pane){
       // Keep the neighbour fully visible when there is room. When it cannot fit,
       // let it move partly offscreen so Wide still enlarges the selected pane.
       const wide=Math.max(standard*1.2,Math.min(Math.max(680,available*.62),beside))
-      const wideLimit=available-Math.min(56,Math.max(0,(available-standard)*.35))
       preferred=Math.min(wideLimit,wide)
     }
     // Window resizing can temporarily constrain the choice. Only the size
     // control replaces it, so widening the window restores the same measure.
     if(state)state.preferredWidth=preferred
   }
-  const value=Math.min(available,preferred)+'px'
+  const value=Math.min(available,preferred,axiomWideLimit,sourceWideLimit)+'px'
   if(pane.style.getPropertyValue('--care-pane-sized-width')!==value)pane.style.setProperty('--care-pane-sized-width',value)
 }
 function paintPaneSizeControl(button,pane,state){
+  if(state.size==="full"&&binaryPaneWidths(pane)){
+    state.size="wide"
+    delete state.preferredWidth
+  }
   const size=['wide','full'].includes(state.size)?state.size:'standard'
   if(!pane.dataset.paneSize&&!state.minimized&&pane.offsetWidth)pane.dataset.paneStandardWidth=String(pane.offsetWidth)
   if(size==='standard'){delete pane.dataset.paneSize;pane.style.removeProperty?.('--care-pane-sized-width')}
   else{pane.dataset.paneSize=size;fitPaneSize(pane)}
-  const names={standard:'Standard',wide:'Wide',full:'Full width'},next={standard:'wide',wide:'full',full:'standard'}
-  const label=`Pane size: ${names[size]}. Change to ${names[next[size]]}`
+  const names={standard:'Standard',wide:'Wide',full:'Full width'}
+  const label=`Pane size: ${names[size]}. Change to ${names[nextPaneSize(pane,size)]}`
   button.title=label;button.setAttribute('aria-label',label);button.setAttribute('aria-pressed',String(size!=='standard'))
   const width={standard:4,wide:6,full:9}[size]
   button.innerHTML=`<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="${(12-width)/2}" y="2.5" width="${width}" height="7" rx=".55"/></svg>`
 }
+function pinnedTrackPane(strip,side='start'){
+  return strip?.querySelector?.(`:scope > [data-pane][data-pane-pinned="${side}"]`)||null
+}
+function isTrackPanePinned(pane){
+  return pane?.dataset?.panePinned==='start'||pane?.dataset?.panePinned==='end'
+}
+function paneTrackLeft(strip,bounds,pane){
+  const pinned=pinnedTrackPane(strip)
+  return pinned&&pinned!==pane?Math.max(bounds.left,pinned.getBoundingClientRect().right):bounds.left
+}
+function paneTrackRight(strip,bounds,pane){
+  const pinned=pinnedTrackPane(strip,'end'),right=bounds.right??bounds.left+(bounds.width||strip?.clientWidth||0)
+  return pinned&&pinned!==pane?Math.min(right,pinned.getBoundingClientRect().left):right
+}
+function centrePeekedPane(pane,moveTo){
+  const strip=pane?.parentElement
+  if(!strip?.matches('[data-strip]')||!strip.clientWidth||isTrackPanePinned(pane))return false
+  const maximum=strip.scrollWidth-strip.clientWidth
+  if(maximum<=1)return false
+  const bounds=strip.getBoundingClientRect(),rect=pane.getBoundingClientRect()
+  const scale=bounds.width/strip.offsetWidth||1
+  const start=strip.scrollLeft
+  const clientLeft=bounds.left+(strip.clientLeft||0)*scale,clientRight=clientLeft+strip.clientWidth*scale
+  const centre=(Math.max(clientLeft,paneTrackLeft(strip,bounds,pane))+Math.min(clientRight,paneTrackRight(strip,bounds,pane)))/2
+  const desired=start+(rect.left+rect.width/2-centre)/scale
+  const target=Math.max(0,Math.min(maximum,desired))
+  if(moveTo)moveTo(start,target)
+  else strip.scrollLeft=target
+  return true
+}
 function alignSizedPane(pane){
   const strip=pane.parentElement,view=pane.ownerDocument?.defaultView
-  if(!strip?.matches?.('[data-strip]')||!view?.getComputedStyle)return
+  if(!strip?.matches?.('[data-strip]')||!view?.getComputedStyle||isTrackPanePinned(pane))return
   const bounds=strip.getBoundingClientRect(),rect=pane.getBoundingClientRect(),style=view.getComputedStyle(strip),scale=bounds.width/strip.offsetWidth||1
-  const left=(rect.left-bounds.left)/scale-strip.clientLeft-(parseFloat(style.paddingLeft)||0)
-  const right=(rect.right-bounds.left)/scale-strip.clientLeft-strip.clientWidth+(parseFloat(style.paddingRight)||0)
+  const clientLeft=bounds.left+(strip.clientLeft||0)*scale,clientRight=clientLeft+strip.clientWidth*scale
+  const left=(rect.left-Math.max(clientLeft,paneTrackLeft(strip,bounds,pane)))/scale-(parseFloat(style.paddingLeft)||0)
+  const right=(rect.right-Math.min(clientRight,paneTrackRight(strip,bounds,pane)))/scale+(parseFloat(style.paddingRight)||0)
   // Move only as far as needed to reveal this pane, retaining nearby context.
   if(left<0)strip.scrollLeft+=left
   else if(right>0)strip.scrollLeft+=right
 }
-function installPaneScrollbar(root){
+function installPaneMouseNavigation(strip,onPaneCentred){
+  const scope=strip.getRootNode(),view=strip.ownerDocument.defaultView
+  const controls='button,a[href],input,select,textarea,summary,label,[contenteditable]:not([contenteditable="false"]),[role="button"],[role="slider"],[role="separator"],[role="dialog"],[data-resize]'
+  const reduced=view.matchMedia('(prefers-reduced-motion: reduce)')
+  let press=null,released=null,frame=0
+  const stop=()=>{if(frame)view.cancelAnimationFrame(frame);frame=0}
+  const easeTo=(start,end,duration,done)=>{
+    stop()
+    if(reduced.matches||Math.abs(end-start)<1){strip.scrollLeft=end;done?.();return}
+    const began=view.performance.now()
+    const paint=now=>{
+      const progress=Math.min(1,Math.max(0,(now-began)/duration))
+      strip.scrollLeft=end+(start-end)*(1-progress)**3
+      if(progress<1)frame=view.requestAnimationFrame(paint)
+      else{frame=0;done?.()}
+    }
+    frame=view.requestAnimationFrame(paint)
+  }
+  const modified=event=>event.metaKey||event.ctrlKey||event.altKey||event.shiftKey
+  const reset=()=>{
+    const previous=press
+    press=null
+    strip.removeAttribute('data-pane-panning')
+    if(previous?.handle?.hasPointerCapture(previous.id))previous.handle.releasePointerCapture(previous.id)
+  }
+  const down=event=>{
+    stop();reset();released=null
+    if(event.pointerType!=='mouse'||event.button!==0||modified(event)||!strip.contains(event.target))return
+    const target=event.target,pane=target.closest('[data-pane]')
+    if(pane?.parentElement!==strip||pane.matches('.care-pane-minimized,.folded')||target.closest('[data-pane-pin],[data-sheet-version-menu]'))return
+    const maximum=strip.scrollWidth-strip.clientWidth
+    if(maximum<=1)return
+    const heading=target.closest('.window-titlebar,.pane-top'),control=target.closest(controls)
+    const handle=heading?.parentElement===pane&&(!control||control.matches('[data-slider-jump]'))?target:null
+    const bounds=strip.getBoundingClientRect(),rect=pane.getBoundingClientRect()
+    const left=paneTrackLeft(strip,bounds,pane),right=paneTrackRight(strip,bounds,pane)
+    const peek=!isTrackPanePinned(pane)&&(rect.left<left-1||rect.right>right+1)&&!(rect.left<=left+1&&rect.right>=right-1)
+    if(!handle&&!peek)return
+    const reserveControl=peek&&control&&!control.matches('[data-select-axiom],[data-select-passage],[data-open-item]')
+    press={id:event.pointerId,pane,handle,peek,reserveControl,x:event.clientX,y:event.clientY,left:strip.scrollLeft,maximum,threshold:handle&&!control?1:5,
+      scale:bounds.width/strip.offsetWidth||1,moved:false,lastX:event.clientX,lastTime:event.timeStamp,velocity:0}
+    // Suppress the native mouse selection at its source, before a hold can
+    // start extending a range or autoscrolling the reading body in WebKit.
+    if(handle||reserveControl)event.preventDefault()
+    if(reserveControl)event.stopPropagation()
+    if(handle){
+      strip.setAttribute('data-pane-panning','')
+      handle.setPointerCapture(event.pointerId)
+    }
+  }
+  const move=event=>{
+    if(!press||event.pointerId!==press.id)return
+    if(press.handle&&event.type==='pointermove')event.stopPropagation()
+    const dx=event.clientX-press.x,dy=event.clientY-press.y
+    // Click tolerance belongs to the picker and sheet actions. The held
+    // title itself tracks even the first small movement.
+    if(Math.max(Math.abs(dx),Math.abs(dy))>=press.threshold)press.moved=true
+    if(!press.handle||event.clientX===press.lastX)return
+    // Keep the held point under the mouse. Clamping each sample lets the
+    // next sample reverse immediately even after pushing past an end.
+    const left=Math.max(0,Math.min(press.maximum,press.left+(press.lastX-event.clientX)/press.scale))
+    const elapsed=Math.max(1,event.timeStamp-press.lastTime)
+    const speed=(left-press.left)/elapsed
+    const retain=Math.sign(speed)===Math.sign(press.velocity)?Math.exp(-elapsed/25):0
+    press.velocity=retain*press.velocity+(1-retain)*speed
+    press.lastTime=event.timeStamp;press.lastX=event.clientX;press.left=left
+    strip.scrollLeft=left
+  }
+  const up=event=>{
+    if(!press||event.pointerId!==press.id)return
+    move(event)
+    released=press
+    if(press.reserveControl){event.preventDefault();event.stopPropagation()}
+    if(press.handle&&press.moved){
+      const velocity=press.velocity*Math.exp(-(event.timeStamp-press.lastTime)/32)
+      if(!reduced.matches&&Math.abs(velocity)>.18){
+        const limit=Math.min(170/press.scale,strip.clientWidth*.28)
+        const distance=Math.max(-limit,Math.min(limit,velocity*64)),start=strip.scrollLeft
+        const end=Math.max(0,Math.min(strip.scrollWidth-strip.clientWidth,start+distance))
+        easeTo(start,end,192)
+      }
+    }
+    reset()
+  }
+  const cancel=event=>{if(press?.id===event.pointerId){stop();reset()}}
+  const cancelNativeDrag=event=>{if(press?.handle)event.preventDefault()}
+  const blur=()=>{stop();reset();released=null}
+  const click=event=>{
+    const action=released
+    released=null
+    if(!action||!event.detail||modified(event)||!strip.contains(event.target))return
+    if(!action.moved){
+      if(!action.peek||event.detail!==1||event.target.closest('[data-pane]')!==action.pane)return
+      const selection=scope.getSelection?.()||strip.ownerDocument.getSelection?.()
+      if(!action.handle&&!action.reserveControl&&selection?.isCollapsed===false)return
+      onPaneCentred(action.pane,(start,end,done)=>easeTo(start,end,200,done))
+      if(!action.reserveControl&&event.target.closest('[data-select-axiom],[data-open-item][data-selection-kind="axiom"]')){
+        // Let the reader select this exact card with the original click,
+        // including when the pointer landed directly on its printed words.
+        event.carePeekAxiomClick=true
+        return
+      }
+    }else if(!action.handle&&!action.reserveControl)return
+    event.preventDefault();event.stopImmediatePropagation()
+  }
+  // Capture before the reader's prose handlers, chapter pickers and range controls.
+  const capture={pointerdown:down,pointermove:move,pointerup:up,selectstart:cancelNativeDrag,dragstart:cancelNativeDrag,click,wheel:stop,keydown:stop}
+  for(const [type,listener] of Object.entries(capture))scope.addEventListener(type,listener,{capture:true,passive:type==='wheel'})
+  const handlers={pointercancel:cancel,lostpointercapture:cancel}
+  for(const [type,listener] of Object.entries(handlers))strip.addEventListener(type,listener)
+  view.addEventListener('blur',blur)
+  return ()=>{
+    for(const [type,listener] of Object.entries(capture))scope.removeEventListener(type,listener,true)
+    for(const [type,listener] of Object.entries(handlers))strip.removeEventListener(type,listener)
+    view.removeEventListener('blur',blur)
+    stop();released=null;reset()
+  }
+}
+function installPaneScrollbar(root,onPaneCentred=()=>{}){
   const doc=root.ownerDocument,view=doc?.defaultView
   // A corpus owns embedded desks. Each desk controls only its own strip.
   const strip=root.querySelector(":scope > [data-strip]")
   if(!strip||!doc?.createElement||!view?.requestAnimationFrame)return ()=>{}
+  strip.toggleAttribute("data-pane-can-pan",strip.scrollWidth>strip.clientWidth+1)
+  const stopMouseNavigation=installPaneMouseNavigation(strip,(pane,moveTo)=>{
+    centrePeekedPane(pane,(start,end)=>moveTo(start,end,()=>onPaneCentred(pane)))
+  })
   const bar=doc.createElement("div"),thumb=doc.createElement("span")
   bar.className="care-pane-scrollbar";thumb.className="care-pane-scrollbar-thumb"
   bar.tabIndex=0;bar.hidden=true;bar.setAttribute("role","scrollbar")
@@ -4837,10 +5909,17 @@ function installPaneScrollbar(root){
   const mouse=view.matchMedia("(any-hover: hover) and (any-pointer: fine)")
   let frame=0,drag=null,disposed=false,maximum=0,travel=0,pointer=null
   const reveal=event=>{
-    if(event.pointerType!=="mouse")return
+    if(event.pointerType!=="mouse"||bar.hidden||(event.buttons&&!drag))return
     pointer={x:event.clientX,y:event.clientY}
     const bounds=bar.getBoundingClientRect()
     bar.toggleAttribute("data-revealed",!bar.hidden&&pointer.x>=bounds.left&&pointer.x<=bounds.right&&pointer.y>=bounds.top-14&&pointer.y<=bounds.bottom+8)
+  }
+  const paintPosition=()=>{
+    if(bar.hidden||maximum<=0)return
+    const left=Math.max(0,Math.min(maximum,strip.scrollLeft))
+    thumb.style.transform=`translateX(${travel*left/maximum}px)`
+    bar.setAttribute("aria-valuenow",String(Math.round(left)))
+    bar.setAttribute("aria-valuetext",`${Math.round(left/maximum*100)}% through reading panes`)
   }
   const paint=()=>{
     frame=0;if(disposed)return
@@ -4848,6 +5927,7 @@ function installPaneScrollbar(root){
     const outer=root.getBoundingClientRect(),bounds=strip.getBoundingClientRect()
     const scaleX=outer.width/root.offsetWidth||1,scaleY=outer.height/root.offsetHeight||1
     maximum=Math.max(0,strip.scrollWidth-strip.clientWidth)
+    strip.toggleAttribute("data-pane-can-pan",maximum>1)
     bar.hidden=!mouse.matches||maximum<=1||!bounds.width||!bounds.height
     if(bar.hidden){bar.removeAttribute("data-revealed");return}
     const inset=14,width=Math.max(0,bounds.width/scaleX-inset*2)
@@ -4857,15 +5937,13 @@ function installPaneScrollbar(root){
     bar.style.width=width+"px"
     const thumbWidth=Math.min(width,Math.max(44,width*strip.clientWidth/strip.scrollWidth))
     travel=Math.max(0,width-thumbWidth)
-    const left=Math.max(0,Math.min(maximum,strip.scrollLeft))
-    thumb.style.width=thumbWidth+"px";thumb.style.transform=`translateX(${travel*left/maximum}px)`
+    thumb.style.width=thumbWidth+"px"
     bar.setAttribute("aria-valuemax",String(Math.round(maximum)))
-    bar.setAttribute("aria-valuenow",String(Math.round(left)))
-    bar.setAttribute("aria-valuetext",`${Math.round(left/maximum*100)}% through reading panes`)
+    paintPosition()
     if(pointer)reveal({pointerType:"mouse",clientX:pointer.x,clientY:pointer.y})
   }
   const queue=()=>{if(!disposed&&!frame)frame=view.requestAnimationFrame(paint)}
-  const moveTo=left=>{strip.scrollLeft=Math.max(0,Math.min(maximum,left));paint()}
+  const moveTo=left=>{strip.scrollLeft=Math.max(0,Math.min(maximum,left));paintPosition()}
   const start=event=>{
     if(event.button!==0||event.pointerType!=="mouse"||bar.hidden)return
     event.preventDefault();event.stopPropagation();paint()
@@ -4906,7 +5984,7 @@ function installPaneScrollbar(root){
   bar.addEventListener("pointerup",end);bar.addEventListener("pointercancel",end);bar.addEventListener("lostpointercapture",end)
   bar.addEventListener("keydown",key);bar.addEventListener("wheel",wheel,{passive:false});bar.addEventListener("click",stopClick)
   root.addEventListener("pointermove",reveal,{passive:true});root.addEventListener("pointerleave",leave)
-  strip.addEventListener("scroll",queue,{passive:true});view.addEventListener("resize",queue)
+  strip.addEventListener("scroll",paintPosition,{passive:true});view.addEventListener("resize",queue)
   mouse.addEventListener("change",queue)
   const resize=view.ResizeObserver?new view.ResizeObserver(queue):null
   const watch=()=>{resize?.disconnect();resize?.observe(root);resize?.observe(strip);for(const pane of strip.children)resize?.observe(pane);queue()}
@@ -4918,26 +5996,45 @@ function installPaneScrollbar(root){
   changes?.observe(strip,{childList:true,subtree:true,attributes:true,attributeFilter:["hidden","class","style"]})
   watch()
   return ()=>{
+    stopMouseNavigation();strip.removeAttribute("data-pane-can-pan")
     disposed=true;if(frame)view.cancelAnimationFrame(frame)
     resize?.disconnect();changes?.disconnect();mouse.removeEventListener("change",queue)
     root.removeEventListener("pointermove",reveal);root.removeEventListener("pointerleave",leave)
-    strip.removeEventListener("scroll",queue);view.removeEventListener("resize",queue)
+    strip.removeEventListener("scroll",paintPosition);view.removeEventListener("resize",queue)
     if(drag&&bar.hasPointerCapture(drag.id))bar.releasePointerCapture(drag.id)
     strip.classList.remove("care-pane-scrollable");if(!originalId)strip.removeAttribute("id")
     bar.remove()
   }
 }
-function installPaneControls(root,states,onChange=()=>{},scope=""){
+function paintPanePinControl(button,enabled,pinned,side){
+  const edge=side==='start'?' on the left':side==='end'?' on the right':''
+  const label=`${pinned?'Unpin':'Pin'} ${button.dataset.panePin}${edge}`
+  if(button.hidden!==!enabled)button.hidden=!enabled
+  button.title=label;button.setAttribute('aria-label',label);button.setAttribute('aria-pressed',String(Boolean(pinned)))
+}
+function installPaneControls(root,states,onChange=()=>{},scope="",pinPane){
   for(const pane of root.querySelectorAll(".desk-window[data-pane],.field-pane[data-pane]")){
     const bar=pane.querySelector(":scope > .window-titlebar,:scope > .pane-top")
     if(!bar||pane.dataset.pane==="connection:explore")continue
     const key=scope+"|"+pane.dataset.pane,state=states[key]||(states[key]={}),name=(bar.querySelector("strong .reader-full-title")||bar.querySelector("strong"))?.textContent?.trim()||"pane"
     paneSizeStates.set(pane,state)
+    if(typeof pinPane==='function'&&pane.parentElement?.matches?.('[data-strip]')){
+      let button=bar.querySelector(':scope > [data-pane-pin]')
+      if(!button){
+        button=root.ownerDocument.createElement('button');button.type='button';button.dataset.panePin=name
+        button.innerHTML='<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.4 1.7h3.2l-.35 3 1.5 1.85v1H3.25v-1l1.5-1.85-.35-3ZM6 7.55v2.75"/></svg>'
+        paintPanePinControl(button,false,false)
+        bar.insertBefore(button,bar.querySelector(':scope > .pane-bookmark'))
+      }
+      button.dataset.panePin=name
+      button.onclick=event=>{event.preventDefault();event.stopPropagation();if(!button.hidden)pinPane(pane)}
+    }
     let controls=bar.querySelector(".care-pane-controls")
-    if(!controls){controls=root.ownerDocument.createElement("div");controls.className="care-pane-controls";controls.setAttribute("role","group");controls.setAttribute("aria-label",`Controls for ${name}`);for(const [action,glyph] of [["minimize","−"],["sections","⌃"],["size","↔"],["reading","⤢"]]){const button=root.ownerDocument.createElement("button");button.type="button";button.dataset.paneControl=action;button.textContent=glyph;controls.append(button)}bar.prepend(controls)}
+    if(!controls){controls=root.ownerDocument.createElement("div");controls.className="care-pane-controls";controls.setAttribute("role","group");controls.setAttribute("aria-label",`Controls for ${name}`);for(const [action,glyph] of [["minimize","−"],["size","↔"],["reading","⤢"]]){const button=root.ownerDocument.createElement("button");button.type="button";button.dataset.paneControl=action;button.textContent=glyph;controls.append(button)}bar.prepend(controls)}
     if(![...controls.children].some(button=>button.dataset.paneControl==="reading")){const button=root.ownerDocument.createElement("button");button.type="button";button.dataset.paneControl="reading";controls.append(button)}
     if(![...controls.children].some(button=>button.dataset.paneControl==="size")){const button=root.ownerDocument.createElement("button");button.type="button";button.dataset.paneControl="size";controls.insertBefore(button,controls.querySelector('[data-pane-control="reading"]'))}
-    const hasSections=[...pane.querySelectorAll("details")].some(section=>!section.matches?.(".sheet-versions")),sectionControl=[...controls.children].find(button=>button.dataset.paneControl==="sections")
+    const sections=()=>[...pane.querySelectorAll("details")].filter(section=>!section.matches?.(".sheet-versions")&&!section.matches?.(".source-passage-context"))
+    const hasSections=!isSourcePane(pane)&&sections().length>0,sectionControl=[...controls.children].find(button=>button.dataset.paneControl==="sections")
     if(!hasSections)sectionControl?.remove()
     else if(!sectionControl){const button=root.ownerDocument.createElement("button");button.type="button";button.dataset.paneControl="sections";controls.insertBefore(button,[...controls.children].find(button=>button.dataset.paneControl==="size"))}
     const paint=()=>{
@@ -4956,20 +6053,19 @@ function installPaneControls(root,states,onChange=()=>{},scope=""){
         }
       }
       pane.classList.toggle("care-pane-minimized",Boolean(state.minimized))
-      const sections=[...pane.querySelectorAll("details")].filter(section=>!section.matches?.(".sheet-versions"))
+      const groupSections=sections()
       for(const button of controls.children){
         const action=button.dataset.paneControl
-        if(button.hasAttribute?.("data-pane-reader"))continue
         if(action==="reading"){paintPaneReadingControl(button,pane);continue}
         if(action==="size"){paintPaneSizeControl(button,pane,state);continue}
-        const minimize=action==="minimize",pressed=minimize?Boolean(state.minimized):!sections.some(section=>section.open)
+        const minimize=action==="minimize",pressed=minimize?Boolean(state.minimized):!groupSections.some(section=>section.open)
         const label=minimize?`${pressed?"Restore":"Minimise"} ${name}`:`${pressed?"Unfold":"Fold"} all sections in ${name}`
         const path=minimize
           ?(pressed?"M2.5 6h7M6 2.5v7":"M2.5 6h7")
           :(pressed?"M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5":"M3.5 2 6 4.5 8.5 2M3.5 10 6 7.5 8.5 10")
         button.title=label;button.setAttribute("aria-label",label);button.setAttribute("aria-pressed",String(pressed))
         button.innerHTML=`<svg viewBox="0 0 12 12" aria-hidden="true"><path d="${path}"/></svg>`
-        if(!minimize)button.disabled=!sections.length
+        if(!minimize)button.disabled=!groupSections.length
       }
     }
     // Assign a local handler so repeated renders neither duplicate events nor
@@ -4981,10 +6077,10 @@ function installPaneControls(root,states,onChange=()=>{},scope=""){
       if(action==="reading"){togglePaneReading(pane);return}
       if(action==="minimize")state.minimized=!state.minimized
       else if(action==="size"){
-        state.size=state.size==="wide"?"full":state.size==="full"?"standard":"wide"
+        state.size=nextPaneSize(pane,state.size)
         delete state.preferredWidth
       }
-      else{const sections=[...pane.querySelectorAll("details")].filter(section=>!section.matches?.(".sheet-versions")),open=!sections.some(section=>section.open);sections.forEach(section=>section.open=open)}
+      else{const groupSections=sections(),open=!groupSections.some(section=>section.open);groupSections.forEach(section=>section.open=open)}
       paint();onChange(pane)
       // Queue after the reader's track refit, so the clicked pane stays in view.
       if(action==="size"){
@@ -6680,7 +7776,7 @@ const BEAUTIFUL_TEXT_EVENT='care-beautiful-text-change'
 const beautifulTextSessions=new WeakMap()
 
 function beautifulTextControl(){
-  return '<button type="button" class="beautiful-text-toggle" data-beautiful-text-toggle aria-pressed="true" title="Clear reading typography; turn off to show original page details"><span class="beautiful-text-label">Beautiful text</span><span class="beautiful-text-switch" aria-hidden="true"></span></button>'
+  return '<button type="button" class="beautiful-text-toggle" data-beautiful-text-toggle aria-pressed="true" title="Clear reading typography; turn off to show original page details"><span class="beautiful-text-label">Beautiful text</span><span class="beautiful-text-switch" aria-hidden="true"></span></button><button type="button" class="beautiful-text-toggle" data-source-titles-toggle aria-pressed="false" title="Show original titles, contents and PDF extraction labels"><span class="beautiful-text-label">Show source details</span><span class="beautiful-text-switch" aria-hidden="true"></span></button>'
 }
 
 function beautifulTextPreference(value,fallback=true){
@@ -6739,6 +7835,9 @@ function beautifulTextHeadingMatches(value,titles,semanticHeading=false){
   if(!titles)return false
   const key=beautifulTextHeadingKey(value)
   if(titles.has(key))return true
+  // Imported title lines sometimes retain a Markdown hard break as visible text.
+  // The stripped candidate must match a declared title exactly.
+  if(key.endsWith('\\')&&!key.endsWith('\\\\')&&titles.has(beautifulTextHeadingKey(key.slice(0,-1))))return true
   const equivalent=candidate=>{
     const parts=beautifulTextHeadingParts(candidate)
     if(!parts)return false
@@ -6782,6 +7881,83 @@ function beautifulTextOpeningTitles(source){
 
 const BEAUTIFUL_HEADING='h1,h2,h3,h4,h5,h6'
 const BEAUTIFUL_HEADING_PROTECTED='a,pre,code,kbd,samp,math,svg,table,ul,ol,li,blockquote,br,img,.care-reading-math,.katex,.MathJax,[data-verse],[data-poetry],.verse,.poem,.poetry'
+
+function beautifulTextParentDivision(value){
+  const division='(volume|band|book|buch|livre|libro|part|teil|partie|parte|chapter|kapitel|chapitre|capítulo|capitolo)'
+  const ordinal='(?:\\d{1,4}|[ivxlcdm]{1,12}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|(?:erste|zweite|dritte|vierte|fünfte|sechste|siebte|achte|neunte|zehnte)[rsnm]?|premi(?:er|ère)|deuxième|troisième|quatrième)'
+  const match=beautifulTextHeadingKey(value).match(new RegExp('^(?:'+division+'\\s+'+ordinal+'|'+ordinal+'\\s+'+division+')(?=$|[\\s.:,–—-])','i'))
+  const term=match?.[1]||match?.[2]
+  if(!term)return ''
+  if(/^(?:volume|band)$/.test(term))return 'volume'
+  if(/^(?:book|buch|livre|libro)$/.test(term))return 'book'
+  if(/^(?:part|teil|partie|parte)$/.test(term))return 'part'
+  return 'chapter'
+}
+
+function beautifulTextSoloHeading(article){
+  const text=article.querySelector(':scope>.passage-text')
+  const wrapper=text?.querySelector(':scope>.care-reading-text')||text
+  const heading=wrapper?.firstElementChild
+  if(wrapper?.childElementCount!==1||!heading?.matches(BEAUTIFUL_HEADING)||
+     heading.querySelector(BEAUTIFUL_HEADING_PROTECTED)||wrapper.textContent.trim()!==heading.textContent.trim())return null
+  return heading
+}
+
+function beautifulTextOpeningHierarchy(leading,titles){
+  const levels=['volume','book','part','chapter'],parents=[]
+  let previous=-1
+  // Only a consecutive chain of authored division headings followed by the
+  // declared reading title can replace the presentation heading.
+  for(const article of leading.slice(0,8)){
+    if(article.dataset.beautifulCompact==='true')continue
+    const heading=beautifulTextSoloHeading(article)
+    if(!heading)break
+    if(beautifulTextHeadingMatches(heading.textContent,titles,true))return parents.length?{parents,title:article}:null
+    const division=beautifulTextParentDivision(heading.textContent),rank=levels.indexOf(division)
+    if(rank<=previous)break
+    parents.push({article,division});previous=rank
+  }
+  return null
+}
+
+function beautifulTextTitlePrefix(value,kind){
+  const text=String(value??'')
+  if(kind==='division'){
+    const match=text.match(/^([^.:–—]+)[.:–—]\s+(?=\S)/u)
+    return match&&beautifulTextParentDivision(match[1])?match[0]:''
+  }
+  const pattern=kind==='section'?/^[A-Z][.)]\s+(?=\S)/u:/^(?:\d{1,4}|[IVXLCDM]{1,8})[.)]\s+(?=\S)/iu
+  return text.match(pattern)?.[0]||''
+}
+
+function beautifulTextSectionLead(leading,titles,start){
+  for(const article of leading.slice(start,start+8)){
+    if(article.dataset.beautifulCompact==='true')continue
+    const heading=beautifulTextSoloHeading(article)
+    if(!heading||article.dataset.beautifulTitlePageRole)return null
+    if(beautifulTextHeadingMatches(heading.textContent,titles,true))continue
+    if(beautifulTextParentDivision(heading.textContent))return null
+    const subordinate=heading.matches('h3,h4,h5,h6')||beautifulTextTitlePrefix(heading.textContent,'section')
+    return subordinate?heading:null
+  }
+  return null
+}
+
+function beautifulTextProjectTitlePrefix(heading,kind){
+  const first=heading?.firstChild
+  if(first?.nodeType!==3)return null
+  const prefix=beautifulTextTitlePrefix(heading.textContent,kind)
+  if(!prefix||!first.nodeValue.startsWith(prefix))return null
+  const document=heading.ownerDocument,label=document.createElement('span'),rest=document.createTextNode(first.nodeValue.slice(prefix.length))
+  label.dataset.beautifulTitlePrefix=kind==='section'?'number':kind
+  label.textContent=prefix
+  first.replaceWith(label,rest)
+  return ()=>{
+    if(label.parentNode!==heading||label.nextSibling!==rest)return
+    label.replaceWith(first)
+    rest.remove()
+  }
+}
 
 function beautifulTextOpeningKind(container,verifiedTitles=null){
   if(!container||container.matches?.(BEAUTIFUL_HEADING_PROTECTED)||container.querySelector(BEAUTIFUL_HEADING_PROTECTED))return ''
@@ -6841,6 +8017,111 @@ function beautifulHeadingDetail(passage){
     if(/trace|axiom|feed|route|reference/i.test(key)&&populated(value))return false
   }
   return true
+}
+
+// Presentation-only cleanup: a contents label must be followed by page leaders.
+// Source details are hidden only in the disposable reading presentation.
+function beautifulTextContentsRows(texts){
+  const selected=new Set(),limit=texts.length
+  for(let i=0;i<limit;i++){
+    if(!/^(?:table of contents|contents|sommaire|table des matières|inhaltsverzeichnis|sommario|índice)\s*:?[\s.]*$/iu.test(texts[i].trim()))continue
+    let end=i+1,entries=0
+    while(end<limit&&/(?:\.{3,}|…{2,}|·{3,})\s*\d+\b/u.test(texts[end])&&texts[end].length<3000){entries++;end++}
+    if(!entries)continue
+    let start=i
+    // Nearby part labels and their short subtitles belong to this contents block.
+    for(let j=i-1;j>=Math.max(0,i-3);j--){
+      const text=texts[j].trim()
+      if(!text||text.length>120||/[.!?;]\s*$/.test(text))break
+      if(/^(?:part|book|section)\s+(?:[ivxlcdm]+|\d+)$/i.test(text)){start=j;break}
+    }
+    for(let j=start;j<end;j++)selected.add(j)
+  }
+  return selected
+}
+
+function beautifulTextPDFLabel(value){
+  return /^(?:Figure\s*[·•:]\s*PDF page \d+,\s*region \d+|\[Visual material:\s*PDF page \d+,\s*region \d+\])\s*$/iu.test(String(value||'').trim())
+}
+
+function beautifulTextDisplayHeading(value){
+  const text=String(value||'').replace(/\s+/g,' ').trim()
+  if(!text||text.length>300||/[!?;。！？]$/.test(text)||/^[“"‘'>]/.test(text)||/https?:|@|[=<>\\]|\.{3}/i.test(text))return false
+  const letters=text.match(/\p{L}/gu)||[]
+  // Display capitals, including letter-spaced OCR, not ordinary prose or acronyms.
+  return letters.length>=8&&!/\p{Ll}/u.test(text)&&/\p{Lu}/u.test(text)&&!/[.!?]\s*$/.test(text)
+}
+
+function beautifulTextContactDetail(value){
+  return /^\s*(?:contact|e-?mail|correspondence)\s*:\s*[^\s@]+@[^\s@]+\.[^\s@]+\s*$/iu.test(String(value||''))
+}
+
+function beautifulTextScanCoverRows(texts){
+  // Generated scan markers and the archive stamp together identify a run of
+  // cover metadata. A gap inside the work or an authored short number stays.
+  const cover=[]
+  let figure=false,credit=false
+  for(const [index,value] of texts.slice(0,24).entries()){
+    const text=value.replace(/\s+/g,' ').trim()
+    if(beautifulTextPDFLabel(text)&&/\bpage [1-6],/i.test(text))figure=true
+    else if(/^Digitized by the Internet Archive(?: in \d{4})?(?: with funding from .{1,180})?\.?$/i.test(text))credit=true
+    else if(!/^(?:\[illegible\]|Illegible in the source scan|PDF page [1-6] · \d+ unreadable regions?|https?:\/\/archive\.org\/details\/[\w.-]+)$/i.test(text))break
+    cover.push(index)
+  }
+  const firstText=texts[cover.length]
+  return figure&&credit&&cover.length<24&&firstText&&/\p{L}{3}/u.test(firstText)?cover:[]
+}
+
+function beautifulTextArtifactRows(texts, keepDisplayHeadings=false){
+  const selected=beautifulTextContentsRows(texts)
+  texts.forEach((text,index)=>{if(beautifulTextPDFLabel(text)||!keepDisplayHeadings&&beautifulTextDisplayHeading(text))selected.add(index)})
+  // Cover metadata is a contiguous opening block, not a licence to hide
+  // contact addresses quoted later in the argument.
+  let cover=0
+  while(cover<Math.min(texts.length,24)){
+    const text=texts[cover].trim()
+    if(selected.has(cover)||beautifulTextOpeningLabel(text)){cover++;continue}
+    if(beautifulTextContactDetail(text)&&cover>0){selected.add(cover);cover++;continue}
+    break
+  }
+  for(let i=0;i<Math.min(texts.length,8);i++){
+    if(!/^(?:part|book|section)\s+(?:[ivxlcdm]+|\d+)$/i.test(texts[i].trim()))continue
+    selected.add(i)
+    const subtitle=texts[i+1]?.trim()||''
+    if(subtitle&&subtitle.length<=120&&!/[.!?;:]\s*$/.test(subtitle)&&subtitle.split(/\s+/).length<=12)selected.add(i+1)
+  }
+  return selected
+}
+
+function beautifulTextRemovePDFLabels(container,keepDisplayHeadings=false){
+  for(const node of container.querySelectorAll('p.care-reading-figure-label,p,h1,h2,h3,h4,h5,h6')){
+    if(node.closest('blockquote,pre,code,[data-poetry],[data-verse],.poem,.poetry,.verse,[contenteditable]'))continue
+    if((beautifulTextPDFLabel(node.textContent)||!keepDisplayHeadings&&beautifulTextDisplayHeading(node.textContent))&&!node.querySelector('img,svg,math,a,code,[data-poetry],[data-verse]'))node.remove()
+  }
+}
+
+function beautifulTextCapitalPrefix(value){
+  const text=String(value||'')
+  // A short display heading merged with prose: require multiple uppercase
+  // words and a clear change to a normal sentence. Preserve acronyms in prose.
+  const match=text.match(/^\s*([\p{Lu}\p{N}][\p{Lu}\p{N}\s:,“”"'’‘()–—-]{8,220}?)\s+(?=[\p{Lu}][\p{Ll}]{1,}\b)/u)
+  if(!match)return ''
+  const heading=match[1],words=heading.match(/\p{Lu}{2,}/gu)||[]
+  const rest=text.slice(match[0].length)
+  if(words.length<3||rest.length<100||!/[.!?]/.test(rest)||/[\r\n]\s*[\r\n]/.test(heading))return ''
+  return match[0]
+}
+
+function beautifulTextRemoveCapitalPrefix(container){
+  if(container.querySelector(BEAUTIFUL_HEADING_PROTECTED+',details,[contenteditable]'))return
+  const prefix=beautifulTextCapitalPrefix(container.textContent)
+  if(!prefix)return
+  const walker=container.ownerDocument.createTreeWalker(container,4)
+  let remaining=prefix.length,node
+  while(remaining>0&&(node=walker.nextNode())){
+    const length=node.nodeValue.length
+    node.nodeValue=node.nodeValue.slice(Math.min(remaining,length));remaining-=Math.min(remaining,length)
+  }
 }
 
 function beautifulTextHasOCRWraps(value){
@@ -6963,6 +8244,74 @@ function beautifulTextProseClone(container,titles){
   return clone
 }
 
+let sourceNoteSequence=0
+const sourceNoteLinkSelector='a[data-source-note-link]'
+
+function linkSourceNotes(source,links){
+  const document=source.ownerDocument,notes=new Map(),undo=[]
+  for(const entry of source.querySelectorAll('.care-endnote-list>li[data-care-note]')){
+    const key=entry.dataset.careNote
+    notes.set(key,notes.has(key)?null:entry)
+  }
+  if(!notes.size)return null
+  const prefix='care-source-note-'+(++sourceNoteSequence)+'-',returns=new Map()
+  const anchor=(id,label)=>{
+    const link=document.createElement('a')
+    link.id=prefix+id
+    link.dataset.sourceNoteLink=''
+    link.setAttribute('aria-label',label)
+    return link
+  }
+  let index=0
+  for(const marker of source.querySelectorAll('sup.care-source-note-ref')){
+    if(marker.closest('.passage-text[hidden],.care-source-endnotes'))continue
+    const number=marker.textContent.trim()
+    const key=marker.dataset.careNoteRef||'inline-'+number,entry=notes.get(key)
+    if(!entry||!/^\d{1,4}$/.test(number))continue
+    const ref=anchor('ref-'+(++index),'Go to note '+number)
+    let back=returns.get(key)
+    if(!back){
+      back=anchor(key,'Return to reference '+number+' in the text')
+      back.className='care-endnote-return'
+      back.textContent=number+'.'
+      back.setAttribute('href','#'+ref.id)
+      entry.prepend(back)
+      returns.set(key,back)
+      links.set(back,{destination:ref})
+      undo.push(()=>{links.delete(back);back.remove()})
+    }
+    ref.setAttribute('href','#'+back.id)
+    ref.append(...marker.childNodes)
+    marker.append(ref)
+    links.set(ref,{destination:back,returnTo:ref})
+    undo.push(()=>{links.delete(ref);ref.replaceWith(...ref.childNodes)})
+  }
+  return ()=>{for(const restore of undo)restore()}
+}
+
+function jumpSourceNote(event,link,links){
+  const jump=links.get(link)
+  if(!jump)return false
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  const {destination,returnTo}=jump
+  if(!destination.isConnected)return true
+  if(returnTo){
+    destination.setAttribute('href','#'+returnTo.id)
+    links.set(destination,{destination:returnTo})
+  }
+  const source=link.closest('.source-copy'),pane=source?.closest('.window-body,.pane-body')
+  for(let parent=destination.parentElement;parent&&parent!==source;parent=parent.parentElement){
+    if(parent.tagName==='DETAILS')parent.open=true
+  }
+  destination.focus({preventScroll:true})
+  if(pane){
+    const bounds=pane.getBoundingClientRect(),scale=pane.offsetHeight?bounds.height/pane.offsetHeight:1
+    pane.scrollTop+=(destination.getBoundingClientRect().top-bounds.top-bounds.height*.25)/(scale||1)
+  }
+  return true
+}
+
 function beautifulTextReadingAnchors(root){
   const anchors=[],seen=new Set(),view=root.ownerDocument.defaultView
   for(const source of root.querySelectorAll('.source-copy')){
@@ -6987,7 +8336,9 @@ function beautifulTypesetSource(source){
   const document=source.ownerDocument,undo=[],markers=[]
   const attr=(node,name,value)=>{const old=node.getAttribute(name);undo.push(()=>old===null?node.removeAttribute(name):node.setAttribute(name,old));node.setAttribute(name,value)}
   const footer=document.createElement('details'),summary=document.createElement('summary')
-  footer.className='beautiful-chapter-notes';summary.textContent='Notes and references';footer.append(summary)
+  footer.className='beautiful-chapter-notes'
+  summary.textContent=source.querySelector(':scope>.care-source-endnotes')?'Source details and references':'Notes and references'
+  footer.append(summary)
   const rail=document.createElement('span')
   rail.className='beautiful-selection-rail';rail.hidden=true;rail.setAttribute('aria-hidden','true')
   source.append(rail);undo.push(()=>rail.remove())
@@ -7008,8 +8359,9 @@ function beautifulTypesetSource(source){
       footer.append(note)
       undo.push(()=>{if(source.contains(parent)){parent.insertBefore(note,next?.parentNode===parent?next:null);if(label)label.textContent=labelText}})
     }
-    if(article.dataset.beautifulFolded==='true'||!first||!figure&&!wrapper.textContent.trim())continue
-    for(const block of blocks){
+    if(article.dataset.beautifulFolded==='true')continue
+    const empty=!first||!figure&&!wrapper.textContent.trim()
+    for(const block of empty?[]:blocks){
       if(!opening)break
       const label=block.textContent.trim()
       if(block.hasAttribute('data-beautiful-duplicate-heading'))continue
@@ -7020,26 +8372,28 @@ function beautifulTypesetSource(source){
       else opening=false
     }
     const protectedBlock=node=>!node||node.tagName!=='P'||node.querySelector('br,pre,code,table,ul,ol,blockquote,math,svg,[data-verse],[data-poetry],.verse,.poem,.poetry')||node.hasAttribute('data-beautiful-chapter-label')||node.hasAttribute('data-beautiful-subtitle')
-    if(previous&&article.dataset.beautifulJoinPrevious===previous.id&&!protectedBlock(first)&&!protectedBlock(previous.last)){
+    if(!empty&&previous&&article.dataset.beautifulJoinPrevious===previous.id&&!protectedBlock(first)&&!protectedBlock(previous.last)){
       const before=previous.last,oldBefore=before.getAttribute('data-beautiful-flow'),oldFirst=first.getAttribute('data-beautiful-flow')
       before.setAttribute('data-beautiful-flow',oldBefore?'middle':'start');first.setAttribute('data-beautiful-flow','end')
       undo.push(()=>{oldBefore===null?before.removeAttribute('data-beautiful-flow'):before.setAttribute('data-beautiful-flow',oldBefore);oldFirst===null?first.removeAttribute('data-beautiful-flow'):first.setAttribute('data-beautiful-flow',oldFirst)})
       const space=document.createTextNode(' ');previous.row.after(space);undo.push(()=>space.remove())
     }
     const address=article.querySelector(':scope>.passage-address'),mark=row.querySelector(':scope>.reader-axiom-mark'),routes=row.querySelector(':scope>.passage-routes')
+    const context=row.querySelector(':scope>.source-passage-context>.source-passage-context-toggle')
     if(address){
       const text=address.textContent,style=address.getAttribute('style')
       attr(address,'title',text);attr(address,'aria-label','Passage '+text)
       address.textContent=article.dataset.beautifulPassageNumber||text
       undo.push(()=>{address.textContent=text;style===null?address.removeAttribute('style'):address.setAttribute('style',style)})
-      for(const control of [mark,routes,studio].filter(Boolean)){const style=control.getAttribute('style');undo.push(()=>style===null?control.removeAttribute('style'):control.setAttribute('style',style))}
+      for(const control of [mark,routes,studio,context].filter(Boolean)){const style=control.getAttribute('style');undo.push(()=>style===null?control.removeAttribute('style'):control.setAttribute('style',style))}
       if(studio)undo.push(()=>studio.removeAttribute('data-studio-source-positioned'))
-      markers.push({article,container,address,mark,routes,studio,figure})
+      markers.push({article,container,address,mark,routes,studio,figure,context,empty,precedingText:empty?previous?.last:null})
     }
-    if(!inlineFigure)previous={id,last,row}
+    if(!inlineFigure&&!empty)previous={id,last,row}
   }
   if(footer.childElementCount>1){source.append(footer);undo.push(()=>footer.remove())}
   const setTop=(node,top)=>{if(node&&node.style.top!==top+'px')node.style.top=top+'px'}
+  const setContextTop=(node,top)=>{if(node&&node.style.getPropertyValue('--source-context-top')!==top+'px')node.style.setProperty('--source-context-top',top+'px')}
   const positionControls=()=>{
     const selected=markers.find(marker=>marker.routes&&!marker.routes.hidden&&Number.isFinite(marker.controlTop))
     const body=source.closest('.window-body')
@@ -7048,7 +8402,8 @@ function beautifulTypesetSource(source){
     const minimum=(body.getBoundingClientRect().top-bounds.top)/(scale||1)+8
     const top=Math.max(selected.controlTop,minimum)
     setTop(selected.mark,top)
-    setTop(selected.routes,top+(selected.mark?28:0))
+    setContextTop(selected.context,top)
+    setTop(selected.routes,top+(selected.mark||selected.context?28:0))
   }
   const paintSelectionRail=()=>{
     const selected=markers.find(marker=>marker.article.getAttribute('aria-pressed')==='true')
@@ -7076,10 +8431,11 @@ function beautifulTypesetSource(source){
     let nextControl=-Infinity
     for(const marker of markers){
       if(!Number.isFinite(marker.natural))continue
-      const {mark,routes}=marker,controlTop=Math.max(marker.natural,nextControl)
+      const {mark,routes,context}=marker,controlTop=Math.max(marker.natural,nextControl)
       marker.controlTop=controlTop
       setTop(mark,controlTop)
-      setTop(routes,controlTop+(mark?28:0))
+      setContextTop(context,controlTop)
+      setTop(routes,controlTop+(mark||context?28:0))
       nextControl=controlTop+(routes&&!routes.hidden?56:28)
     }
   }
@@ -7109,6 +8465,12 @@ function beautifulTypesetSource(source){
         if(candidate.height&&candidate.width){rect=candidate;break}
       }
       if(!rect&&marker.figure)rect=marker.figure.getBoundingClientRect()
+      if(!rect&&marker.empty){
+        // A projected note can leave a registered passage with no prose box.
+        // Keep its address and controls positioned with the surrounding text.
+        const anchor=marker.article.getBoundingClientRect()
+        rect=anchor.height?anchor:marker.precedingText?{top:marker.precedingText.getBoundingClientRect().bottom}:null
+      }
       marker.natural=rect?(rect.top-bounds.top)/(scale||1):null
     }
     let previousTop=-Infinity
@@ -7124,37 +8486,24 @@ function beautifulTypesetSource(source){
   return {layout,paintSelection,positionControls,cleanup(){for(const restore of undo.reverse())restore()}}
 }
 
-function beautifulTextPDFLabel(value){
-  return /^(?:Figure\s*[·•:]\s*PDF page \d+,\s*region \d+|\[Visual material:\s*PDF page \d+,\s*region \d+\])\s*$/iu.test(String(value||'').trim())
-}
-
-function beautifulTextScanCoverRows(texts){
-  // Generated scan markers and the archive stamp together identify a run of
-  // cover metadata. A gap inside the work or an authored short number stays.
-  const cover=[]
-  let figure=false,credit=false
-  for(const [index,value] of texts.slice(0,24).entries()){
-    const text=value.replace(/\s+/g,' ').trim()
-    if(beautifulTextPDFLabel(text)&&/\bpage [1-6],/i.test(text))figure=true
-    else if(/^Digitized by the Internet Archive(?: in \d{4})?(?: with funding from .{1,180})?\.?$/i.test(text))credit=true
-    else if(!/^(?:\[illegible\]|Illegible in the source scan|PDF page [1-6] · \d+ unreadable regions?|https?:\/\/archive\.org\/details\/[\w.-]+)$/i.test(text))break
-    cover.push(index)
-  }
-  const firstText=texts[cover.length]
-  return figure&&credit&&cover.length<24&&firstText&&/\p{L}{3}/u.test(firstText)?cover:[]
-}
-
 function setupBeautifulText(runtime){
   runtime.cleanupBeautifulText?.()
   const root=runtime.root,view=root?.ownerDocument?.defaultView
   if(!root||!view)return()=>{}
-  const originals=new Map(),details=new Map(),openings=new Map(),prepared=new WeakSet(),typesets=new Map()
+  const originals=new Map(),details=new Map(),openings=new Map(),prepared=new WeakSet(),preparedModes=new WeakMap(),typesets=new Map()
+  const noteLinks=new Map(),unlinkNotes=[],openingPrefixes=[]
   let disposed=false,observer=null,frame=null,updating=false,marginFrame=null,marginObserver=null,controlFrame=null
   const clearTypesets=()=>{for(const record of typesets.values())record.cleanup();typesets.clear()}
   const layoutMargins=()=>{for(const record of typesets.values())record.layout()}
   const paintMargins=()=>{for(const record of typesets.values())record.paintSelection()}
   const queueMargins=()=>{if(disposed||!typesets.size||marginFrame!==null)return;marginFrame=view.requestAnimationFrame(()=>{marginFrame=null;if(!disposed)layoutMargins()})}
-  const queueControls=()=>{if(disposed||!typesets.size||controlFrame!==null)return;controlFrame=view.requestAnimationFrame(()=>{controlFrame=null;if(!disposed)for(const record of typesets.values())record.positionControls()})}
+  const contextToggle=event=>{if(event.target?.matches?.('.source-passage-context'))queueMargins()}
+  const queueControls=event=>{
+    // Sliding the entire row leaves each margin control at the same height
+    // within its source pane. Only scrolling inside a pane needs this layout.
+    if(disposed||!typesets.size||controlFrame!==null||event.target?.matches?.('[data-strip]'))return
+    controlFrame=view.requestAnimationFrame(()=>{controlFrame=null;if(!disposed)for(const record of typesets.values())record.positionControls()})
+  }
   const discardChangedProse=records=>{
     for(const record of records){
       if(record.type!=='childList'&&record.type!=='characterData')continue
@@ -7169,11 +8518,13 @@ function setupBeautifulText(runtime){
   }
   const read=()=>{const fallback=(runtime.data?.ephemeral_workspace?undefined:beautifulTextSessions.get(view))??runtime.beautifulText??true;try{return beautifulTextPreference(studyDeskStorage(root,'localStorage')?.getItem(BEAUTIFUL_TEXT_KEY),fallback)}catch(_){return fallback}}
   let enabled=read()
+  let showSourceTitles=false
+  try{showSourceTitles=studyDeskStorage(root,'localStorage')?.getItem('care-show-source-titles-v1')==='true'}catch(_){}
   const watch=()=>observer?.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-beautiful-compact','data-beautiful-opening-foldable','data-beautiful-opening-titles','data-beautiful-opening-passage-id']})
   const mutate=callback=>{discardChangedProse(observer?.takeRecords?.()||[]);observer?.disconnect();updating=true;try{return callback()}finally{updating=false;if(!disposed)watch()}}
   const routeContext=()=>!!(runtime.data?.reference||runtime.data?.connection?.reference)
   const studioFiltered=node=>Boolean(node.closest('[data-studio-filtered]'))
-  const studioMarked=article=>Boolean(article.parentElement?.querySelector(':scope>.studio-passage-use'))
+  const keepPassage=article=>article.dataset.readingArrival!==undefined||Boolean(article.parentElement?.querySelector(':scope>.studio-passage-use'))
   const fold=(article,record)=>{
     record.text.hidden=true
     article.dataset.beautifulFolded='true'
@@ -7186,6 +8537,8 @@ function setupBeautifulText(runtime){
   }
   const paint=()=>{
     root.dataset.beautifulText=String(enabled)
+    root.dataset.sourceCleanup=String(!showSourceTitles)
+    root.querySelectorAll('[data-source-titles-toggle]').forEach(button=>button.setAttribute('aria-pressed',String(showSourceTitles)))
     root.querySelectorAll('[data-beautiful-text-toggle]').forEach(button=>button.setAttribute('aria-pressed',String(enabled)))
   }
   const setOpening=(node,name,value)=>{
@@ -7193,71 +8546,109 @@ function setupBeautifulText(runtime){
     node.setAttribute(name,value)
   }
   const clearOpenings=()=>{
+    for(const restore of openingPrefixes.splice(0))restore()
     for(const [node,{name,previous}] of openings)if(root.contains(node)){
       if(previous===null)node.removeAttribute(name)
       else node.setAttribute(name,previous)
     }
     openings.clear()
   }
+  const projectPrefix=(heading,kind)=>{
+    const restore=beautifulTextProjectTitlePrefix(heading,kind)
+    if(restore)openingPrefixes.push(restore)
+  }
   const refresh=()=>mutate(()=>{
+    for(const unlink of unlinkNotes.splice(0))unlink()
     clearTypesets()
     clearOpenings()
-    for(const [container,nodes] of originals){if(!root.contains(container)){originals.delete(container);continue}if(!enabled){container.replaceChildren(...nodes);originals.delete(container);prepared.delete(container)}}
-    for(const [article,record] of details){if(!root.contains(article)){details.delete(article);continue}if(!enabled||routeContext()||studioFiltered(article)||studioMarked(article)||(record.kind==='heading'?article.dataset.beautifulOpeningFoldable!=='true':article.dataset.beautifulCompact!=='true')){restoreDetail(article,record);details.delete(article)}}
+    for(const [container,nodes] of originals){if(!root.contains(container)){originals.delete(container);continue}container.replaceChildren(...nodes);originals.delete(container);prepared.delete(container)}
+    for(const [article,record] of details){if(!root.contains(article)){details.delete(article);continue}if(showSourceTitles||routeContext()||studioFiltered(article)||keepPassage(article)||(record.kind==='heading'?false:article.dataset.beautifulCompact!=='true')){restoreDetail(article,record);details.delete(article)}}
     paint()
-    if(!enabled){runtime.paintSelection?.();return}
     const sources=[...root.querySelectorAll('.source-copy')]
-    const openingTitles=new Map(sources.map(source=>[source,beautifulTextOpeningTitles(source)]))
+    const openingTitles=new Map(sources.map(source=>[source,showSourceTitles?new Set():beautifulTextOpeningTitles(source)]))
     const printedTitleFor=article=>{
       const opening=article?.closest?.('.source-copy')?.dataset.beautifulOpeningPassageId
       return !!opening&&opening===(article.dataset.beautifulPassageId||article.dataset.refId)
     }
     for(const container of root.querySelectorAll('.source-copy .passage>.passage-text')){
-      if(container.closest('.route-pane,.route-source-card,.inspector-pane,.inspect-card')||originals.has(container)||prepared.has(container))continue
-      const clone=beautifulTextProseClone(container,openingTitles.get(container.closest('.source-copy')))
-      prepared.add(container)
+      if(container.closest('.route-pane,.route-source-card,.inspector-pane,.inspect-card')||originals.has(container)||prepared.has(container)&&(!enabled||preparedModes.get(container)))continue
+      const source=container.closest('.source-copy'),article=container.closest('.passage')
+      const project=enabled&&!showSourceTitles
+      const clone=project?beautifulTextProseClone(container,openingTitles.get(source)):container.cloneNode(true)
+      if(!showSourceTitles&&!routeContext()&&!keepPassage(article)&&!printedTitleFor(article)){
+        const verified=source?.dataset?.beautifulVerifiedLayout==='true'
+        if(!verified)beautifulTextRemoveCapitalPrefix(clone)
+        beautifulTextRemovePDFLabels(clone,verified)
+      }
+      prepared.add(container);preparedModes.set(container,enabled)
       if(clone.innerHTML!==container.innerHTML){originals.set(container,[...container.childNodes]);container.replaceChildren(...clone.childNodes)}
     }
     const headingDuplicates=new Set()
     for(const source of sources){
       if(studioFiltered(source)||source.closest('.route-pane,.inspector-pane,.inspect-card'))continue
       const leading=[...source.querySelectorAll(':scope>.passage-row>.passage,:scope>.passage')],titles=openingTitles.get(source)
-      const printedTitle=!routeContext()&&leading.find(printedTitleFor)
-      const hasPrintedTitle=Boolean(printedTitle?.querySelector('.passage-text h2'))
+      const sourceTexts=leading.map(article=>{
+        const text=article.querySelector(':scope>.passage-text')
+        return originals.has(text)?originals.get(text).map(node=>node.textContent||'').join(''):text?.textContent||''
+      })
+      const contents=showSourceTitles?new Set():beautifulTextArtifactRows(sourceTexts,source.dataset.beautifulVerifiedLayout==='true')
+      if(!showSourceTitles)for(const index of beautifulTextScanCoverRows(sourceTexts)){
+        if(leading[index].dataset.beautifulOpeningFoldable==='true')contents.add(index)
+      }
+      for(const index of contents)if(!printedTitleFor(leading[index]))headingDuplicates.add(leading[index])
+      const presentation=enabled&&!showSourceTitles&&!routeContext()
+      const pinnedTitle=presentation?leading.find(printedTitleFor):null
+      const hierarchy=presentation&&!pinnedTitle&&source.dataset.beautifulTypesetReady==='true'?beautifulTextOpeningHierarchy(leading,titles):null
+      const printedTitle=pinnedTitle||hierarchy?.title
+      const hasPrintedTitle=Boolean(hierarchy||pinnedTitle?.querySelector('.passage-text h2'))
       if(hasPrintedTitle){
         setOpening(source,'data-beautiful-title-page','')
-        setOpening(printedTitle,'data-beautiful-printed-title','')
+        setOpening(printedTitle,'data-beautiful-printed-title',hierarchy?'section':'')
+        headingDuplicates.delete(printedTitle)
+        for(const {article,division} of hierarchy?.parents||[]){
+          headingDuplicates.delete(article)
+          setOpening(article,'data-beautiful-parent-heading',division)
+          projectPrefix(beautifulTextSoloHeading(article),'division')
+        }
       }
-      const coverTexts=leading.slice(0,25).map(article=>article.querySelector(':scope>.passage-text')?.textContent||'')
-      for(const index of beautifulTextScanCoverRows(coverTexts)){
-        const article=leading[index]
-        if(article.dataset.beautifulOpeningFoldable==='true'&&!printedTitleFor(article))headingDuplicates.add(article)
+      if(presentation&&!pinnedTitle&&source.dataset.beautifulTypesetReady==='true'){
+        const title=hierarchy?beautifulTextSoloHeading(printedTitle):source.querySelector(':scope>.source-head h2 .reader-full-title')
+        const kind=!hierarchy&&beautifulTextTitlePrefix(title?.textContent,'division')?'division':'number'
+        projectPrefix(title,kind)
+        const lead=beautifulTextSectionLead(leading,titles,hierarchy?leading.indexOf(printedTitle)+1:0)
+        if(lead){
+          setOpening(lead,'data-beautiful-section-lead','')
+          projectPrefix(lead,'section')
+        }
       }
       let count=0
       for(const [index,article] of leading.slice(0,8).entries()){
-        if(printedTitleFor(article))break
+        if(article===printedTitle||printedTitleFor(article))break
+        if(article.dataset.beautifulParentHeading)continue
         if(article.dataset.beautifulCompact==='true')continue
         const text=article.querySelector(':scope>.passage-text'),kind=beautifulTextOpeningKind(text,titles)
         if(kind){
           setOpening(article,'data-beautiful-opening',kind);count++
-          if(article.dataset.beautifulOpeningFoldable==='true'&&beautifulTextHeadingMatches(text.textContent,titles,!!text.querySelector(BEAUTIFUL_HEADING)))headingDuplicates.add(article)
+          if(beautifulTextHeadingMatches(text.textContent,titles,!!text.querySelector(BEAUTIFUL_HEADING)))headingDuplicates.add(article)
           continue
         }
         const {duplicates,opening,onlyDuplicates}=beautifulTextMixedOpening(text,titles)
         if(onlyDuplicates){
-          if(article.dataset.beautifulOpeningFoldable==='true'&&!text.querySelector(':scope>.beautiful-source-notes'))headingDuplicates.add(article)
-        }else if(!routeContext()&&!studioMarked(article)){
+          if(!text.querySelector(':scope>.beautiful-source-notes'))headingDuplicates.add(article)
+        }else if(!routeContext()&&!keepPassage(article)){
           // A mixed passage keeps its address and all remaining source blocks.
           for(const heading of duplicates)setOpening(heading,'data-beautiful-duplicate-heading','')
         }
+        // A verified cover byline is not the start of the chapter's prose.
+        // Continue to its opening heading without skipping arbitrary text.
         if(!opening&&!(count&&beautifulTextOpeningByline(leading,index,runtime.data?.stack?.work?.author||runtime.data?.work?.author)))break
       }
       if(count&&!hasPrintedTitle)setOpening(source,'data-beautiful-opening','true')
     }
     for(const [article,record] of details)if(record.kind==='heading'&&!headingDuplicates.has(article)){restoreDetail(article,record);details.delete(article)}
-    const candidates=[...[...root.querySelectorAll('.source-copy .passage[data-beautiful-compact="true"]')].map(article=>({article,kind:'source'})),...[...headingDuplicates].map(article=>({article,kind:'heading'}))]
+    const candidates=[...[...(showSourceTitles?[]:root.querySelectorAll('.source-copy .passage[data-beautiful-compact="true"]'))].map(article=>({article,kind:'source'})),...[...headingDuplicates].map(article=>({article,kind:'heading'}))]
     for(const {article,kind} of candidates){
-      if(routeContext()||studioFiltered(article)||studioMarked(article)||article.closest('.route-pane,.route-source-card,.inspector-pane,.inspect-card'))continue
+      if(routeContext()||studioFiltered(article)||keepPassage(article)||article.closest('.route-pane,.route-source-card,.inspector-pane,.inspect-card')||article.querySelector(':scope>.passage-text')?.querySelector('img,svg,math,table,pre,code,blockquote,[data-poetry],[data-verse],.poem,.poetry,.verse'))continue
       let record=details.get(article)
       if(!record){
         const text=article.querySelector(':scope>.passage-text'),row=article.parentElement
@@ -7267,10 +8658,15 @@ function setupBeautifulText(runtime){
       }
       fold(article,record)
     }
-    if(!routeContext())for(const source of sources){
+    if(enabled&&!routeContext())for(const source of sources){
       if(studioFiltered(source)||source.closest('.route-pane,.inspector-pane,.inspect-card'))continue
       const typeset=beautifulTypesetSource(source)
       if(typeset){typesets.set(source,typeset);marginObserver?.observe(source)}
+    }
+    for(const source of sources){
+      if(source.closest('.route-pane,.inspector-pane,.inspect-card'))continue
+      const unlink=linkSourceNotes(source,noteLinks)
+      if(unlink)unlinkNotes.push(unlink)
     }
     runtime.paintSelection?.()
   })
@@ -7284,13 +8680,26 @@ function setupBeautifulText(runtime){
     }
   }
   const click=event=>{
+    if(jumpSourceNote(event,event.target?.closest?.(sourceNoteLinkSelector),noteLinks))return
     if(event.target?.closest?.('.beautiful-source-notes,.beautiful-chapter-notes')){event.stopImmediatePropagation();return}
+    const titlesControl=event.target?.closest?.('[data-source-titles-toggle]')
+    if(titlesControl&&root.contains(titlesControl)){
+      event.preventDefault();event.stopImmediatePropagation()
+      const restore=beautifulTextReadingAnchors(root)
+      showSourceTitles=!showSourceTitles
+      root.querySelectorAll('.source-copy .passage>.passage-text').forEach(container=>prepared.delete(container))
+      try{studyDeskStorage(root,'localStorage')?.setItem('care-show-source-titles-v1',String(showSourceTitles))}catch(_){}
+      refresh();restore();runtime.queueThreads?.();runtime.queueTrackZoom?.();return
+    }
     const control=event.target?.closest?.('[data-beautiful-text-toggle]')
     if(!control||!root.contains(control))return
     event.preventDefault();event.stopImmediatePropagation()
     apply(!enabled,true)
   }
-  const key=event=>{if(event.target?.closest?.('.beautiful-source-notes,.beautiful-chapter-notes')||event.target?.closest?.('[data-beautiful-text-toggle]')&&[' ','Enter','ArrowUp','ArrowDown','Home','End'].includes(event.key))event.stopImmediatePropagation()}
+  const key=event=>{
+    if(event.target?.closest?.(sourceNoteLinkSelector)&&[' ','Enter'].includes(event.key)){event.stopImmediatePropagation();return}
+    if(event.target?.closest?.('.beautiful-source-notes,.beautiful-chapter-notes')||event.target?.closest?.('[data-beautiful-text-toggle]')&&[' ','Enter','ArrowUp','ArrowDown','Home','End'].includes(event.key))event.stopImmediatePropagation()
+  }
   const change=event=>{if(runtime.data?.ephemeral_workspace)return;if(typeof event.detail?.enabled==='boolean'&&event.detail.enabled!==enabled)apply(event.detail.enabled)}
   const storage=event=>{if(root.dataset.ephemeralWorkspace==='true')return;if(event.key===BEAUTIFUL_TEXT_KEY||event.key===null)apply(read())}
   const queueRefresh=()=>{
@@ -7321,6 +8730,7 @@ function setupBeautifulText(runtime){
   })
   root.addEventListener('click',click,true);root.addEventListener('keydown',key,true)
   root.addEventListener('scroll',queueControls,true)
+  root.addEventListener('toggle',contextToggle,true)
   view.addEventListener(BEAUTIFUL_TEXT_EVENT,change);view.addEventListener('storage',storage)
   view.addEventListener('resize',queueMargins)
   if(view.ResizeObserver)marginObserver=new view.ResizeObserver(queueMargins)
@@ -7332,15 +8742,18 @@ function setupBeautifulText(runtime){
     discardChangedProse(observer?.takeRecords?.()||[])
     disposed=true;observer?.disconnect();marginObserver?.disconnect();if(frame!==null)view.cancelAnimationFrame(frame);if(marginFrame!==null)view.cancelAnimationFrame(marginFrame)
     if(controlFrame!==null)view.cancelAnimationFrame(controlFrame)
+    for(const unlink of unlinkNotes.splice(0))unlink()
     clearTypesets()
     clearOpenings()
     root.removeEventListener('click',click,true);root.removeEventListener('keydown',key,true)
     root.removeEventListener('scroll',queueControls,true)
+    root.removeEventListener('toggle',contextToggle,true)
     view.removeEventListener(BEAUTIFUL_TEXT_EVENT,change);view.removeEventListener('storage',storage)
     view.removeEventListener('resize',queueMargins)
     for(const [container,nodes] of originals)if(root.contains(container))container.replaceChildren(...nodes)
     for(const [article,record] of details)if(root.contains(article))restoreDetail(article,record)
     root.removeAttribute('data-beautiful-text')
+    delete root.dataset.sourceCleanup
     root.querySelectorAll('[data-beautiful-text-toggle]').forEach(button=>button.setAttribute('aria-pressed','false'))
     if(runtime.cleanupBeautifulText===cleanup){runtime.cleanupBeautifulText=null;runtime.paintBeautifulText=null}
     if(runtime.paintBeautifulMargins===paintMargins)delete runtime.paintBeautifulMargins
@@ -7401,6 +8814,13 @@ function paneSimpleTitle(unit,stack={},layer=''){
   return title.replace(/\s*([·•])\s*(\d+)\s*$/u,'\u00a0$1\u00a0$2')
 }
 
+function paneCompactHeading(unit,stack={},layer=''){
+  if(unit?.reading_title&&['CL','MC'].includes(String(layer||unit.type||unit.layer).split(':')[0])){
+    return String(unit.identity?.title||unit.reading_title)
+  }
+  return paneSimpleTitle(unit,stack,layer)
+}
+
 function titleViewReadingAnchors(root){
   const restoreSource=typeof beautifulTextReadingAnchors==='function'?beautifulTextReadingAnchors(root):()=>{}
   const anchors=[]
@@ -7445,6 +8865,7 @@ function setupTitleView(runtime){
       root.dataset.titleView=String(enabled)
       root.querySelectorAll('[data-title-view-toggle]').forEach(button=>button.setAttribute('aria-pressed',String(enabled)))
       if(!enabled){restoreControls();return}
+      root.querySelectorAll('.care-pane[data-reading-sheet] .care-head [data-reader-code]').forEach(code=>{code.tabIndex=0})
       // Outline parks the ordinary panes intact. Keep their placeholders so a
       // later preference change can restore controls before those panes return.
       const buttons=new Set([...moved.keys(),...root.querySelectorAll('.source-head .pane-language,.care-head .pane-language')])
@@ -7651,7 +9072,7 @@ function setupAxiomCopy(runtime){
   const cancel=()=>{gesture=null;nativeTextScope=null}
   const click=event=>{
     const startedOnText=Boolean(gesture);gesture=null
-    if(event.detail===0)return // Keyboard activation still selects the card.
+    if(event.detail===0||event.carePeekAxiomClick)return // Keyboard activation and a click into a neighbouring axiom select its card.
     const touchTap=touchSelection.classify(event)
     if(touchTap!==null){if(!touchTap)event.stopImmediatePropagation();return}
     const target=event.target,selection=axiomCodeSelection(root)
@@ -7704,12 +9125,69 @@ function studioSourceClipboardToken(view,packet,root=null){
   }catch(_){return ""}
 }
 
+function rememberStudioPaneReading(root, view, params, data) {
+  if (params.get("care_studio_pane_reading") !== "1" || !data || data.corpus_nested) return
+  const work = data.mode === "workspace" && data.stack?.work
+  const item = work || data.field || data.active_study_set
+  const key = work ? "work" : data.field ? "field" : "study_set"
+  if (!item?.id || !item.title || params.get(key) !== item.id) return
+
+  const kind = {work:"book", field:"field", study_set:"study set"}[key]
+  const route = {}
+  for (const field of ["view", "work", "field", "study_set", "chapter", "unit", "ref", "routes", "archived",
+    "connection", "connection_ref", "connection_pane", "member", "pane", "focus_axiom", "inspect_kind",
+    "inspect_id", "inspect_surface", "inspect_scope", "source_original"]) {
+    const value = params.get(field)
+    if (value && value.length <= 2048) route[field] = value
+  }
+  const signature = JSON.stringify([kind, item.id, item.title, route])
+  if (signature === root.careLastLibrarianVisit) return
+  const storageKey = "care-librarian-pane-readings-v1"
+  let rows = []
+  try {
+    const saved = JSON.parse(view.sessionStorage.getItem(storageKey) || "[]")
+    if (Array.isArray(saved)) rows = saved
+  } catch {}
+  const entry = {id:item.id, title:item.title, kind, route, at:new Date().toISOString()}
+  const others = rows.filter(row => row && (row.id !== item.id || row.kind !== kind))
+  try {
+    view.sessionStorage.setItem(storageKey, JSON.stringify([entry, ...others].slice(0, 40)))
+    root.careLastLibrarianVisit = signature
+  } catch {}
+}
+
 function notifyStudioReaderReady(root,data){
   if(root.dataset.studioEmbed!=="true")return
   const view=root.ownerDocument.defaultView
   if(view?.parent&&view.parent!==view){
-    const request=new URL(view.location.href).searchParams.get("care_studio_request")
-    if(request)view.parent.postMessage({type:"care-studio-reader-ready",request,...(data?.mode==="library"?{shelfTitle:data.active_study_set?.title||""}:{})},view.location.origin)
+    const params=new URL(view.location.href).searchParams, request=params.get("care_studio_request")
+    if(request){
+      rememberStudioPaneReading(root,view,params,data)
+      view.parent.postMessage({type:"care-studio-reader-ready",request,...(data?.mode==="library"?{shelfTitle:data.active_study_set?.title||""}:{})},view.location.origin)
+    }
+  }
+}
+function publishReadingDestination(root, scope) {
+  if (!scope || root.dataset.careReadingReady === scope) return
+  root.dataset.careReadingReady = scope
+  const doc = root.ownerDocument, view = doc.defaultView
+  if (view?.Event) doc.dispatchEvent(new view.Event('care:reading-ready'))
+}
+function mountWritingSourceSlot(root) {
+  const doc=root.ownerDocument, view=doc.defaultView
+  if(!view?.CustomEvent)return()=>{}
+  const locate=event=>{
+    const strip=root.querySelector(':scope > [data-strip]')
+    const pane=strip?.querySelector(':scope > [data-pane="source"]')
+    if(!root.isConnected||root.dataset.view==="outline"||root.dataset.originalExpanded==="true"||
+      !readingPaneAvailable(pane)||!strip.clientWidth)return
+    Object.assign(event.detail,{pane,strip})
+  }
+  doc.addEventListener("care:write-beside-source-slot",locate)
+  doc.dispatchEvent(new view.Event("care:write-beside-source-changed"))
+  return()=>{
+    doc.removeEventListener("care:write-beside-source-slot",locate)
+    doc.dispatchEvent(new view.Event("care:write-beside-source-changed"))
   }
 }
 function renderStudyDesk(component,localNavigation=false){
@@ -7724,6 +9202,10 @@ function renderStudyDesk(component,localNavigation=false){
     data=studyNavigationReceive(runtime,component,localNavigation)
     runtime.renderNavigation=next=>renderStudyDesk({...studyNavigationState(runtime).component,data:next},true)
     data=runtime.prepareOriginalFormats(data||{})
+    const readingScope = data.mode === 'workspace' && !data.corpus_nested && data.stack?.work?.id ? 'study:' + data.stack.work.id : ''
+    const menuScope = data.workspace_managed && !data.studio_embed ? readingScope : ''
+    setWorkspaceMenuOwnership(runtime, Boolean(menuScope || data.workspace_menu_owned))
+    if (root.dataset.careReadingReady !== readingScope) delete root.dataset.careReadingReady
     const renderSignature=studyDeskRenderSignature(data)
     runtime.paintReadingFocus()
     const reused=reuseStudyDeskRender(runtime,{...component,data},renderSignature)
@@ -7781,9 +9263,15 @@ function renderStudyDesk(component,localNavigation=false){
     const versionMenus=runtime.captureVersionMenus()
     const previousStrip=root.querySelector("[data-strip]"),previousLeft=previousStrip?.scrollLeft||0,signatureChanged=runtime.signature!==nextSignature,referenceChanged=Boolean(nextReference&&runtime.referenceId!==nextReference)
     const sameWork=runtime.workId===String(stack?.work?.id||""),sameReference=runtime.referenceId===nextReference,sameConnection=runtime.connectionId===String(data?.connection?.id||"")
-    // Replacing chapter markup must not reset the user's position on each line.
-    // Keep offsets while Routes temporarily hides the sliders; reset for a new book.
-    if(sameWork)runtime.rememberSliders();else runtime.sliderScrollPositions.clear()
+    if(runtime.sliderGesture&&(!sameWork||!sameConnection||!sameReference)){
+      if(runtime.sliderPointer?.touch)runtime.sliderPointer.track?.removeAttribute('data-touch-scrubbing')
+      runtime.sliderPointer=null;runtime.sliderGesture=null
+    }
+    if(!sameWork||!sameConnection)runtime.pendingLayer=null
+    const previousDrawers=mode==="workspace"&&sameWork&&sameConnection&&sameReference&&!nextReference&&!data?.connection?.reference&&!previousConnection?.reference&&!runtime.sliderGesture?drawerReadingBodies(root):null
+    // Each workspace restores its own rail offsets, including while Routes
+    // temporarily hides the ordinary reading sliders.
+    if(sameWork&&sameConnection)runtime.rememberSliders();else runtime.sliderScrollPositions.clear()
     const resumedSnapshot=!data?.studio_embed&&(!sameWork||!sameConnection)?workspaceReadSnapshot(root,String(stack?.work?.id||""),nextSignature,nextReference,studyDeskWorkspaceContext(data),String(data?.connection?.id||"")):null
     if(!sameWork){runtime.sectionMemory.clear();runtime.clearedSelectionContext=null;runtime.selectedAxiom=data?.selected_axiom||null}
     workspaceRestoreRuntime(runtime,resumedSnapshot)
@@ -7795,7 +9283,13 @@ function renderStudyDesk(component,localNavigation=false){
       const selection=runtime.selectedAxiom,valid=selection.passage_id?String(stack.active_chapter?.raw_unit_id)===selection.unit_id&&arr(stack.active_chapter?.passages).some(item=>String(item.id)===selection.passage_id):arr(stack.care_path).some(unit=>String(unit.id)===selection.unit_id&&arr(unit.sections).some(section=>arr(section.items).some(item=>String(item.id)===selection.axiom_id)))
       if(!valid)runtime.selectedAxiom=null
     }
-    const activeDeskElement=root.querySelector(":focus"),hadDeskFocus=Boolean(activeDeskElement),activeReading=root.querySelector("[data-select-axiom]:focus,[data-open-axiom-routes]:focus,[data-select-passage]:focus,[data-open-passage-routes]:focus"),readingFocus=activeReading?{id:activeReading.dataset.selectPassage||activeReading.dataset.openPassageRoutes||activeReading.dataset.selectAxiom||activeReading.dataset.openAxiomRoutes,passage:Boolean(activeReading.dataset.selectPassage||activeReading.dataset.openPassageRoutes),routes:Boolean(activeReading.dataset.openPassageRoutes||activeReading.dataset.openAxiomRoutes)}:null
+    const activeDeskElement=root.querySelector(":focus"),hadDeskFocus=Boolean(activeDeskElement)
+    const activeReading=root.querySelector("[data-select-axiom]:focus,[data-open-axiom-routes]:focus,[data-select-passage]:focus,[data-open-passage-routes]:focus")
+    const readingFocus=activeReading?{
+      id:activeReading.dataset.selectPassage||activeReading.dataset.openPassageRoutes||activeReading.dataset.selectAxiom||activeReading.dataset.openAxiomRoutes,
+      passage:Boolean(activeReading.dataset.selectPassage||activeReading.dataset.openPassageRoutes),
+      routes:Boolean(activeReading.dataset.openPassageRoutes||activeReading.dataset.openAxiomRoutes),
+    }:null
     const paneKeyFocus=rememberPaneReadingFocus(runtime,activeDeskElement)
     const studioFilterFocus=root.querySelector("[data-studio-pane-filter]:focus")?.closest("[data-pane]")?.dataset.pane
     const favouriteFocus=root.querySelector("[data-favourite-axiom]:focus")?.dataset.favouriteAxiom
@@ -7823,8 +9317,9 @@ function renderStudyDesk(component,localNavigation=false){
     runtime.renderSignature=renderSignature
     startStudioPaneReading(runtime)
     if(mode==="library"){
-      root.querySelector(".library-window").scrollTop=shelfReset?0:previousShelfTop;runtime.paintLibrarySelection()
+      root.querySelector(".library-window").scrollTop=runtime.shelfHistoryRestoreTop??(shelfReset?0:previousShelfTop);runtime.shelfHistoryRestoreTop=undefined;runtime.paintLibrarySelection()
       runtime.paintShelfTheme()
+      if(!data.studio_embed)publishShelfHistory(runtime)
       if(runtime.studySetPickerFocus&&!reuseShelf){
         const selector=runtime.studySetPickerFocus==="search"?"[data-study-set-query]":"[data-study-set-picker-toggle]"
         root.querySelector(selector)?.focus({preventScroll:true})
@@ -7835,8 +9330,10 @@ function renderStudyDesk(component,localNavigation=false){
         runtime.focusStudySetNavigation=false
       }
     }
-    root.removeAttribute("aria-busy")
-    runtime.pendingSlider=null
+    const stopShelfHistory=watchShelfHistory(runtime)
+    const desired=runtime.navigation?.desired
+    if(!desired||studyNavigationMatches(desired,data))root.removeAttribute("aria-busy")
+    if(!desired)runtime.pendingSlider=null
     runtime.applySkin()
     runtime.applyTextScale()
     paintStudioPaneFilters(runtime)
@@ -7853,7 +9350,7 @@ function renderStudyDesk(component,localNavigation=false){
     runtime.applyRoutePresentation?.()
     runtime.restoreReaderMenu?.()
     if(sameWork)runtime.restoreVersionMenus(versionMenus)
-    runtime.refreshSliders?.()
+    runtime.refreshSliders?.(root,Boolean(resumedSnapshot))
     if(!reuseReading)runtime.restoreConnectionLayers?.()
     runtime.paintConnectionTabs?.()
     runtime.signature=nextSignature;runtime.referenceId=nextReference;runtime.workId=String(stack?.work?.id||"");runtime.connectionId=String(data?.connection?.id||"")
@@ -7866,23 +9363,35 @@ function renderStudyDesk(component,localNavigation=false){
     if(!runtime.isRouting()){
       root.querySelectorAll("[data-reading-sheet]").forEach(pane=>{const saved=runtime.sectionMemory.get(pane.dataset.pane);if(saved)pane.querySelectorAll(".care-section").forEach((section,index)=>{section.open=saved[index]??section.open})})
     }
+    if(!reuseReading)animateDrawerChanges(root,previousDrawers)
     runtime.paintSelection()
     decorateReadingActions(runtime)
     if(!reuseReading&&sameWork&&sourceMarkFocus)root.querySelector(`[data-bookmark-toggle="${CSS.escape(sourceMarkFocus.unit)}"][data-bookmark-passage="${CSS.escape(sourceMarkFocus.passage)}"]`)?.focus({preventScroll:true})
     if(!reuseReading&&sameWork&&studioFilterFocus)root.querySelector(`[data-pane="${CSS.escape(studioFilterFocus)}"]`)?.querySelector("[data-studio-pane-filter]")?.focus({preventScroll:true})
     if(!reuseReading&&sameWork&&favouriteFocus)root.querySelector(`[data-favourite-axiom="${CSS.escape(favouriteFocus)}"]`)?.focus({preventScroll:true})
     const restoreFocus=readingFocus||(returningToBook&&hadDeskFocus&&runtime.selectedAxiom?{id:runtime.selectedAxiom.passage_id||runtime.selectedAxiom.axiom_id,passage:Boolean(runtime.selectedAxiom.passage_id),routes:false}:null)
-    if(!reuseReading&&sameWork&&restoreFocus){const kind=restoreFocus.passage?"passage":"axiom",attribute=restoreFocus.routes?`data-open-${kind}-routes`:`data-select-${kind}`,target=root.querySelector(`[${attribute}="${CSS.escape(restoreFocus.id)}"]`);if(target){const section=target.closest("details");if((restoreFocus.passage||section?.open||(runtime.isRouting()&&!section))&&!target.closest("[hidden],[data-studio-filter-hidden]"))target.focus({preventScroll:true});else section?.querySelector("summary")?.focus({preventScroll:true})}}
+    if(!reuseReading&&sameWork&&restoreFocus){
+      const kind=restoreFocus.passage?"passage":"axiom"
+      const attribute=restoreFocus.routes?`data-open-${kind}-routes`:`data-select-${kind}`
+      const match=attr=>root.querySelector(`[${attr}="${CSS.escape(restoreFocus.id)}"]`)
+      const target=match(attribute)||(restoreFocus.routes?match(`data-select-${kind}`):null)
+      if(target){
+        const section=target.closest("details")
+        if((restoreFocus.passage||section?.open||(runtime.isRouting()&&!section))&&!target.closest("[hidden],[data-studio-filter-hidden]"))target.focus({preventScroll:true})
+        else section?.querySelector("summary")?.focus({preventScroll:true})
+      }
+    }
     const alignedLayer=runtime.pendingLayer||(returningToBook?runtime.bookPosition?.layer:null)||previousLayer,alignedPane=paneForLayer(root,alignedLayer)
-    runtime.focused=sameWork?(alignedPane?.dataset.pane||"source"):"source"
+    const priorPane=!runtime.pendingLayer&&!returningToBook?root.querySelector(`[data-pane="${CSS.escape(previousFocused||"")}"]`):null
+    runtime.focused=sameWork?(priorPane?.dataset.pane||alignedPane?.dataset.pane||"source"):"source"
     const preserveRoutePosition=sameWork&&sameReference&&!signatureChanged&&Boolean(nextReference)&&root.querySelector(`[data-pane="${CSS.escape(previousFocused||"")}"]`)
     if(preserveRoutePosition)runtime.focused=previousFocused
-    const selectedPane=preserveRoutePosition?null:centreSelectedReference(root,data?.reference)
+    const selectedPane=preserveRoutePosition||resumedSnapshot?null:centreSelectedReference(root,data?.reference)
     if(selectedPane)runtime.focused=selectedPane
     const connectionReference=data?.connection?.reference
     const preserveConnectionPosition=sameWork&&sameConnection&&Boolean(data?.connection?.id)&&connectionViewportKey(previousConnection)===connectionViewportKey(data.connection)&&root.querySelector(`[data-pane="${CSS.escape(previousFocused||"")}"]`)
     if(preserveConnectionPosition)runtime.focused=previousFocused
-    else if(connectionReference&&!reuseReading)centreConnectionReference(runtime)
+    else if(connectionReference&&!reuseReading&&!resumedSnapshot)centreConnectionReference(runtime)
     else if(!sameConnection&&data?.connection&&!resumedSnapshot){const pane=root.querySelector("[data-connection-field]");centreConnectionPane(runtime,pane)}
     if(referenceChanged)root.querySelector(".route-arrival")?.classList.add("route-arrival-new")
     runtime.paintFocus()
@@ -7890,62 +9399,89 @@ function renderStudyDesk(component,localNavigation=false){
     if(historyFocused){const target=root.querySelector(`[${historyAttribute}="${historyFocused}"]:not(:disabled)`)||root.querySelector(`[${historyAttribute}]:not(:disabled)`)||root.querySelector(".route-history-actions .route-close");target?.focus({preventScroll:true})}
     if(returningToConnection&&runtime.connectionReadingPosition){const saved=runtime.connectionReadingPosition;root.querySelectorAll(".window-body[data-reading-id]").forEach(body=>{const position=saved.positions.get(body.dataset.readingId);if(position){body.querySelectorAll(".care-section").forEach((section,index)=>{section.open=position.sections[index]??section.open});body.scrollTop=position.top}});if(strip)strip.scrollLeft=saved.left;runtime.focused=saved.focused;runtime.paintFocus()}
     runtime.syncConnectionShelf?.()
-    installPaneControls(root,runtime.paneControlState||(runtime.paneControlState={}),()=>{runtime.queueTrackZoom();runtime.queueThreads();runtime.positionDialoguePlayer?.()},String(data?.stack?.work?.id||""))
+    installPaneControls(root,runtime.paneControlState||(runtime.paneControlState={}),()=>{runtime.queueTrackZoom();runtime.queueThreads();runtime.positionDialoguePlayer?.()},String(data?.stack?.work?.id||""),pane=>runtime.togglePanePin?.(pane))
     const stopReadingFocus=runtime.watchReadingFocus()
     runtime.mountDialoguePlayer()
     runtime.restoreSliderJumpMenu(reuseReading)
     if(bookmarkMenuWork===String(data?.stack?.work?.id||""))runtime.openBookmarkMenu(root.querySelector("[data-bookmark-menu]"),{restore:true})
-    runtime.pendingLayer=null
+    if(!desired||studyNavigationMatches(desired,data))runtime.pendingLayer=null
     const view=root.ownerDocument.defaultView
+    const stopPanePins=installStudyPanePins(runtime)
+    root.addEventListener("pointermove",runtime.onReadingPointerMove,true)
     runtime.queueThreads()
-    workspaceRestorePosition(runtime,resumedSnapshot)
+    const resumed=workspaceRestorePosition(runtime,resumedSnapshot)
+    if(strip)runtime.focusScrollLeft=strip.scrollLeft
     runtime.stopOriginalReader=runtime.mountOriginalReader({sameWork,resumed:Boolean(resumedSnapshot),formatSwitch:Boolean(runtime.originalFormatEntry?.preferred&&runtime.originalState?.id!==data?.stack?.original_reader?.id)})
     runtime.resumeOriginalFormat?.()
     if(!reuseReading&&sameWork&&sameConnection)restorePaneReadingFocus(root,paneKeyFocus)
-    let resumeOnResize=applySavedPaneFocus(runtime)?null:resumedSnapshot
-    let initialRouteLayout=true
-    const stopTrackZoom=runtime.watchTrackZoom()
-    const stopPaneScrollbar=installPaneScrollbar(root)
+    let resumeOnResize=applySavedPaneFocus(runtime)||resumed?null:resumedSnapshot
+    let initialRouteLayout=!resumedSnapshot
+    const releaseTrackZoom=runtime.watchTrackZoom()
+    const stopTrackZoom=()=>{
+      releaseTrackZoom()
+      stopPanePins()
+      root.removeEventListener("pointermove",runtime.onReadingPointerMove,true)
+    }
+    const stopPaneScrollbar=installPaneScrollbar(root,pane=>{
+      if(runtime.scrollTimer)view.clearTimeout(runtime.scrollTimer)
+      runtime.scrollTimer=null
+      runtime.focused=pane.dataset.pane
+      runtime.focusScrollLeft=strip.scrollLeft
+      runtime.paintFocus()
+      if(!pane.querySelector('[data-select-axiom]:focus'))focusPaneReadingBody(pane)
+    })
     const stopWorkspaceWatch=data?.studio_embed?()=>{}:workspaceWatchReader(runtime)
     const stopDialogueWatch=runtime.watchDialoguePlayer()
     const sliderWidths=new WeakMap()
     const resize=view?.ResizeObserver?new view.ResizeObserver(entries=>{
-      if(resumeOnResize){workspaceRestorePosition(runtime,resumeOnResize);resumeOnResize=null}else if(initialRouteLayout&&data?.connection?.reference){if(!preserveConnectionPosition&&centreConnectionReference(runtime))runtime.paintFocus()}else if(initialRouteLayout&&data?.reference&&!preserveRoutePosition){const selected=centreSelectedReference(root,data.reference);if(selected){runtime.focused=selected;runtime.paintFocus()}}
+      if(resumeOnResize){if(workspaceRestorePosition(runtime,resumeOnResize))resumeOnResize=null}else if(initialRouteLayout&&data?.connection?.reference){if(!preserveConnectionPosition&&centreConnectionReference(runtime))runtime.paintFocus()}else if(initialRouteLayout&&data?.reference&&!preserveRoutePosition){const selected=centreSelectedReference(root,data.reference);if(selected){runtime.focused=selected;runtime.paintFocus()}}
       if(applySavedPaneFocus(runtime))resumeOnResize=null
       initialRouteLayout=false;runtime.queueThreads()
       for(const {target} of entries){
-        if(!target.matches?.("[data-slider-track]")||runtime.sliderGesture||sliderWidths.get(target)===target.clientWidth)continue
+        if(!target.matches?.("[data-slider-track]")||!target.clientWidth||runtime.sliderGesture||sliderWidths.get(target)===target.clientWidth)continue
+        const firstLayout=!sliderWidths.has(target)
         sliderWidths.set(target,target.clientWidth)
         const input=target.querySelector("[data-sheet-slider],[data-connection-layer-slider]")
-        if(input){keepSliderVisible(input,true);if(input.dataset.sheetSlider)runtime.paintSliderWindow(input)}
+        if(!input)continue
+        const saved=firstLayout&&resumedSnapshot&&input.dataset.sheetSlider?runtime.sliderScrollPositions.get(sliderMemoryKey(input)):undefined
+        if(saved===undefined)keepSliderVisible(input,true)
+        else if(!resumed)target.scrollLeft=saved
+        if(input.dataset.sheetSlider)runtime.paintSliderWindow(input)
       }
     }):null
     if(resize){
       resize.observe(root)
       root.querySelectorAll("[data-slider-track]").forEach(track=>resize.observe(track))
+      if(runtime.isRouting()||connectionReference||arr(data?.connection?.other_stacks).some(stack=>stack.reference)){
+        root.querySelectorAll(".window-body, .unit-drawer-face, .window-body > .care-sections, .window-body > .route-source-copy").forEach(body=>resize.observe(body))
+      }
       const text=root.querySelector(".axiom-button.selected .axiom-text");if(text)resize.observe(text)
       const sourceBody=runtime.pendingPassageFocus&&root.querySelector('[data-pane="source"] .window-body')
       if(sourceBody)resize.observe(sourceBody)
     }
-    if(runtime.loadTimer&&view)view.clearTimeout(runtime.loadTimer)
-    const loader=root.querySelector("[data-load-screen]")
-    // The reader data and DOM are ready; do not add a timed input-blocking delay.
-    loader?.remove()
     notifyStudioReaderReady(root,data)
     runtime.applyOutline?.()
+    const stopReadingRunPocket=watchReadingRunPocket(runtime)
     const stopCleanSource=installCleanSourcePane(runtime)
     const stopShelfReader=resumeShelfReader(runtime)
-    const stopContextMenus=mountWorkspaceReaderMenus(runtime,mode==='workspace'&&data.workspace_managed&&!data.corpus_nested&&stack.work?.id?'study:'+stack.work.id:'')
+    const stopContextMenus=mountWorkspaceReaderMenus(runtime,menuScope)
     studyNavigationPrefetch(runtime)
-    return finishRender(()=>{stopShelfReader();stopCleanSource();runtime.releaseLibrarySelectionControls?.();stopPaneKeyFocus();stopContextMenus();stopReadingFocus();stopPaneReading();stopStudioCopy();runtime.cleanupAxiomStudioUses?.();runtime.cleanupAxiomCopy?.();runtime.cleanupTypesetPassageDismissal?.();runtime.cleanupTitleView?.();runtime.cleanupVibrantView?.();runtime.cleanupBeautifulText?.();runtime.cleanupReaderMenus?.();runtime.cleanupConnectionView?.();view?.removeEventListener("care-reference-viewer-ready",runtime.onViewerReady);runtime.closeBookMenu();runtime.cleanupConnectionDiscovery?.();runtime.cleanupBuildVersionMenu?.();runtime.cleanupOriginalDownloads?.();runtime.cleanupOriginalFormats?.();runtime.cleanupSheetVersionMenu?.();runtime.cleanupPaneBookmarks?.();runtime.cleanupSliderJumpMenu?.();root.removeEventListener("contextmenu",runtime.onBookContextMenu);root.removeEventListener("scroll",runtime.onBookMenuScroll,true);root.ownerDocument.removeEventListener("pointerdown",runtime.onBookMenuOutside,true);root.ownerDocument.removeEventListener("pointerdown",runtime.onShelfActionsOutside,true);view?.removeEventListener("resize",runtime.onBookMenuResize);stopPaneScrollbar();stopTrackZoom();stopWorkspaceWatch();stopDialogueWatch();runtime.stopOriginalReader?.();runtime.stopOriginalReader=null;stopWorkspaceFit();resize?.disconnect();const current=INSTANCES.get(parentElement);if(current!==runtime)return;root.removeEventListener("click",runtime.onClick);root.removeEventListener("keydown",runtime.onKey);root.removeEventListener("wheel",runtime.onWheel,true);root.removeEventListener("input",runtime.onShelfInput);root.removeEventListener("change",runtime.onShelfInput);root.removeEventListener("change",runtime.onConnectionChange);root.removeEventListener("change",runtime.onVersionChange);root.removeEventListener("scroll",runtime.onConnectionTabsScroll,true);root.removeEventListener("pointerdown",runtime.onSliderStart);root.ownerDocument.removeEventListener("pointerup",runtime.onSliderEnd);root.ownerDocument.removeEventListener("pointercancel",runtime.onSliderEnd);root.removeEventListener("input",runtime.onSliderInput);root.removeEventListener("change",runtime.onSliderChange);root.removeEventListener("pointerup",runtime.onSliderChange);root.removeEventListener("input",runtime.onRouteDirectionInput);root.removeEventListener("change",runtime.onRouteDirectionChange);root.removeEventListener("scroll",runtime.queueThreads,true);root.removeEventListener("toggle",runtime.queueThreads,true);root.removeEventListener("toggle",runtime.onSectionToggle,true);root.removeEventListener("toggle",runtime.onRouteReadingToggle,true);for(const event of ["pointerover","pointerout","focusin","focusout"])root.removeEventListener(event,runtime.onRouteHover);if(runtime.threadFrame&&view){view.cancelAnimationFrame(runtime.threadFrame);runtime.threadFrame=null}if(runtime.scrollTimer&&view)view.clearTimeout(runtime.scrollTimer);if(runtime.loadTimer&&view)view.clearTimeout(runtime.loadTimer)})
+    const stopLineageReader=mountLineageReader(runtime)
+    const stopWritingSource=data.mode==="workspace"&&!data.studio_embed&&!data.corpus_nested
+      ?mountWritingSourceSlot(root):()=>{}
+    publishReadingDestination(root,readingScope)
+    return finishRender(()=>{stopWritingSource();stopLineageReader();stopShelfReader();stopCleanSource();stopReadingRunPocket();stopShelfHistory();runtime.releaseLibrarySelectionControls?.();stopPaneKeyFocus();stopContextMenus();stopReadingFocus();stopPaneReading();stopStudioCopy();runtime.cleanupAxiomStudioUses?.();runtime.cleanupAxiomCopy?.();runtime.cleanupTypesetPassageDismissal?.();runtime.cleanupTitleView?.();runtime.cleanupVibrantView?.();runtime.cleanupBeautifulText?.();runtime.cleanupReaderMenus?.();runtime.cleanupConnectionView?.();view?.removeEventListener("care-reference-viewer-ready",runtime.onViewerReady);runtime.closeBookMenu();runtime.cleanupConnectionDiscovery?.();runtime.cleanupBuildVersionMenu?.();runtime.cleanupOriginalDownloads?.();runtime.cleanupOriginalFormats?.();runtime.cleanupSheetVersionMenu?.();runtime.cleanupPaneBookmarks?.();runtime.cleanupSliderJumpMenu?.();root.removeEventListener("contextmenu",runtime.onBookContextMenu);root.removeEventListener("scroll",runtime.onBookMenuScroll,true);root.ownerDocument.removeEventListener("pointerdown",runtime.onBookMenuOutside,true);root.ownerDocument.removeEventListener("pointerdown",runtime.onShelfActionsOutside,true);view?.removeEventListener("resize",runtime.onBookMenuResize);stopPaneScrollbar();stopTrackZoom();stopWorkspaceWatch();stopDialogueWatch();runtime.stopOriginalReader?.();runtime.stopOriginalReader=null;stopWorkspaceFit();resize?.disconnect();const current=INSTANCES.get(parentElement);if(current!==runtime)return;root.removeEventListener("click",runtime.onClick);root.removeEventListener("keydown",runtime.onKey);root.removeEventListener("wheel",runtime.onWheel,true);root.removeEventListener("input",runtime.onShelfInput);root.removeEventListener("change",runtime.onShelfInput);root.removeEventListener("change",runtime.onConnectionChange);root.removeEventListener("change",runtime.onVersionChange);root.removeEventListener("scroll",runtime.onConnectionTabsScroll,true);root.removeEventListener("pointerdown",runtime.onSliderStart);root.ownerDocument.removeEventListener("pointerup",runtime.onSliderEnd);root.ownerDocument.removeEventListener("pointercancel",runtime.onSliderEnd);root.removeEventListener("input",runtime.onSliderInput);root.removeEventListener("change",runtime.onSliderChange);root.removeEventListener("pointerup",runtime.onSliderChange);root.removeEventListener("input",runtime.onRouteDirectionInput);root.removeEventListener("change",runtime.onRouteDirectionChange);root.removeEventListener("scroll",runtime.queueThreads,true);root.removeEventListener("toggle",runtime.queueThreads,true);root.removeEventListener("toggle",runtime.onSectionToggle,true);root.removeEventListener("toggle",runtime.onRouteReadingToggle,true);for(const event of ["pointerover","pointerout","focusin","focusout"])root.removeEventListener(event,runtime.onRouteHover);if(runtime.threadFrame&&view){view.cancelAnimationFrame(runtime.threadFrame);runtime.threadFrame=null}if(runtime.scrollTimer&&view)view.clearTimeout(runtime.scrollTimer)})
   } catch(error) {
+    delete root.dataset.careReadingReady
     INSTANCES.get(parentElement)?.disposeDialoguePlayer?.()
     root.innerHTML=`<div class="inspector-empty"><div><b>THE DESK COULD NOT DRAW</b><p>${esc(error?.stack||error)}</p></div></div>`
   }
 }
 const nativeBookOpening=(()=>{
 // Only the Library shelf consults this device’s book-opening preference.
-const BOOK_OPENING_KEY = 'care-book-opening-v1';
+// Previous beta prompts could select Reader automatically after five visits.
+// Only a choice made in Settings under this policy should enable that behavior.
+const BOOK_OPENING_KEY = 'care-beta-book-opening-v2';
 const openingModes = new Set(['reader', 'library']);
 const learningWindow = 5;
 const fallbackStates = new WeakMap();
@@ -7960,7 +9496,8 @@ function bookOpeningState(view) {
   // The earlier policy remembered one unconfirmed choice under "last".
   const choices = (Array.isArray(saved.choices) ? saved.choices : [saved.last])
     .filter(choice => openingModes.has(choice)).slice(0, learningWindow);
-  return {mode:openingModes.has(saved.mode) ? saved.mode : 'ask', choices, last:choices.at(-1) ?? null};
+  const mode = saved.mode === 'ask' || openingModes.has(saved.mode) ? saved.mode : 'library';
+  return {mode, choices, last:choices.at(-1) ?? null};
 }
 
 function saveBookOpening(view, state) {
@@ -7972,7 +9509,8 @@ function saveBookOpening(view, state) {
 }
 
 function setBookOpeningPreference(view, mode) {
-  saveBookOpening(view, {mode:openingModes.has(mode) ? mode : 'ask', choices:[], last:null});
+  if (mode !== 'ask' && !openingModes.has(mode)) return;
+  saveBookOpening(view, {mode, choices:[], last:null});
 }
 
 function preferredOpening(choices) {
@@ -8203,7 +9741,551 @@ function resumeShelfReader(runtime) {
   return () => observer.disconnect();
 }
 
-const cleanSourceShell="\u003c!doctype html>\u003chtml lang=\"und\">\u003chead>\u003cmeta charset=\"utf-8\">\u003cmeta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\u003cmeta name=\"care-source-page\" content=\"original\">\u003ctitle>Source section \u00b7 Source pane | CARE Library\u003c/title>\u003cmeta name=\"description\" content=\"Read Source section in Source pane by . Download the complete und edition in plain text.\">\u003clink rel=\"canonical\" href=\"/pane/001-source-section/\">\u003cmeta name=\"robots\" content=\"index,follow\">\u003clink rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\u003cmeta property=\"og:type\" content=\"book\">\u003cmeta property=\"og:title\" content=\"Source section \u00b7 Source pane | CARE Library\">\u003cmeta property=\"og:description\" content=\"Read Source section in Source pane by . Download the complete und edition in plain text.\">\u003cmeta property=\"og:url\" content=\"/pane/001-source-section/\">\u003clink rel=\"alternate\" type=\"text/plain\" href=\"#download\">\u003cscript type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Chapter\",\"@id\":\"/pane/001-source-section/#source\",\"name\":\"Source section\",\"url\":\"/pane/001-source-section/\",\"identifier\":\"pane\",\"position\":1,\"inLanguage\":\"und\",\"isPartOf\":{\"@type\":\"Book\",\"@id\":\"/pane#book\",\"name\":\"Source pane\",\"url\":\"/pane\",\"author\":{\"@type\":\"Person\",\"name\":\"\"}}}\u003c/script>\u003cstyle>/* Studio manuscript surface */\n/* Mix tiny light and dark flecks directly into the surface. Shadow tones need\n   more dark opacity than light opacity for the grain to stay neutral. */\n.studio, .reader-studio-layout, .source-reader, .studio-picker-panel[data-picker-mode=\"studio\"] {\n  --writing-material-grain: url(\"data:image/svg+xml,\\\n%3Csvg xmlns='http://www.w3.org/2000/svg' width='192' height='192'%3E\\\n%3Cfilter id='grain' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E\\\n%3CfeTurbulence type='fractalNoise' baseFrequency='.91' numOctaves='1' seed='31' stitchTiles='stitch' result='noise'/%3E\\\n%3CfeColorMatrix in='noise' values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -.30 0 0 0 .15' result='shadow'/%3E\\\n%3CfeColorMatrix in='noise' values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  .038 0 0 0 -.019' result='light'/%3E\\\n%3CfeMerge%3E%3CfeMergeNode in='shadow'/%3E%3CfeMergeNode in='light'/%3E%3C/feMerge%3E\\\n%3CfeGaussianBlur stdDeviation='.28'/%3E\\\n%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23grain)'/%3E%3C/svg%3E\");\n  --writing-material-sheet-shadow:\n    inset 0 1px 0 #d4e5e21b,\n    inset 0 -1px 0 #070c104a,\n    0 2px 3px #070a0e73,\n    0 1.05rem 2.6rem #05080b4d;\n  --companion-control-finish: linear-gradient(165deg, #f0f4e40c, #f0f4e400 55%, #07100c18);\n  --companion-raised-edge: inset 0 1px #f1f4df2e, inset 0 -1px #080e135c, 0 1px 2px #060b0e55;\n  --companion-inset-edge: inset 0 1px 3px #080d1180, 0 1px #d4e5dc17;\n}\n\n/* The Studio manuscript and standalone source books paint from the same sheet. */\n.reader-studio-layout, .source-reader {\n  --ground: #131e1a;\n  --paper: #26302b;\n  --paper-ink: #efeee7;\n  --paper-rule: #bbd2c140;\n  --manuscript-finish: var(--writing-material-grain, none) 0 0 / 144px 144px var(--paper);\n}\n.source-reader {\n  --rule: #91b5a333;\n  --muted: #a8b9ab;\n  --serif: \"Iowan Old Style\", \"Palatino Linotype\", Palatino, Georgia, serif;\n  --sans: -apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif;\n  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;\n}\n.reader-studio-layout, body.source-reader::before {\n  background:\n    var(--writing-material-grain, none),\n    radial-gradient(ellipse at 16% -22%, #9bbdb11e, #9bbdb117 26%, #9bbdb10a 54%, #9bbdb103 74%, #9bbdb100 96%),\n    radial-gradient(ellipse at 101% 42%, #b6a6c617, #b6a6c611 25%, #b6a6c608 52%, #b6a6c602 72%, #b6a6c600 94%),\n    var(--ground);\n}\n.reader-studio-layout .reader-physical-pages .writing-a4-sheet,\n.source-reader :where(.reading-page, .reader-paper) {\n  border: 1px solid var(--rule);\n  border-radius: .22rem;\n  background: var(--manuscript-finish);\n  box-shadow: var(--writing-material-sheet-shadow);\n}\n.reader-studio-layout .reader-physical-pages .writing-a4-sheet,\n.source-reader :where(.reading-page .page-content) {\n  padding: calc(210mm * .08) calc(210mm * .10);\n}\n/* End studio manuscript surface */\n\n/* Reader controls and document flow for a standalone book. */\n:root {\n  color-scheme: dark;\n  --reader-line: #405247;\n  --reader-jade: #aac8b9;\n  --reader-jade-dark: #182923;\n  --reader-panel: #192820;\n  --reader-nav-width: clamp(19rem, 30vw, 25rem);\n  --reader-pane-gap: max(16px, env(safe-area-inset-right));\n  --reader-pane-bottom: max(15px, env(safe-area-inset-bottom));\n  --reader-line-height: 1.58;\n}\n\n* { box-sizing: border-box; }\nhtml { min-width: 280px; scroll-behavior: auto; scroll-padding-top: 38px; }\nbody.source-reader {\n  --reader-measure: 210mm;\n  --reader-sheet-height: 297mm;\n  --reader-canvas: var(--ground);\n  --reader-paper: var(--paper);\n  --reader-ink: var(--paper-ink);\n  --reader-muted: var(--muted);\n  --reader-faint: var(--muted);\n  --reader-rule: var(--rule);\n  --reader-ui-font: var(--sans);\n  --reader-serif: var(--serif);\n  margin: 0;\n  isolation: isolate;\n  min-width: 280px;\n  min-height: 100vh;\n  min-height: 100dvh;\n  background: var(--reader-canvas);\n  color: var(--reader-ink);\n  font: var(--reader-text-size, 1.19rem)/var(--reader-line-height) var(--serif);\n  text-rendering: optimizeLegibility;\n}\nbody.source-reader::before {\n  content: \"\";\n  position: fixed;\n  inset: 0;\n  z-index: -1;\n  pointer-events: none;\n}\nbody[data-reader-theme=\"blue\"] {\n  --ground: color-mix(in srgb, var(--care-source-pane-ground, #111219) 97%, var(--care-source-pane-ink, #ebe9e0));\n  --paper: color-mix(in srgb, var(--care-source-pane-paper, #11151b) 93%, var(--care-source-pane-ink, #ebe9e0));\n  --paper-ink: var(--care-source-pane-ink, #ebe9e0);\n  --reader-panel: #1c2732;\n  --reader-line: #435461;\n  --muted: #b0bdc5;\n  --reader-faint: #a5b3bd;\n  --rule: #bdcbd841;\n  --paper-rule: #bdcbd841;\n  --reader-jade: #bfcedf;\n}\n.source-reader ::selection { background: #799e8c70; color: #fffdf6; }\n.source-reader a { color: inherit; text-decoration-color: #81998c80; text-underline-offset: .22em; }\n.source-reader a:hover { color: #c2dbcc; text-decoration-color: currentColor; }\n.source-reader :is(button, input, select, summary, a) { -webkit-tap-highlight-color: transparent; }\n.source-reader :is(a, button, input, select, summary, [tabindex]):focus-visible {\n  outline: 2px solid #c1e0d0;\n  outline-offset: 4px;\n}\n.source-reader button, .source-reader select { font: inherit; }\n.source-reader button { cursor: pointer; }\n.source-reader [hidden] { display: none !important; }\n.source-reader .sr-only {\n  position: absolute !important;\n  width: 1px;\n  height: 1px;\n  margin: -1px;\n  padding: 0;\n  overflow: hidden;\n  clip: rect(0, 0, 0, 0);\n  clip-path: inset(50%);\n  border: 0;\n  white-space: nowrap;\n}\n.source-reader summary { cursor: pointer; list-style: none; }\n.source-reader summary::-webkit-details-marker { display: none; }\n.source-reader button svg, .source-reader summary svg { display: block; flex-shrink: 0; }\n.source-reader .skip {\n  position: fixed;\n  z-index: 100;\n  top: -100px;\n  left: 24px;\n  padding: 8px 14px;\n  border: 1px solid var(--reader-jade);\n  border-radius: 5px;\n  background: var(--reader-panel);\n  font: 13px/1.5 var(--reader-ui-font);\n}\n.source-reader .skip:focus { top: 20px; }\n.source-reader .reader-back-link {\n  position: fixed;\n  z-index: 3;\n  top: max(.45rem, env(safe-area-inset-top));\n  left: max(.7rem, env(safe-area-inset-left));\n  padding: .45rem .32rem;\n  color: var(--muted);\n  font: 400 .72rem/1.4 var(--reader-ui-font);\n  opacity: .78;\n  text-decoration: none;\n}\n.source-reader .reader-back-link:is(:hover, :focus-visible) { opacity: 1; color: var(--muted); }\n@media (max-width: 700px) {\n  .source-reader .reader-back-link { position: fixed; top: max(0px, env(safe-area-inset-top)); padding-inline: .55rem; border-radius: 0 0 .35rem .35rem; background: var(--ground); opacity: .9; }\n  .source-reader .reader-document { margin-top: max(36px, calc(env(safe-area-inset-top) + 36px)); }\n}\n\n.reader-document {\n  width: min(970px, calc(100% - 112px));\n  position: relative;\n  margin: calc(2.25rem + clamp(.6rem, 1vw, 1rem)) auto 4.5rem;\n  font-kerning: normal;\n  font-variant-ligatures: common-ligatures contextual;\n}\n.reader-paper {\n  width: min(100%, var(--reader-measure));\n  min-height: min(100dvh, var(--reader-sheet-height));\n  margin: 0 auto;\n  padding: min(8%, calc(var(--reader-measure) * .08)) min(10%, calc(var(--reader-measure) * .10));\n}\n.document-title {\n  display: grid;\n  justify-items: center;\n  align-content: center;\n  margin: 0 auto 4rem;\n  text-align: center;\n}\n.book-title { overflow-wrap: anywhere; }\n.source-section {\n  position: relative;\n  max-width: 66ch;\n  margin: 0 auto;\n  padding: 0;\n  scroll-margin-top: 42px;\n}\n.source-section + .source-section { margin-top: 76px; padding-top: 55px; border-top: 1px solid #a5b3b218; }\n.source-section-title a { text-decoration: none; }\n.source-section-title a:hover { text-decoration: underline; }\n.source-text {\n  position: relative;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  tab-size: 4;\n  orphans: 3;\n  widows: 3;\n}\n.source-text p { margin: 0; }\n.source-passage { position: relative; }\n.source-subheading { margin: 1.7em 0 .65em; font: 550 1.17em/1.25 var(--serif); letter-spacing: -.015em; }\n.source-passage:first-child .source-subheading { margin-top: 0; }\n.source-text [id] { scroll-margin-top: 42px; }\n.source-text [data-passage-id] { position: relative; }\n.source-text :target { background: #a6cbb921; outline: 4px solid #a6cbb921; border-radius: 2px; }\n.source-text :is(img, video, svg) { max-width: 100%; height: auto; }\n.source-text :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; }\n.source-text table { max-width: 100%; border-collapse: collapse; font-size: .85em; }\n.source-text th, .source-text td { padding: .4em .6em; border: 1px solid var(--reader-line); overflow-wrap: anywhere; }\n.source-reader .unavailable { color: var(--reader-muted); font: 14px/1.8 var(--reader-ui-font); }\n\n/* These labels float in the document margins; toggles never move the text. */\n.passage-marker {\n  position: absolute;\n  top: .15em;\n  right: calc(100% + 20px);\n  width: 58px;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: #95b2a5;\n  font: 9px/2.05rem ui-monospace, \"SFMono-Regular\", Menlo, monospace;\n  text-align: right;\n  text-decoration: none;\n  white-space: normal;\n  overflow-wrap: anywhere;\n  opacity: 0;\n  visibility: hidden;\n  pointer-events: none;\n}\n.passage-marker::before { content: attr(data-passage-number); }\nbody[data-passages=\"true\"] .passage-marker { opacity: .85; visibility: visible; pointer-events: auto; }\n.aq-overlay {\n  position: absolute;\n  inset: 0 auto 0 calc(100% + 20px);\n  width: 38px;\n  color: #8faaa4;\n  font: 9px/1.5 ui-monospace, \"SFMono-Regular\", Menlo, monospace;\n  pointer-events: none;\n  user-select: none;\n  visibility: hidden;\n}\nbody[data-aq=\"true\"] .aq-overlay { visibility: visible; }\n.aq-line { position: absolute; right: 0; padding-left: 8px; border-left: 1px solid #aac8b92b; white-space: nowrap; }\n\n\n/* The native book measures the text on A4 first, then scales the sheet as a unit. */\n.reader-document:is([data-pages-ready=\"opening\"], [data-pages-ready=\"pending\"]) > [data-reader-source-flow] { display: none; }\n.reading-pages {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: calc(24px * var(--page-scale, 1));\n  width: 100%;\n  min-width: var(--slot-width, 0);\n}\n.page-slot {\n  position: relative;\n  flex: none;\n  width: var(--slot-width);\n  height: var(--slot-height);\n  margin-inline: auto;\n}\n.reading-page {\n  --writing-default-size: var(--reader-text-size, 1.19rem);\n  position: absolute;\n  inset: 0 auto auto 0;\n  width: var(--reader-measure);\n  height: var(--reader-sheet-height);\n  margin: 0;\n  padding: 0;\n  color: var(--paper-ink);\n  text-align: start;\n  font-kerning: normal;\n  font-variant-ligatures: common-ligatures contextual;\n  transform: scale(var(--page-scale, 1));\n  transform-origin: top left;\n}\n.page-content {\n  box-sizing: border-box;\n  width: 100%;\n  height: 100%;\n  overflow: hidden;\n}\n.reading-page .source-section { max-width: none; margin: 0; padding: 0; border: 0; }\n.reading-page .source-section + .source-section { margin-top: 1.75rem; }\n.source-chapter-number {\n  display: block;\n  margin: 0 0 .75rem;\n  color: var(--muted);\n  font: 640 .63rem/1.3 var(--mono);\n  letter-spacing: .08em;\n  text-transform: uppercase;\n}\n.passage-copy p {\n  margin: 0;\n  text-indent: 1em;\n  text-align: justify;\n  text-align-last: start;\n  text-justify: auto;\n  -webkit-hyphens: auto;\n  hyphens: auto;\n  hyphenate-limit-chars: 7 3 3;\n  -webkit-hyphenate-limit-lines: 2;\n}\n.source-section-title + .source-text > .source-passage:first-child .passage-copy > p:first-child,\n.source-subheading + p { text-indent: 0; }\n.passage-copy p[data-continues-to] { text-align-last: justify; }\n.passage-copy p[data-continues-from] { text-indent: 0; }\n.passage-copy p.lineated {\n  margin: .35em 0 .8em;\n  white-space: pre-wrap;\n  text-align: start;\n  text-align-last: start;\n  text-indent: 0;\n  -webkit-hyphens: manual;\n  hyphens: manual;\n}\n.reading-page .source-passage { position:relative; }\n.reading-page .passage-marker { right:calc(100% + 16px); width:46px; font:9px/2.05rem ui-monospace,monospace; }\n.reading-page .aq-overlay { left:calc(100% + 12px); width:43px; font:9px/1.5 ui-monospace,monospace; }\n.page-number {\n  position: absolute;\n  inset: auto calc(var(--reader-measure) * .10) calc(var(--reader-measure) * .045) auto;\n  color: var(--muted);\n  font: 500 .72rem/1 var(--serif);\n  font-variant-numeric: tabular-nums;\n  user-select: none;\n}\n.reading-page .document-title[data-title-page] {\n  height: 100%;\n  width: 100%;\n  max-width: none;\n  margin: 0;\n  padding: 0;\n}\n.reader-paper > .document-contents { margin-bottom: 4rem; }\n.document-contents-list { margin: 0; padding: 0; list-style: none; }\n.document-contents-list li { margin: 0; padding: 0; }\n.document-contents-list a { text-decoration: none; }\n.document-contents-list a:hover { color: var(--reader-jade); }\n.toc-order { color: var(--muted); font-variant-numeric: tabular-nums; }\n.toc-title { min-width: 0; overflow-wrap: anywhere; }\n.toc-page { min-width: 5ch; text-align: end; font-variant-numeric: tabular-nums; }\n\n/* Shared book typography */\n.reader-studio-layout .reader-book-chapter-text,\n.source-reader .reading-page {\n  font: 400 var(--writing-default-size, 1.19rem)/1.58 var(--serif);\n}\n.reader-studio-layout[data-reader-book] .reader-book-title-page .reader-book-title,\n.source-reader .book-title {\n  min-block-size: 1.14em;\n  max-inline-size: 28rem;\n  margin: 0;\n  padding: .08em 0;\n  border: 0;\n  font: 540 clamp(1.7rem, calc(var(--reader-measure) * .044), 2.65rem)/1.14 var(--serif);\n  letter-spacing: -.025em;\n  text-wrap: balance;\n}\n.reader-studio-layout .folio .reader-book-author,\n.source-reader .book-author {\n  min-inline-size: 6rem;\n  min-block-size: 1.6em;\n  margin: .95rem 0 0;\n  color: var(--muted);\n  font: .98rem/1.6 var(--serif);\n}\n.reader-studio-layout[data-reader-book] .folio > .reader-book-heading,\n.source-reader :is(.source-section-title, .document-contents h2) {\n  display: block;\n  min-block-size: 1.25em;\n  margin: 0 0 1.55rem;\n  padding: 0;\n  border: 0;\n  font: 540 clamp(1.35rem, calc(var(--reader-measure) * .031), 2.15rem)/1.18 var(--serif);\n  letter-spacing: -.02em;\n}\n.reader-studio-layout .reader-book-contents-link,\n.source-reader .document-contents-list a {\n  display: grid;\n  grid-template-columns: 1.3rem minmax(0, 1fr) auto;\n  align-items: baseline;\n  gap: .6rem;\n  inline-size: 100%;\n  min-block-size: 2rem;\n  padding: .4rem 0;\n  border: 0;\n  border-radius: .15em;\n  background: transparent;\n  color: inherit;\n  font: 450 1.04rem/1.5 var(--serif);\n  text-align: start;\n}\n/* The compositor measures this opening space with the heading. Its sheet\n   decoration becomes the first child after the physical pages are fitted. */\n.reader-studio-layout[data-reader-book] .folio > :is(.reader-book-section-label, .reader-book-heading):first-child,\n.reader-studio-layout[data-reader-book] .folio > [data-book-pagination-pages] + :is(.reader-book-section-label, .reader-book-heading),\n.source-reader .reading-page .page-content > .source-section:first-child > .source-section-title,\n.source-reader .reading-page .document-contents:not([data-contents-continuation]) > h2 {\n  margin-block-start: clamp(1.75rem, calc(var(--reader-measure) * .055), 2.75rem);\n}\n/* End shared book typography */\n\n.control-row { display: flex; align-items: center; justify-content: space-between; gap: .55rem; min-height: 34px; padding: 2px 0; }\n.control-label { min-width: 0; color: #d6dbd5; font-size: 12px; line-height: 1.55; }\n.control-label small { display: block; margin-top: 2px; color: var(--reader-faint); font-size: 10px; line-height: 1.5; }\n.control-note { margin: 6px 0 0; color: #99a9a3; font: 10px/1.7 var(--reader-ui-font); }\n.text-size-control { display: flex; flex: 0 1 170px; min-width: 0; align-items: center; gap: 7px; color: #a8bcb0; }\n.text-size-control > span:first-child { font: 11px/1 var(--reader-serif); }\n.text-size-control > span:nth-last-child(2) { font: 18px/1 var(--reader-serif); }\n.text-size-control output { min-width: 31px; color: #a4b7aa; font: 9px/1.4 var(--reader-ui-font); text-align: right; white-space: nowrap; }\n.text-size-control input[type=\"range\"] { flex: 1; width: 64px; min-width: 38px; height: 24px; margin: 0; background: transparent; accent-color: #aac8b9; cursor: pointer; }\n.control-row select {\n  max-width: 160px;\n  min-height: 31px;\n  padding: 4px 24px 4px 9px;\n  border: 1px solid #55675f80;\n  border-radius: 5px;\n  background: var(--library-input);\n  box-shadow: var(--companion-inset-edge);\n  color: var(--library-ink);\n  font: 11px/1.4 var(--reader-ui-font);\n  cursor: pointer;\n}\n.switch-control {\n  position: relative;\n  display: inline-flex;\n  flex: 0 0 auto;\n  width: 36px;\n  height: 21px;\n  margin: 0;\n  padding: 0;\n  appearance: none;\n  border: 1px solid #60716980;\n  border-radius: 20px;\n  background: var(--reader-line);\n  vertical-align: middle;\n  cursor: pointer;\n}\n.switch-control::after {\n  content: \"\";\n  position: absolute;\n  top: 3px;\n  left: 3px;\n  width: 13px;\n  height: 13px;\n  border-radius: 50%;\n  background: #a4b0b0;\n  transition: transform 140ms ease, background 140ms ease;\n}\n.switch-control:is(:checked, [aria-checked=\"true\"]), .switch-control:has(input:checked) { border-color: #93b6a5; background: #789d8c; }\n.switch-control:is(:checked, [aria-checked=\"true\"])::after, .switch-control:has(input:checked)::after { transform: translateX(15px); background: #eff1e9; }\n.switch-control input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }\n.switch-control:has(input:focus-visible) { outline: 2px solid #c1e0d0; outline-offset: 4px; }\n.mark-controls { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .9rem; }\n.mark-controls .control-row { cursor: pointer; }\n.panel-divider { height: 1px; margin: .45rem 0; border: 0; background: #9caeaa24; }\n.panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: .55rem; }\n.panel-actions a, .download-links a {\n  display: flex;\n  align-items: center;\n  gap: .45rem;\n  min-height: 2.05rem;\n  padding: .35rem .55rem;\n  border: 1px solid var(--library-border);\n  border-radius: .5rem;\n  background: var(--companion-control-finish), var(--library-row);\n  box-shadow: var(--companion-raised-edge);\n  color: var(--library-ink);\n  font: 620 .76rem/1.25 var(--reader-ui-font);\n  text-decoration: none;\n}\n.panel-actions .open-care-action {\n  min-height: 2.75rem;\n  padding: .45rem .65rem;\n  border-radius: .66rem;\n  background-color: var(--library-control);\n  font-size: .81rem;\n}\n.open-care-action svg { width: 1.18rem; height: 1.18rem; fill: var(--library-accent); }\n.panel-actions a:hover, .download-links a:hover { border-color: var(--library-accent); background-color: var(--library-active); color: var(--library-ink); }\n.download-links { display: flex; flex-wrap: wrap; gap: .4rem; margin: .56rem 0 0; }\n.download-links a { justify-content: center; flex: 1; }\n.edition-note { margin: 12px 0 0; color: var(--reader-faint); font: 10px/1.75 var(--reader-ui-font); overflow-wrap: anywhere; }\n.edition-note p { margin: 7px 0; }\n.edition-note summary { color: #abbfb3; }\n.edition-note a { color: #b7c9bd; }\n\n.reading-page[data-page-kind=\"title\"] > .page-number { visibility: hidden; }\n.document-contents h2 a { text-decoration: none; }\n.document-contents h2 a:hover { text-decoration: underline; text-decoration-thickness: 1px; }\n\n/* Companion palette and control geometry from the native Reader Librarian. */\n.reader-navigation {\n  --library-glass: #2c4036;\n  --library-floor: #1b2923;\n  --library-well: #17251e;\n  --library-input: #1d3025;\n  --library-control: #304337;\n  --library-row: #283b2f;\n  --library-active: #3b5847;\n  --library-accent: #a8d9c1;\n  --library-rule: #91b5a333;\n  --library-border: #99baa34f;\n  --library-muted: #a8b9ab;\n  --library-ink: #f0eee2;\n  position: fixed;\n  z-index: 50;\n  inset: 0;\n  pointer-events: none;\n  font: 13px/1.5 var(--reader-ui-font);\n}\nbody[data-reader-theme=\"blue\"] .reader-navigation {\n  --library-glass: #344451;\n  --library-floor: #202b35;\n  --library-well: #1a252e;\n  --library-input: #22333e;\n  --library-control: #354957;\n  --library-row: #2d3f4b;\n  --library-active: #415b6c;\n  --library-accent: #bfd5e5;\n  --library-rule: #9bb4c53d;\n  --library-border: #a4bac94f;\n  --library-muted: #b1bfc8;\n}\n.reader-fab {\n  position: absolute;\n  right: var(--reader-pane-gap);\n  bottom: var(--reader-pane-bottom);\n  display: grid;\n  place-items: center;\n  width: 36px;\n  height: 36px;\n  border: 1px solid color-mix(in srgb, var(--library-accent) 38%, transparent);\n  border-radius: .62rem;\n  background: var(--writing-material-grain) 0 0 / 144px 144px,\n    linear-gradient(155deg, var(--library-glass), var(--library-well));\n  color: var(--library-accent);\n  box-shadow: inset 0 1px #d4e5d91b, 0 .35rem 1rem #050d0873;\n  opacity: .48;\n  pointer-events: auto;\n  transition: opacity .5s ease, color .25s, border-color .25s;\n}\n.reader-fab svg { width: 17px; height: 17px; fill: currentColor; }\n.reader-navigation[open] > .reader-fab,\nbody[data-library-near=\"true\"] .reader-fab,\n.reader-fab:is(:hover, :focus-visible) {\n  opacity: 1;\n  color: var(--library-accent);\n  border-color: var(--library-accent);\n}\n.contents-panel {\n  position: absolute;\n  right: var(--reader-pane-gap);\n  bottom: calc(var(--reader-pane-bottom) + 45px);\n  display: flex;\n  flex-direction: column;\n  width: var(--reader-nav-width);\n  max-width: calc(100vw - 32px);\n  max-height: min(630px, calc(100vh - 84px));\n  max-height: min(630px, calc(100dvh - 84px));\n  padding: clamp(.75rem, 1.15vw, 1rem);\n  overflow: hidden;\n  overscroll-behavior: contain;\n  border: 1px solid var(--library-border);\n  border-radius: 1.05rem;\n  background: var(--writing-material-grain) 0 0 / 144px 144px,\n    radial-gradient(ellipse at 96% 0%, #bbd2c110, transparent 62%),\n    linear-gradient(145deg, var(--library-glass), var(--library-floor) 85%);\n  color: var(--library-ink);\n  box-shadow: inset 0 1px #e4edda36, inset 0 -1px #08120b70, 0 2px 4px #050b0880, 0 .8rem 2.6rem #060d0985;\n  pointer-events: auto;\n}\n.reader-navigation:not([open]) > .contents-panel { display: none; }\n.nav-head {\n  display: flex;\n  flex: none;\n  align-items: center;\n  justify-content: space-between;\n  gap: .45rem;\n  padding: .1rem .34rem;\n  margin-bottom: .56rem;\n}\n.nav-head > :is(span,h2) {\n  margin: .1rem 0;\n  color: var(--library-ink);\n  font: 600 1.2rem/1.13 \"Iowan Old Style\", \"Palatino Linotype\", Palatino, Georgia, serif;\n  letter-spacing: -.02em;\n}\n.panel-close, .nav-tabs button, .reader-zoom button {\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--library-muted);\n}\n.panel-close {\n  display: grid;\n  place-items: center;\n  width: 1.9rem;\n  height: 1.9rem;\n  padding: .25rem;\n  border-color: var(--library-rule);\n  border-radius: 50%;\n  background: var(--companion-control-finish), var(--library-input);\n  box-shadow: var(--companion-raised-edge);\n}\n.panel-close svg { width: 1rem; height: 1rem; }\n.nav-tabs {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  flex: none;\n  gap: .16rem;\n  padding: .2rem;\n  border: 1px solid var(--library-border);\n  border-radius: .72rem;\n  background: var(--library-well);\n  box-shadow: var(--companion-inset-edge);\n}\n.nav-tabs button {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: .3rem;\n  min-width: 0;\n  min-height: 1.85rem;\n  padding: .18rem .1rem;\n  border-radius: .5rem;\n  font: 620 .75rem/1.15 var(--reader-ui-font);\n}\n.nav-tabs svg { width: .9rem; height: .9rem; }\n.nav-tabs button[aria-selected=\"true\"] {\n  color: #eaf2e8;\n  border-color: color-mix(in srgb, var(--library-accent) 53%, var(--library-well));\n  background: var(--companion-control-finish), var(--library-active);\n  box-shadow: var(--companion-raised-edge);\n}\n.panel-close:hover, .nav-tabs button:hover, .reader-zoom button:hover { border-color: var(--library-border); color: var(--library-ink); }\n.contents-search { display: block; flex: none; margin: .56rem 0 .12rem; }\n.contents-search input {\n  width: 100%;\n  height: 2.4rem;\n  padding: .45rem .62rem;\n  border: 1px solid var(--library-rule);\n  border-radius: .62rem;\n  background: var(--library-input);\n  box-shadow: var(--companion-inset-edge);\n  color: var(--library-ink);\n  font: .81rem/1.4 var(--reader-ui-font);\n}\n.contents-search input::placeholder { color: var(--library-muted); }\n.contents-panel [data-nav-panel] { display: flex; flex: 1 1 auto; min-height: 0; flex-direction: column; }\n.contents-list, .page-thumbnails, .tools-panel {\n  flex: 1 1 auto;\n  min-height: 0;\n  margin: 0;\n  overflow: auto;\n  overscroll-behavior: contain;\n  scrollbar-color: #708d7a73 transparent;\n  scrollbar-width: thin;\n}\n.contents-list { list-style: none; padding: .4rem .1rem; }\n.contents-row + .contents-row { margin-top: .26rem; }\n.contents-link {\n  display: flex;\n  align-items: baseline;\n  gap: .65rem;\n  min-height: 2.05rem;\n  padding: .44rem .58rem;\n  border: 1px solid var(--library-rule);\n  border-radius: .5rem;\n  background: var(--companion-control-finish), var(--library-row);\n  box-shadow: inset 0 1px #e8eedf14;\n  text-decoration: none;\n  color: var(--library-ink);\n  font: 500 .84rem/1.4 var(--reader-ui-font);\n  overflow-wrap: anywhere;\n}\n.contents-number { flex: 0 0 2ch; color: var(--library-accent); font: .68rem/1.5 ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }\n.contents-link:hover, .contents-link[aria-current]:not([aria-current=\"false\"]) {\n  background-color: var(--library-active);\n  border-color: var(--library-border);\n  color: var(--library-ink);\n}\n.contents-link[aria-current]:not([aria-current=\"false\"]) { box-shadow: inset 2px 0 var(--library-accent); }\n.contents-panel .contents-link:focus-visible { outline-offset: -2px; }\n.document-contents-list a:focus-visible { outline-offset: 0; }\n.empty-contents { margin: 12px 4px; color: var(--reader-muted); }\n.tools-panel { padding: 6px 3px 14px; }\n.download-section > .control-label { margin: 0; }\n.download-languages, .download-axioms { margin-block-start: .7rem; }\n.download-edition { margin-block-start: .6rem; padding-block-start: .5rem; border-top: 1px solid var(--library-border); }\n.download-edition > strong { font-weight: 600; }\n\n.reader-zoom { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; border: 1px solid var(--library-rule); background: var(--library-well); box-shadow: var(--companion-inset-edge); }\n.reader-zoom button { min-width: 25px; height: 25px; padding: 2px 4px; border-radius: 5px; font: 12px/1 var(--reader-ui-font); }\n#reader-zoom-out, #reader-zoom-in { font-size: 17px; }\n#reader-zoom-value { min-width: 42px; font-variant-numeric: tabular-nums; }\n#reader-zoom-fit { font-size: 10px; }\n\n.page-thumbnails {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  align-content: start;\n  align-items: start;\n  gap: 16px 6px;\n  padding: 12px 2px;\n}\n.page-thumbnail { display: grid; justify-items: center; min-width: 0; color: var(--reader-muted); text-decoration: none; }\n.page-preview {\n  max-width: 100%;\n  border: 1px solid var(--reader-rule);\n  border-radius: 3px;\n  background: var(--reader-paper);\n  box-shadow: 0 1px 2px #07100a88, 0 3px 8px #07100a48;\n}\n.mini-page { position: relative; display: block; width: 110px; max-width: 100%; aspect-ratio: 210 / 297; overflow: hidden; border-radius: 2px; background: var(--writing-material-grain, none) 0 0 / 144px 144px var(--paper); }\n.mini-page > .reading-page.thumbnail-sheet { transform: scale(var(--thumbnail-scale, .130952)); transform-origin: top left; box-shadow: none; pointer-events: none; }\n.thumbnail-label { margin-top: 5px; color: var(--reader-faint); font: 10px/1.45 var(--reader-ui-font); font-variant-numeric: tabular-nums; }\n.page-thumbnail:hover .page-preview, .page-thumbnail[aria-current=\"page\"] .page-preview { border-color: #b2d5b7; }\n.page-thumbnail[aria-current=\"page\"] .page-preview { outline: 1px solid #b2d5b747; outline-offset: 2px; }\n.page-thumbnail[aria-current=\"page\"] .thumbnail-label { color: var(--reader-ink); }\n.contents-panel .page-thumbnail:focus-visible { outline-offset: 0; }\n.reader-progress { display: flex; flex: none; gap: 10px; align-items: center; padding: 9px 3px 0; border-top: 1px solid #a1b99926; }\n.progress-track { flex: 1; height: 2px; background: #c2d7be20; }\n.progress-fill { display: block; height: 100%; max-width: 100%; background: #a1c3a8; }\n.progress-label { color: var(--reader-faint); font: 10px/1.5 var(--reader-ui-font); font-variant-numeric: tabular-nums; }\n\n@media (min-width: 1100px) {\n  .reader-document { inset-inline-start: calc(-1 * clamp(0rem, (100vw - 54rem) / 8, 4.5rem)); }\n}\n@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {\n  html { scroll-padding-top: 20px; overscroll-behavior-x: contain; }\n  .reader-document { width: calc(100% - 28px); margin: 14px auto 30px; }\n  .reader-paper { min-height: calc(100dvh - 44px); padding: 43px 35px 72px; }\n  .document-title { margin-bottom: 45px; }\n  .source-section, .source-text [id] { scroll-margin-top: 26px; }\n  .reader-navigation[open]::before {\n    content: \"\";\n    position: fixed;\n    inset: 0;\n    background: #07110d59;\n    backdrop-filter: blur(7px);\n    -webkit-backdrop-filter: blur(7px);\n    pointer-events: auto;\n    touch-action: none;\n  }\n  .contents-panel {\n    inset: max(10px, env(safe-area-inset-top)) auto max(10px, env(safe-area-inset-bottom)) max(9px, env(safe-area-inset-left));\n    width: min(350px, calc(100% - 45px - env(safe-area-inset-left)));\n    height: auto;\n    max-width: none;\n    max-height: none;\n    padding: 12px 15px;\n    box-shadow: var(--writing-material-sheet-shadow), 10px 0 45px #05100b4a;\n    animation: reader-drawer-in .2s ease-out;\n  }\n  .panel-close { width: 40px; height: 40px; }\n  .nav-tabs button { min-height: 38px; }\n  .contents-search input { height: 39px; font-size: 16px; }\n  .contents-link { min-height: 44px; font-size: 16px; }\n  .control-row { min-height: 42px; }\n  .control-row select { max-width: 55%; min-height: 36px; }\n  .tools-panel { padding-inline: 2px; }\n}\n@media (hover: none) and (pointer: coarse) and (max-width: 700px),\n       (hover: none) and (pointer: coarse) and (max-height: 500px) {\n  body[data-source-reader-ready=\"true\"] .reader-fab { opacity: 0; pointer-events: none; transition: none; }\n  body[data-source-reader-ready=\"true\"] .reader-navigation[open] > .reader-fab { visibility: hidden; }\n  body[data-source-reader-ready=\"true\"] .reader-fab:focus-visible { opacity: 1; pointer-events: auto; }\n  .zoom-row { display: none; }\n}\n@keyframes reader-drawer-in { from { opacity: .7; transform: translateX(-18px); } }\n@media (max-width: 359px) {\n  .reader-document { width: calc(100% - 18px); margin-top: 9px; }\n  .reader-paper { padding-inline: 30px; }\n  .contents-panel { padding-inline: 10px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  html { scroll-behavior: auto; }\n  .contents-panel { animation: none; }\n  .reader-fab, .switch-control::after { transition: none; }\n}\n@media print {\n  :root { color-scheme: light; }\n  body.source-reader {\n    --paper: white;\n    --paper-ink: #111;\n    --muted: #555;\n    --reader-faint: #555;\n    background: white;\n    color: var(--paper-ink);\n  }\n  body.source-reader::before, .reader-navigation, .skip, .passage-marker, .aq-overlay { display: none !important; }\n  .reader-document { width: 100%; max-width: none; margin: 0; inset-inline-start: 0; }\n  .reader-paper { min-height: 0; padding: 0; border: 0; background: white; box-shadow: none; }\n  .reading-pages { display: block; min-width: 0 !important; }\n  .page-slot { width: 210mm !important; height: 297mm !important; margin: 0 !important; box-shadow: none; break-after: page; }\n  .reading-page { position: relative; transform: none; border: 0; background: white; box-shadow: none; }\n  .book-title, .book-author, .source-section-title, .source-subheading, .source-reader a { color: #111; }\n  .source-reader a { text-decoration: none; }\n  .source-reader .reader-back-link { display: none; }\n  .document-title { margin-bottom: 30pt; }\n  .source-section-title { break-after: avoid; }\n}\n\u003c/style>\u003cnoscript>\u003cstyle>.js-control,.reader-progress,.nav-tabs,.contents-search,.panel-close{display:none!important}.source-reader #reader-panel-tools[hidden]{display:block!important}.source-reader .contents-panel{overflow:auto}[data-reader-opening]{margin-bottom:1.5rem}[data-reader-opening] .page-slot{width:min(100%,168mm);height:auto;aspect-ratio:210/297;container-type:inline-size}[data-reader-opening] .reading-page{width:100%!important;height:100%!important;transform:none}[data-reader-opening] .page-content{padding:8% 10%}[data-reader-opening] .document-title[data-title-page]{padding:0}[data-reader-opening] .book-title{max-width:56.45cqw;font-size:4.4cqw}[data-reader-opening] .book-author{font-size:1.976cqw;margin-top:1.915cqw}\u003c/style>\u003c/noscript>\u003c/head>\u003cbody class=\"source-reader\" data-reader-theme=\"green\" data-passages=\"false\" data-aq=\"false\" data-nav-open=\"false\">\u003ca class=\"skip\" href=\"#source-text\">Skip to text\u003c/a>\u003ca class=\"reader-back-link\" data-reader-back lang=\"en\" href=\"/library.html\">Back to Library\u003c/a>\u003cdetails id=\"reader-navigation\" class=\"reader-navigation\" lang=\"en\">\u003csummary class=\"reader-fab\" title=\"Library\" aria-label=\"Library, contents and reading tools\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\u003cpath d=\"M4 5.5A2.5 2.5 0 0 1 6.5 3H11a2 2 0 0 1 2 2v14.5a2.7 2.7 0 0 0-2-1H6.5A2.5 2.5 0 0 1 4 16V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H15a2 2 0 0 0-2 2v14.5a2.7 2.7 0 0 1 2-1h2.5A2.5 2.5 0 0 0 20 16V5.5Z\"/>\u003c/svg>\u003cspan class=\"sr-only\">Library\u003c/span>\u003c/summary>\u003caside class=\"contents-panel\" aria-label=\"CARE the Librarian\">\u003cdiv class=\"nav-head\">\u003cspan>CARE the Librarian\u003c/span>\u003cbutton type=\"button\" data-close-navigation class=\"panel-close\" aria-label=\"Minimize Library\">\u003csvg viewBox=\"0 0 20 20\" aria-hidden=\"true\">\u003cpath d=\"m5 5 10 10m0-10L5 15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>\u003c/svg>\u003c/button>\u003c/div>\u003cdiv class=\"nav-tabs\" role=\"tablist\" aria-label=\"Library panels\">\u003cbutton id=\"reader-tab-contents\" type=\"button\" role=\"tab\" data-nav-tab=\"contents\" aria-selected=\"true\" aria-controls=\"reader-panel-contents\" tabindex=\"0\">\u003csvg viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\">\u003cpath d=\"M4 4h16v16H4zM9 4v16M12 8h5m-5 4h5m-5 4h3\" stroke=\"currentColor\" stroke-width=\"1.3\" stroke-linecap=\"round\"/>\u003c/svg>\u003cspan>Contents\u003c/span>\u003c/button>\u003cbutton id=\"reader-tab-pages\" type=\"button\" role=\"tab\" data-nav-tab=\"pages\" aria-selected=\"false\" aria-controls=\"reader-panel-pages\" tabindex=\"-1\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\">\u003crect x=\"4\" y=\"3\" width=\"7\" height=\"8\" rx=\"1\"/>\u003crect x=\"14\" y=\"3\" width=\"6\" height=\"8\" rx=\"1\"/>\u003crect x=\"4\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/>\u003crect x=\"14\" y=\"14\" width=\"6\" height=\"7\" rx=\"1\"/>\u003c/svg>\u003cspan>Pages\u003c/span>\u003c/button>\u003cbutton id=\"reader-tab-tools\" type=\"button\" role=\"tab\" data-nav-tab=\"tools\" aria-selected=\"false\" aria-controls=\"reader-panel-tools\" tabindex=\"-1\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\">\u003cpath d=\"M3 7h6m4 0h8M3 17h10m4 0h4\"/>\u003ccircle cx=\"11\" cy=\"7\" r=\"2\"/>\u003ccircle cx=\"15\" cy=\"17\" r=\"2\"/>\u003c/svg>\u003cspan>Tools\u003c/span>\u003c/button>\u003c/div>\u003clabel class=\"contents-search\">\u003cspan class=\"sr-only\">Find a section\u003c/span>\u003cinput id=\"contents-search\" type=\"search\" placeholder=\"Find a section\" autocomplete=\"off\">\u003c/label>\u003cdiv id=\"reader-panel-contents\" data-nav-panel=\"contents\" role=\"tabpanel\" aria-labelledby=\"reader-tab-contents\">\u003col class=\"contents-list\">\u003cli class=\"contents-row\" data-source-title=\"Source section\">\u003ca class=\"contents-link\" href=\"/pane/001-source-section/\" data-source-target=\"source-pane\" data-source-title=\"Source section\" aria-current=\"page\">\u003cspan class=\"contents-number\">01\u003c/span>\u003cspan>Source section\u003c/span>\u003c/a>\u003c/li>\u003c/ol>\u003c/div>\u003cdiv id=\"reader-panel-pages\" data-nav-panel=\"pages\" role=\"tabpanel\" aria-labelledby=\"reader-tab-pages\" hidden>\u003cdiv class=\"page-thumbnails\" data-pages-list>\u003c/div>\u003c/div>\u003cdiv id=\"reader-panel-tools\" data-nav-panel=\"tools\" role=\"tabpanel\" aria-labelledby=\"reader-tab-tools\" hidden>\u003csection id=\"reader-tools\" class=\"tools-panel\" aria-label=\"Reading tools\">\u003cdiv class=\"control-row zoom-row js-control\">\u003cspan class=\"control-label\">Zoom\u003c/span>\u003cdiv class=\"reader-zoom js-control\" role=\"group\" aria-label=\"Zoom\">\u003cbutton id=\"reader-zoom-out\" type=\"button\" aria-label=\"Zoom out\">\u2212\u003c/button>\u003cbutton id=\"reader-zoom-value\" type=\"button\" title=\"Reset zoom to 100%\" aria-label=\"Zoom percentage, reset to 100%\">82%\u003c/button>\u003cbutton id=\"reader-zoom-in\" type=\"button\" aria-label=\"Zoom in\">+\u003c/button>\u003cbutton id=\"reader-zoom-fit\" type=\"button\" title=\"Fit page width\" aria-label=\"Fit page width\">Fit\u003c/button>\u003c/div>\u003c/div>\u003cdiv class=\"control-row js-control\">\u003clabel class=\"control-label\" for=\"reader-language\">Language\u003c/label>\u003cselect id=\"reader-language\">\u003coption value=\"/pane/001-source-section/\">und \u00b7 Original\u003c/option>\u003c/select>\u003c/div>\u003cnoscript>\u003cul class=\"language-links\">\u003c/ul>\u003c/noscript>\u003cdiv class=\"control-row js-control\">\u003clabel class=\"control-label\" for=\"reader-theme\">Paper\u003c/label>\u003cselect id=\"reader-theme\">\u003coption value=\"green\" selected>Deep green\u003c/option>\u003coption value=\"blue\">Blue slate\u003c/option>\u003c/select>\u003c/div>\u003cdiv class=\"control-row text-size-row js-control\">\u003clabel class=\"control-label\" for=\"text-size\">Text size\u003c/label>\u003cdiv class=\"text-size-control\">\u003cspan aria-hidden=\"true\">A\u003c/span>\u003cinput id=\"text-size\" type=\"range\" min=\"18\" max=\"27\" value=\"19\" step=\"1\">\u003cspan aria-hidden=\"true\">A\u003c/span>\u003coutput id=\"text-size-value\" for=\"text-size\">19\u003c/output>\u003c/div>\u003c/div>\u003cdiv class=\"mark-controls\">\u003clabel class=\"control-row js-control\" for=\"passage-toggle\">\u003cspan class=\"control-label\">Passage marks\u003c/span>\u003cinput class=\"switch-control\" id=\"passage-toggle\" type=\"checkbox\">\u003c/label>\u003clabel class=\"control-row js-control\" for=\"aq-toggle\" title=\"AQ per line. Letters A\u2013Z score 10\u201335. Digits keep their value.\">\u003cspan class=\"control-label\">AQ per line\u003c/span>\u003cinput class=\"switch-control\" id=\"aq-toggle\" type=\"checkbox\">\u003c/label>\u003c/div>\u003cdiv class=\"panel-divider\">\u003c/div>\u003cdiv class=\"download-section\" data-download-scope=\"book\" tabindex=\"-1\">\u003cnoscript>\u003cspan id=\"download\">\u003c/span>\u003c/noscript>\u003cp class=\"control-label\">Download und edition\u003c/p>\u003cdiv class=\"download-links\">\u003ca download href=\"#download\">TXT\u003c/a>\u003c/div>\u003cp class=\"control-note\">Whole book \u00b7 Clean source edition\u003c/p>\u003c/div>\u003cdiv class=\"panel-actions\">\u003ca class=\"open-care-action\" href=\"/library.html#book=pane&amp;source=pane\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\u003cpath d=\"M4 5.5A2.5 2.5 0 0 1 6.5 3H11a2 2 0 0 1 2 2v14.5a2.7 2.7 0 0 0-2-1H6.5A2.5 2.5 0 0 1 4 16V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H15a2 2 0 0 0-2 2v14.5a2.7 2.7 0 0 1 2-1h2.5A2.5 2.5 0 0 0 20 16V5.5Z\"/>\u003c/svg>\u003cspan>Open in CARE\u003c/span>\u003cspan aria-hidden=\"true\">\u2197\u003c/span>\u003c/a>\u003ca href=\"/library.html\">Library home \u003cspan aria-hidden=\"true\">\u2197\u003c/span>\u003c/a>\u003c/div>\u003cdetails class=\"edition-note\">\u003csummary>Edition &amp; source\u003c/summary>\u003c/details>\u003c/section>\u003c/div>\u003cp data-contents-empty class=\"empty-contents\" hidden>No matching sections.\u003c/p>\u003cdiv class=\"reader-progress\">\u003cdiv class=\"progress-track\">\u003cspan class=\"progress-fill\">\u003c/span>\u003c/div>\u003cspan class=\"progress-label\" data-reading-progress>0%\u003c/span>\u003c/div>\u003c/aside>\u003c/details>\u003cmain id=\"source-document\" class=\"reader-document\" data-book-edition=\"/pane\" data-chapter-source=\"pane\">\u003cscript data-reader-opening-script>// Runs before the first sheet is parsed, including in standalone downloaded books.\n(() => {\n  const main = document.currentScript.parentElement;\n  // A permanent chapter link has its own crawlable HTML. Reading it online opens\n  // the already-generated edition at the same chapter, with the book's true folios.\n  if (main.dataset.chapterSource && ['https:', 'http:'].includes(location.protocol)) {\n    const book = new URL(main.dataset.bookEdition, location.href);\n    const canonical = document.querySelector('link[rel=\"canonical\"]')?.href;\n    const cleanPath = path => path.replace(/\\/$/, '');\n    if (book.origin === location.origin && canonical &&\n        cleanPath(new URL(canonical).pathname) === cleanPath(location.pathname) &&\n        cleanPath(book.pathname) !== cleanPath(location.pathname)) {\n      book.search = location.search;\n      const chapter = 'source-' + main.dataset.chapterSource;\n      const go = target => {\n        book.hash = encodeURIComponent(target).replace(/^ref%3D/, 'ref=');\n        location.replace(book.href);\n      };\n      let requested = '';\n      try { requested = decodeURIComponent(location.hash.slice(1)); } catch {}\n      if (requested.startsWith('ref=') && !('translatedChapter' in main.dataset)) {\n        // The chapter's source HTML proves which exact passage IDs are aligned.\n        document.addEventListener('DOMContentLoaded', () => {\n          go(document.getElementById(requested)?.hasAttribute('data-passage-id') ? requested : chapter);\n        }, {once:true});\n      } else {\n        if (requested === 'download') book.searchParams.set('chapter', main.dataset.chapterSource);\n        go(requested === 'download' || requested === 'document-contents-title' ? requested : chapter);\n      }\n      return;\n    }\n  }\n  // The download fragment opens the tools. A chapter can independently identify\n  // the place where reading continues when those tools are closed.\n  if (location.hash === '#download') {\n    const chapter = new URLSearchParams(location.search).get('chapter');\n    if (chapter) {\n      const settle = () => {\n        const section = document.getElementById('source-' + chapter);\n        const finished = ['true', 'continuous'].includes(main.dataset.pagesReady);\n        if (!section && !finished) return;\n        if (section && main.contains(section)) section.scrollIntoView({behavior:'instant'});\n        document.removeEventListener('care-source-pages-added', settle);\n        document.removeEventListener('care-source-pages-changed', settle);\n      };\n      document.addEventListener('care-source-pages-added', settle);\n      document.addEventListener('care-source-pages-changed', settle);\n    }\n  }\n  const width = 210 * 96 / 25.4, height = 297 * 96 / 25.4;\n  const phone = matchMedia('(hover:none) and (pointer:coarse) and (max-width:700px), (hover:none) and (pointer:coarse) and (max-height:500px)');\n  const key = 'care-source-pages-v1';\n  let saved = {};\n  try { saved = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}\n  let zoom = saved.zoom === 'fit' ? 'fit' : null;\n  if (Number.isFinite(saved.zoom)) zoom = Math.max(.25, Math.min(2.5, saved.zoom));\n  let theme = saved.theme === 'blue' ? 'blue' : 'green';\n  const applyScale = () => {\n    const fit = main.clientWidth / width;\n    const scale = phone.matches || zoom === 'fit' ? fit : zoom ?? Math.min(.82, fit);\n    main.style.setProperty('--page-scale', String(scale));\n    main.style.setProperty('--slot-width', (width * scale) + 'px');\n    main.style.setProperty('--slot-height', (height * scale) + 'px');\n    document.body.dataset.pageZoom = String(scale);\n    const indicator = document.getElementById('reader-zoom-value');\n    if (indicator) indicator.textContent = Math.round(scale * 100) + '%';\n  };\n  function save() {\n    try { localStorage.setItem(key, JSON.stringify({zoom, theme})); } catch {}\n  }\n  main.readerPaper = {\n    width, height, phone, applyScale,\n    setZoom(value) { zoom = value; applyScale(); save(); },\n    setTheme(value) { theme = value; document.body.dataset.readerTheme = theme; save(); }\n  };\n  document.body.dataset.readerTheme = theme;\n  applyScale();\n  main.dataset.pagesReady = 'opening';\n  // Failed or blocked module loading still leaves every ordinary HTML passage available.\n  window.addEventListener('load', () => {\n    if (main.dataset.pagesReady === 'opening') main.dataset.pagesReady = 'continuous';\n  }, {once:true});\n})();\n\u003c/script>\u003cdiv class=\"reading-pages\" data-reader-opening>\u003cdiv class=\"page-slot\" data-page-number=\"1\">\u003carticle id=\"reading-page-1\" class=\"reading-page\" data-page-number=\"1\" data-page-kind=\"title\">\u003cdiv class=\"page-content\">\u003cheader class=\"document-title\" data-title-page>\u003ch1 class=\"book-title\">Source pane\u003c/h1>\u003cp class=\"book-author\">\u003c/p>\u003c/header>\u003c/div>\u003c/article>\u003c/div>\u003c/div>\u003carticle class=\"reader-paper\" data-reader-source-flow>\u003cnav class=\"document-contents\" data-contents-page aria-labelledby=\"document-contents-title\">\u003ch2 id=\"document-contents-title\">\u003ca href=\"/pane#document-contents-title\">Contents of the whole book\u003c/a>\u003c/h2>\u003col class=\"document-contents-list\">\u003cli>\u003ca href=\"#source-pane\">\u003cspan class=\"toc-order\">1\u003c/span>\u003cspan class=\"toc-title\">Source section\u003c/span>\u003cspan class=\"toc-page\" data-page-ref=\"source-pane\">\u003c/span>\u003c/a>\u003c/li>\u003c/ol>\u003c/nav>\u003cdiv id=\"source-text\">\u003csection class=\"source-section\" id=\"source-pane\" data-source-id=\"pane\" lang=\"und\" dir=\"auto\">\u003ch2 class=\"source-section-title\">Source section\u003c/h2>\u003cp class=\"unavailable\" lang=\"en\">This section\u2019s original source text has not been published.\u003c/p>\u003c/section>\u003c/div>\u003cnav class=\"section-nav\" aria-label=\"Source section navigation\" lang=\"en\">\u003ca href=\"/pane#source-pane\">Read in the complete book\u003c/a>\u003c/nav>\u003c/article>\u003c/main>\u003cscript type=\"module\" data-source-reader-runtime>/* Fixed reading sheets measured at their logical size, independently of zoom. */\n\nexport function fittedPrefix(length, fits) {\n  let low = 0, high = length;\n  while (low \u003c high) {\n    const middle = Math.ceil((low + high) / 2);\n    if (fits(middle)) low = middle;\n    else high = middle - 1;\n  }\n  return low;\n}\n\nexport function readableBoundary(text, limit) {\n  let end = Math.min(text.length, Math.max(0, limit));\n  if (end === text.length) return end;\n  if (end > 0 && /[\\uDC00-\\uDFFF]/.test(text[end]) && /[\\uD800-\\uDBFF]/.test(text[end - 1])) end -= 1;\n  const floor = Math.max(1, end - Math.min(180, Math.floor(end / 3)));\n  for (let at = end; at > floor; at -= 1) {\n    if (/\\s/.test(text[at - 1])) return at;\n  }\n  return end;\n}\n\nconst TEXT_BLOCK = 'p,h1,h2,h3,h4,h5,h6';\n\nfunction textIndex(element, document) {\n  const walker = document.createTreeWalker(element, 4);\n  const nodes = [];\n  let end = 0, previousBlock, span;\n  for (let node = walker.nextNode(); node; node = walker.nextNode()) {\n    if (!node.length) continue;\n    const start = end;\n    end += node.length;\n    const block = node.parentElement?.closest(TEXT_BLOCK);\n    if (block !== previousBlock) {\n      span = block ? { start, end } : null;\n      previousBlock = block;\n    }\n    if (span) span.end = end;\n    nodes.push({ node, start, end, span });\n  }\n  return nodes;\n}\n\nfunction indexedTextAt(nodes, offset, endBoundary) {\n  let low = 0, high = nodes.length - 1;\n  while (low \u003c high) {\n    const middle = Math.floor((low + high) / 2);\n    if (nodes[middle].end \u003c offset || (!endBoundary && nodes[middle].end === offset)) low = middle + 1;\n    else high = middle;\n  }\n  return nodes[low];\n}\n\nexport function sliceElement(element, start, end, document, nodes = textIndex(element, document)) {\n  const part = element.cloneNode(false);\n  if (!nodes.length || start === end) return part;\n  const range = document.createRange();\n  const first = indexedTextAt(nodes, start, false), last = indexedTextAt(nodes, end, true);\n  range.setStart(first.node, start - first.start);\n  range.setEnd(last.node, end - last.start);\n  let contents = range.cloneContents();\n  // A Range within one paragraph/link omits all of its surrounding elements.\n  const ancestor = range.commonAncestorContainer;\n  let wrapper = ancestor.nodeType === 1 ? ancestor : ancestor.parentElement;\n  while (wrapper && wrapper !== element) {\n    const copy = wrapper.cloneNode(false);\n    copy.append(contents);\n    contents = copy;\n    wrapper = wrapper.parentElement;\n  }\n  part.append(contents);\n  // Mark a break inside a block, even when the cut falls between nested links.\n  // A cut between two original paragraphs keeps both paragraph boundaries.\n  if (first.span && start > first.span.start) {\n    const block = part.matches(TEXT_BLOCK) ? part : part.querySelector(TEXT_BLOCK);\n    if (block) block.dataset.continuesFrom = '';\n  }\n  if (last.span && end \u003c last.span.end) {\n    const block = part.matches(TEXT_BLOCK) ? part : Array.from(part.querySelectorAll(TEXT_BLOCK)).at(-1);\n    if (block) block.dataset.continuesTo = '';\n  }\n  if (start === 0) {\n    const marker = element.querySelector(':scope > .passage-marker');\n    if (marker) part.prepend(marker.cloneNode(true));\n  }\n  return part;\n}\n\nfunction readingSheet(document, kind, number) {\n  const slot = document.createElement('div');\n  slot.className = 'page-slot';\n  slot.dataset.pageNumber = String(number);\n  slot.style.width = 'var(--slot-width)';\n  slot.style.height = 'var(--slot-height)';\n  const page = document.createElement('article');\n  page.className = 'reading-page';\n  page.dataset.pageNumber = String(number);\n  page.dataset.pageKind = kind;\n  const inner = document.createElement('div');\n  inner.className = 'page-content';\n  const footer = document.createElement('footer');\n  footer.className = 'page-number';\n  footer.setAttribute('aria-label', `Reading page ${number}`);\n  footer.textContent = String(number);\n  page.append(inner, footer);\n  slot.append(page);\n  return { slot, page, inner };\n}\n\nfunction makeThumbnail(document, page, link, pageWidth) {\n  if (link.dataset.previewReady) return;\n  const sheet = page.cloneNode(true);\n  sheet.classList.add('thumbnail-sheet');\n  sheet.style.textAlign = 'start';\n  sheet.setAttribute('aria-hidden', 'true');\n  sheet.setAttribute('inert', '');\n  for (const node of [sheet, ...sheet.querySelectorAll('[id]')]) node.removeAttribute('id');\n  sheet.querySelectorAll('.aq-overlay').forEach(node => node.remove());\n  const mini = link.querySelector('.mini-page');\n  mini.style.setProperty('--thumbnail-scale', String((mini.clientWidth || 156) / pageWidth));\n  mini.append(sheet);\n  link.dataset.previewReady = 'true';\n}\n\nexport function initialisePagedReader(document, window) {\n  const main = document.getElementById('source-document');\n  const flow = main?.querySelector('[data-reader-source-flow]');\n  if (!flow || !main.readerPaper || main.dataset.pagesReady !== 'opening') return null;\n  const paper = main.readerPaper;\n  main.dataset.pagesReady = 'pending';\n  const units = [];\n  for (const section of flow.querySelectorAll('.source-section[data-source-id]')) {\n    const sectionTemplate = section.cloneNode(false);\n    const children = section.querySelectorAll('.source-section-title,.source-text > .source-passage,.unavailable');\n    for (const node of children) {\n      node.dataset.readerUnit = String(units.length);\n      units.push({ section: sectionTemplate, node, heading: node.matches('.source-section-title') });\n    }\n  }\n  let openingCover = main.querySelector('[data-reader-opening]');\n  const title = openingCover?.querySelector('[data-title-page]');\n  const toc = flow.querySelector('[data-contents-page]')?.cloneNode(true);\n  const tail = flow.querySelector('.section-nav')?.cloneNode(true);\n  const theme = document.getElementById('reader-theme');\n  if (theme) {\n    theme.value = document.body.dataset.readerTheme;\n    theme.addEventListener('change', () => paper.setTheme(theme.value === 'blue' ? 'blue' : 'green'));\n  }\n  let stack, pages = [], slots = [], links = [], currentPage = 1;\n  let thumbnailObserver, progressFrame, revision = 0;\n  const emit = (name, detail) => document.dispatchEvent(new window.CustomEvent(name, { detail }));\n  const scalePages = paper.applyScale;\n  scalePages();\n\n  // The page that contains the reading line stays current, even on tall sheets.\n  const visibleIndex = (y = window.innerHeight * .18) => {\n    let low = 0, high = slots.length - 1;\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      if (slots[middle].getBoundingClientRect().bottom \u003c y) low = middle + 1;\n      else high = middle;\n    }\n    return low;\n  };\n  const setZoom = next => {\n    if (paper.phone.matches) return;  // The mobile viewport itself handles pinch zoom.\n    const slot = slots[visibleIndex()];\n    const top = slot?.getBoundingClientRect().top;\n    const oldScale = Number(document.body.dataset.pageZoom) || 1;\n    paper.setZoom(next === null ? 'fit' : Math.max(.25, Math.min(2.5, next)));\n    if (slot) window.scrollBy({ top: slot.getBoundingClientRect().top - top * Number(document.body.dataset.pageZoom) / oldScale, behavior: 'instant' });\n    emit('care-source-scale-changed');\n  };\n  document.getElementById('reader-zoom-out')?.addEventListener('click', () => setZoom((Number(document.body.dataset.pageZoom) || 1) - .1));\n  document.getElementById('reader-zoom-in')?.addEventListener('click', () => setZoom((Number(document.body.dataset.pageZoom) || 1) + .1));\n  document.getElementById('reader-zoom-fit')?.addEventListener('click', () => setZoom(null));\n  document.getElementById('reader-zoom-value')?.addEventListener('click', () => setZoom(1));\n\n  const refreshProgress = (force = false) => {\n    if (!slots.length) return;\n    const number = visibleIndex() + 1;\n    if (!force && currentPage === number) return;\n    links[currentPage - 1]?.removeAttribute('aria-current');\n    currentPage = number;\n    links[number - 1]?.setAttribute('aria-current', 'page');\n    document.body.dataset.currentReadingPage = String(number);\n    document.querySelectorAll('[data-reading-progress]').forEach(node => { node.textContent = main.dataset.pagesReady === 'reading' ? String(number) : `${number} / ${pages.length}`; });\n    document.querySelectorAll('.progress-fill').forEach(node => { node.style.width = `${number / pages.length * 100}%`; });\n  };\n  const scheduleProgress = () => {\n    if (!progressFrame) progressFrame = window.requestAnimationFrame(() => { progressFrame = 0; refreshProgress(); });\n  };\n  window.addEventListener('scroll', scheduleProgress, { passive: true });\n\n  const installThumbnails = (append = false) => {\n    const list = document.querySelector('[data-pages-list]');\n    if (!list) return;\n    if (!append) {\n      thumbnailObserver?.disconnect();\n      thumbnailObserver = null;\n      links = [];\n      list.replaceChildren();\n    }\n    const start = links.length;\n    const added = pages.slice(start).map((page, index) => {\n      const number = start + index + 1;\n      const link = document.createElement('a');\n      const section = page.querySelector('.source-section');\n      const sectionName = section && sectionTitles.get(section.dataset.sourceId);\n      const label = sectionName || (page.dataset.pageKind === 'title' ? 'Title' : page.dataset.pageKind === 'contents' ? 'Contents' : '');\n      link.className = 'page-thumbnail';\n      link.href = `#reading-page-${number}`;\n      link.dataset.readerPageLink = String(number);\n      link.dataset.sourceTitle = `Page ${number} ${label}`;\n      link.setAttribute('aria-label', `Go to page ${number}${label ? ' \u00b7 ' + label : ''}`);\n      const preview = document.createElement('span');\n      preview.className = 'page-preview';\n      preview.setAttribute('aria-hidden', 'true');\n      const mini = document.createElement('span');\n      mini.className = 'mini-page';\n      preview.append(mini);\n      const caption = document.createElement('span');\n      caption.className = 'thumbnail-label';\n      caption.textContent = String(number);\n      link.append(preview, caption);\n      return link;\n    });\n    links.push(...added);\n    list.append(...added);\n    if (window.IntersectionObserver && !thumbnailObserver) {\n      const observer = new window.IntersectionObserver(entries => {\n        if (observer !== thumbnailObserver) return;\n        for (const entry of entries) {\n          if (!entry.isIntersecting) continue;\n          makeThumbnail(document, pages[Number(entry.target.dataset.readerPageLink) - 1], entry.target, paper.width);\n          observer.unobserve(entry.target);\n        }\n      }, { root: list, rootMargin: '250px' });\n      thumbnailObserver = observer;\n    }\n    for (const link of added) {\n      if (thumbnailObserver) thumbnailObserver.observe(link);\n      else makeThumbnail(document, pages[Number(link.dataset.readerPageLink) - 1], link, paper.width);\n    }\n  };\n  const sectionTitles = new Map(units.filter(unit => unit.heading).map(unit => [unit.section.dataset.sourceId, unit.node.textContent]));\n\n  function readingLocation() {\n    const y = Math.min(100, window.innerHeight * .18);\n    const index = visibleIndex(y);\n    const current = pages[index] || main;\n    const rect = current.getBoundingClientRect();\n    const x = Math.min(window.innerWidth - 1, Math.max(1, (rect.left + rect.right) / 2));\n    const point = document.caretPositionFromPoint?.(x, y);\n    const range = !point && document.caretRangeFromPoint?.(x, y);\n    const node = point?.offsetNode || range?.startContainer;\n    const unit = node?.parentElement?.closest('[data-reader-unit]');\n    if (unit && current.contains(unit) && node.nodeType === 3 && !node.parentElement.closest('.aq-overlay,.passage-marker')) {\n      const before = document.createRange();\n      before.selectNodeContents(unit);\n      before.setEnd(node, point?.offset ?? range.startOffset);\n      return { unit: unit.dataset.readerUnit, offset: Number(unit.dataset.readerOffset || 0) + before.toString().length, y };\n    }\n    const line = [...current.querySelectorAll('[data-reader-unit]')].find(el => el.getBoundingClientRect().bottom > y);\n    if (line && line.getBoundingClientRect().top \u003c window.innerHeight) {\n      return { unit: line.dataset.readerUnit, offset: Number(line.dataset.readerOffset || 0), y: line.getBoundingClientRect().top };\n    }\n    return { index, top: rect.top };\n  }\n\n  // Split continuations retain their original unit even after the printed\n  // passage anchor moves to an earlier sheet.\n  main.careSourcePosition = () => {\n    const selection = window.getSelection();\n    const selected = !selection?.isCollapsed && selection?.anchorNode?.parentElement?.closest('[data-reader-unit]');\n    const location = selected && stack?.contains(selected)\n      ? {unit:selected.dataset.readerUnit} : readingLocation();\n    const unit = units[location.unit];\n    if (!unit) return null;\n    return { sourceId:unit.section.dataset.sourceId, passageId:unit.node.dataset.passageId || '',\n      paneRow:unit.node.dataset.paneRow };\n  };\n\n  function restoreLocation(location) {\n    if (location.unit !== undefined) {\n      const pieces = [...stack.querySelectorAll(`[data-reader-unit=\"${location.unit}\"]`)];\n      const piece = pieces.reverse().find(el => Number(el.dataset.readerOffset || 0) \u003c= location.offset);\n      if (piece) {\n        const nodes = textIndex(piece, document);\n        if (nodes.length) {\n          const offset = Math.min(nodes.at(-1).end, location.offset - Number(piece.dataset.readerOffset || 0));\n          const point = indexedTextAt(nodes, offset, false);\n          const range = document.createRange();\n          range.setStart(point.node, offset - point.start);\n          range.collapse(true);\n          const rect = range.getClientRects()[0] || piece.getBoundingClientRect();\n          window.scrollBy({ top: rect.top - location.y, behavior: 'instant' });\n          return;\n        }\n      }\n    }\n    const slot = slots[Math.min(location.index ?? 0, slots.length - 1)];\n    if (slot) window.scrollBy({ top: slot.getBoundingClientRect().top - (location.top ?? 0), behavior: 'instant' });\n  }\n\n  async function reflow() {\n    const token = ++revision;\n    const first = main.dataset.pagesReady !== 'true';\n    const progressive = !stack;\n    const nextStack = document.createElement('div');\n    nextStack.className = 'reading-pages reader-page-stack';\n    const textSize = document.body.style.getPropertyValue('--reader-text-size');\n    nextStack.style.setProperty('--reader-text-size', textSize);\n    const probe = document.createElement('div');\n    probe.setAttribute('aria-hidden', 'true');\n    probe.setAttribute('inert', '');\n    probe.style.cssText = 'position:fixed;left:-100000px;top:0;width:210mm;height:297mm;visibility:hidden;contain:strict;pointer-events:none;';\n    probe.style.setProperty('--reader-text-size', textSize);\n    document.body.append(probe);\n    const nextPages = [], nextSlots = [], ids = new Map();\n    const sectionPages = new Map(), contentsRefs = [];\n    let exposed = 0;\n    let page, inner, section, host, sectionKey;\n    const deferIds = el => {\n      for (const node of [el, ...el.querySelectorAll('[id]')]) {\n        if (!node.id) continue;\n        if (!ids.has(node.id)) ids.set(node.id, node);\n        node.removeAttribute('id');\n      }\n    };\n    const newPage = kind => {\n      if (section && section.childElementCount === 1 && !host.childElementCount) section.remove();\n      if (page) nextSlots.at(-1).append(page);\n      const number = nextPages.length + 1;\n      const sheet = readingSheet(document, kind, number);\n      page = sheet.page;\n      inner = sheet.inner;\n      const slot = sheet.slot;\n      ids.set(`reading-page-${number}`, page);\n      if (kind === 'text' && !ids.has('source-text')) ids.set('source-text', slot);\n      nextSlots.push(slot);\n      nextPages.push(page);\n      probe.replaceChildren(page);\n      section = host = sectionKey = null;\n    };\n    const fits = () => inner.clientHeight > 0 && inner.scrollHeight \u003c= inner.clientHeight;\n    const requireFit = () => {\n      if (!fits()) throw new Error('The page content needs more than one sheet.');\n    };\n    const startSection = unit => {\n      if (sectionKey === unit.section.dataset.sourceId) return;\n      section = unit.section.cloneNode(false);\n      sectionKey = section.dataset.sourceId;\n      section.removeAttribute('id');\n      inner.append(section);\n      host = document.createElement('div');\n      host.className = 'source-text';\n      section.append(host);\n    };\n    const appendUnit = (unit, copy) => {\n      startSection(unit);\n      if (unit.heading) section.insertBefore(copy, host);\n      else host.append(copy);\n    };\n    const acceptUnit = (unit, copy) => {\n      if (!sectionPages.has(unit.section.id)) {\n        sectionPages.set(unit.section.id, nextPages.length);\n        if (unit.section.id) ids.set(unit.section.id, section);\n      }\n      deferIds(copy);\n    };\n    function reveal(count, complete) {\n      const replacing = stack !== nextStack;\n      const previous = stack;\n      const location = replacing ? readingLocation() : null;\n      let hashId;\n      if (first && window.location.hash) {\n        try { hashId = decodeURIComponent(window.location.hash.slice(1)); } catch {}\n      }\n      const knownTarget = hashId && previous?.contains(document.getElementById(hashId));\n      const added = nextSlots.slice(exposed, count);\n      nextStack.append(...added);\n      if (replacing) main.replaceChildren(nextStack);\n      stack = nextStack;\n      exposed = count;\n      pages = nextPages.slice(0, count);\n      slots = nextSlots.slice(0, count);\n      for (const [id, node] of ids) {\n        if (node.id !== id && nextStack.contains(node)) node.id = id;\n      }\n      // Printed and miniature contents use the same folios. Unmeasured destinations\n      // keep their real links and acquire a number when their sheet is available.\n      const previewRefs = document.querySelectorAll('.thumbnail-sheet [data-page-ref]');\n      for (const ref of [...contentsRefs, ...previewRefs]) {\n        const folio = sectionPages.get(ref.dataset.pageRef);\n        const label = folio \u003c= count ? String(folio) : complete ? '' : '\u2026';\n        if (ref.textContent !== label) ref.textContent = label;\n      }\n      main.dataset.pagesReady = complete ? 'true' : 'reading';\n      if (complete) document.body.dataset.paginated = 'true';\n      if (replacing) scalePages();\n      installThumbnails(!replacing);\n      const target = hashId && document.getElementById(hashId);\n      if (target && !knownTarget && stack.contains(target)) target.scrollIntoView({behavior:'instant'});\n      else if (replacing && (previous || window.scrollY > 0)) restoreLocation(location);\n      refreshProgress(true);\n      emit(complete ? 'care-source-pages-changed' : 'care-source-pages-added', { added, replacing });\n    }\n\n    let lastYield = window.performance.now();\n    const yieldLayout = async () => {\n      // The current sheet remains in the measurement probe. Finished sheets are\n      // immutable: append them once, without disturbing a selection or scroll.\n      const finished = nextPages.length - 1;\n      if (progressive && finished > exposed && nextPages[finished - 1]?.dataset.pageKind === 'text'\n          && (!exposed || finished - exposed >= 12)) reveal(finished, false);\n      await new Promise(resolve => window.setTimeout(resolve, 0));\n      lastYield = window.performance.now();\n    };\n\n    try {\n      if (title) {\n        newPage('title');\n        const copy = title.cloneNode(true);\n        deferIds(copy);\n        inner.append(copy);\n        requireFit();\n      }\n      if (toc) {\n        let list, continuation = 0;\n        const contentsPage = () => {\n          newPage('contents');\n          const nav = toc.cloneNode(false);\n          const heading = toc.querySelector('h2').cloneNode(true);\n          if (continuation) {\n            nav.dataset.contentsContinuation = '';\n            (heading.querySelector('[data-open-reader-contents]') || heading).textContent = 'Contents \u00b7 continued';\n            heading.id += '-' + (continuation + 1);\n          }\n          nav.setAttribute('aria-labelledby', heading.id);\n          list = document.createElement('ol');\n          list.className = 'document-contents-list';\n          nav.append(heading, list);\n          deferIds(nav);\n          inner.append(nav);\n          continuation += 1;\n        };\n        contentsPage();\n        for (const item of toc.querySelectorAll('ol > li')) {\n          const copy = item.cloneNode(true);\n          contentsRefs.push(...copy.querySelectorAll('[data-page-ref]'));\n          list.append(copy);\n          if (!fits() && list.children.length > 1) {\n            copy.remove();\n            contentsPage();\n            list.append(copy);\n          }\n          requireFit();\n          deferIds(copy);\n        }\n      }\n      for (const unit of units) {\n        if (token !== revision) return;\n        if (page?.dataset.pageKind !== 'text' || (unit.heading && inner.childElementCount)) newPage('text');\n        let copy = unit.node.cloneNode(true);\n        appendUnit(unit, copy);\n        if (fits()) {\n          acceptUnit(unit, copy);\n        } else {\n          copy.remove();\n          const text = unit.node.textContent;\n          const nodes = textIndex(unit.node, document);\n          let offset = 0;\n          while (offset \u003c text.length) {\n            if (token !== revision) return;\n            const remaining = text.length - offset;\n            const fitsPrefix = length => {\n              copy = sliceElement(unit.node, offset, offset + length, document, nodes);\n              appendUnit(unit, copy);\n              const result = fits();\n              copy.remove();\n              return result;\n            };\n            // Bound layout work per trial even for a book saved as a single paragraph.\n            let upper = Math.min(remaining, 2048);\n            while (upper \u003c remaining && fitsPrefix(upper)) upper = Math.min(remaining, upper * 2);\n            const count = fittedPrefix(upper, fitsPrefix);\n            const take = readableBoundary(text.slice(offset, Math.min(text.length, offset + count + 1)), count);\n            if (take) {\n              copy = sliceElement(unit.node, offset, offset + take, document, nodes);\n              copy.dataset.readerOffset = String(offset);\n              appendUnit(unit, copy);\n              requireFit();\n              acceptUnit(unit, copy);\n              offset += take;\n            } else if (!inner.textContent.trim()) {\n              throw new Error('A source glyph cannot fit on a reading page.');\n            }\n            if (offset \u003c text.length) newPage('text');\n            if (window.performance.now() - lastYield >= 10) await yieldLayout();\n          }\n        }\n        if (window.performance.now() - lastYield >= 10) await yieldLayout();\n      }\n      if (tail?.firstElementChild) {\n        if (!page) newPage('text');\n        const copy = tail.cloneNode(true);\n        inner.append(copy);\n        if (!fits()) {\n          copy.remove();\n          newPage('text');\n          inner.append(copy);\n        }\n        requireFit();\n        deferIds(copy);\n      }\n      if (token !== revision || !page) return;\n      nextSlots.at(-1).append(page);\n      if (!ids.has('source-text')) ids.set('source-text', nextSlots[0]);\n      reveal(nextPages.length, true);\n      openingCover = null;\n    } catch (error) {\n      if (token !== revision) return;\n      // Preserve access to every source node when the browser cannot measure a sheet.\n      console.warn('CARE reader kept the continuous source edition.', error);\n      if (first) {\n        if (title) flow.prepend(title);\n        const currentHash = window.location.hash;\n        main.replaceChildren(flow);\n        main.dataset.pagesReady = 'continuous';\n        openingCover = stack = null;\n        pages = []; slots = [];\n        installThumbnails();\n        if (currentHash) {\n          try { document.getElementById(decodeURIComponent(currentHash.slice(1)))?.scrollIntoView({behavior:'instant'}); } catch {}\n        }\n        emit('care-source-pages-added');\n      }\n    } finally {\n      probe.remove();\n    }\n  }\n\n  let timer;\n  const requestReflow = delay => {\n    revision += 1;\n    window.clearTimeout(timer);\n    timer = window.setTimeout(reflow, delay);\n  };\n  document.addEventListener('care-source-reader-font-change', () => requestReflow(100));\n  let lastWidth = main.clientWidth;\n  const fitOnResize = () => {\n    const width = main.clientWidth;\n    if (width === lastWidth) return;\n    lastWidth = width;\n    scalePages();\n    scheduleProgress();\n    emit('care-source-scale-changed');\n  };\n  if (window.ResizeObserver) new window.ResizeObserver(fitOnResize).observe(main);\n  else window.addEventListener('resize', fitOnResize, { passive: true });\n  // Measure after initial fonts settle. Subsequent loads invalidate the layout once.\n  if (document.fonts) {\n    document.fonts.ready.then(() => requestReflow(0));\n    document.fonts.addEventListener('loadingdone', () => requestReflow(0));\n  } else window.requestAnimationFrame(() => requestReflow(0));\n  return { reflow, setZoom, get pages() { return pages; } };\n}\n\n/* Progressive reading controls. Source text nodes are never rewritten. */\n\n\nconst PREFERENCE_KEY = 'care-source-reader-preferences-v1';\nconst META_SELECTOR = 'script,style,noscript,template,.aq-overlay,.passage-marker';\n\nexport function calculateAq(value) {\n  let total = 0;\n  let found = false;\n  for (const character of String(value ?? '').normalize('NFKD').toUpperCase()) {\n    const code = character.codePointAt(0);\n    if (code >= 48 && code \u003c= 57) {\n      total += code - 48;\n      found = true;\n    } else if (code >= 65 && code \u003c= 90) {\n      total += code - 55;\n      found = true;\n    }\n  }\n  return found ? total : null;\n}\n\nexport function libraryReturnContext(search) {\n  return new URLSearchParams(search || '').get('from') === 'library';\n}\n\nexport function resolveLanguageTarget(value, baseHref, fromLibrary = false) {\n  try {\n    const base = new URL(baseHref);\n    const target = new URL(value, base);\n    const localPreview = base.protocol === 'file:' && target.protocol === 'file:'\n      && !/^(?:[a-z][a-z0-9+.-]*:|\\/\\/|\\\\)/i.test(String(value))\n      && target.hostname === base.hostname;\n    const sameOrigin = ['https:', 'http:'].includes(base.protocol)\n      && target.origin === base.origin && target.protocol === base.protocol;\n    if (!sameOrigin && !localPreview) return null;\n    if (fromLibrary) target.searchParams.set('from', 'library');\n    return target.href;\n  } catch {\n    return null;\n  }\n}\n\nfunction codePointBoundary(text, offset, forward = false) {\n  const value = Math.max(0, Math.min(text.length, offset));\n  const code = text.charCodeAt(value);\n  const previous = text.charCodeAt(value - 1);\n  return code >= 0xDC00 && code \u003c= 0xDFFF && previous >= 0xD800 && previous \u003c= 0xDBFF\n    ? value + (forward ? 1 : -1) : value;\n}\n\nfunction lineGroups(rectangles) {\n  const lines = [];\n  for (const rect of rectangles.filter(rect => rect.height > 0 && Number.isFinite(rect.top)).sort((a, b) => a.top - b.top)) {\n    const previous = lines.at(-1);\n    if (previous && Math.abs(previous.top - rect.top) \u003c= Math.max(1, Math.min(previous.height, rect.height) * 0.4)) {\n      previous.left = Math.min(previous.left, rect.left);\n      previous.right = Math.max(previous.right, rect.right);\n      previous.bottom = Math.max(previous.bottom, rect.bottom);\n      previous.height = previous.bottom - previous.top;\n    } else {\n      lines.push({ top: rect.top, bottom: rect.bottom, height: rect.height, left: rect.left, right: rect.right });\n    }\n  }\n  return lines;\n}\n\n/** Measure only a nearby vertical slice, including long tokens that wrap mid-word. */\nexport function measureTextNode(node, viewport, fallbackRect = null) {\n  const text = node.nodeValue || '';\n  if (!text) return [];\n  const range = node.ownerDocument.createRange();\n  const samples = new Map();\n  const rectAt = offset => {\n    const start = codePointBoundary(text, Math.min(offset, text.length - 1));\n    if (samples.has(start)) return samples.get(start);\n    range.setStart(node, start);\n    range.setEnd(node, codePointBoundary(text, start + 1, true));\n    const rect = [...range.getClientRects()].find(item => item.height > 0 && Number.isFinite(item.top)) || null;\n    samples.set(start, rect);\n    return rect;\n  };\n  const sampleAt = offset => {\n    const direct = rectAt(offset);\n    if (direct) return direct;\n    // Collapsed white space can lack a rectangle. Nearby glyphs determine its row.\n    for (const distance of [1, 2, 4, 8, 16, 32]) {\n      for (const index of [offset - distance, offset + distance]) {\n        if (index >= 0 && index \u003c text.length) {\n          const rect = rectAt(index);\n          if (rect) return rect;\n        }\n      }\n    }\n    return fallbackRect;\n  };\n  const firstMatching = (low, high, predicate) => {\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      const rect = sampleAt(middle);\n      if (!rect || predicate(rect)) high = middle;\n      else low = middle + 1;\n    }\n    return low;\n  };\n  const start = codePointBoundary(text, firstMatching(0, text.length, rect => rect.bottom >= viewport.top));\n  const end = codePointBoundary(text, firstMatching(start, text.length, rect => rect.top > viewport.bottom), true);\n  if (end \u003c= start) return [];\n  range.setStart(node, start);\n  range.setEnd(node, end);\n  const lines = lineGroups([...range.getClientRects()].filter(rect => rect.bottom >= viewport.top && rect.top \u003c= viewport.bottom));\n  const result = [];\n  let cursor = start;\n  for (let index = 0; index \u003c lines.length; index += 1) {\n    const next = lines[index + 1];\n    const boundary = next\n      ? codePointBoundary(text, firstMatching(cursor, end, rect => rect.top >= next.top - Math.max(1, next.height * 0.25)))\n      : end;\n    if (boundary > cursor) result.push({ ...lines[index], text: text.slice(cursor, boundary) });\n    cursor = boundary;\n  }\n  return result;\n}\n\n/** Select nearby block passages without walking a long chapter's offscreen DOM. */\nexport function visibleTextRoots(host, viewport, overlay = null) {\n  const children = host.children;\n  let count = children.length;\n  if (count && children.item(count - 1) === overlay) count -= 1;\n  if (!count || !children.item(0).matches('.source-passage')\n      || !children.item(count - 1).matches('.source-passage')) return [host];\n  const bounds = new Map();\n  const rectAt = index => {\n    if (!bounds.has(index)) bounds.set(index, children.item(index).getBoundingClientRect());\n    return bounds.get(index);\n  };\n  const firstMatching = predicate => {\n    let low = 0, high = count;\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      if (predicate(rectAt(middle))) high = middle;\n      else low = middle + 1;\n    }\n    return low;\n  };\n  const start = firstMatching(rect => rect.bottom >= viewport.top);\n  const end = firstMatching(rect => rect.top > viewport.bottom);\n  const roots = [];\n  for (let index = start; index \u003c end; index += 1) roots.push(children.item(index));\n  return roots;\n}\n\nexport function readerSourceElements(document) {\n  const root = document.getElementById('source-document') || document;\n  return {\n    hosts: [...root.querySelectorAll('.source-text')],\n    sections: [...root.querySelectorAll('.source-section[data-source-id]')],\n  };\n}\n\nexport function logicalAqLineBox(row, hostRect, logicalWidth, scrollTop = 0, borderTop = 0) {\n  const measuredScale = logicalWidth > 0 ? hostRect.width / logicalWidth : 1;\n  const scale = Number.isFinite(measuredScale) && measuredScale > 0 ? measuredScale : 1;\n  return { top: (row.top - hostRect.top) / scale + scrollTop - borderTop, height: row.height / scale };\n}\n\n// A one-finger gesture starts at the left margin. Let the browser handle\n// ordinary page scrolling, pinching and panning a magnified page.\nfunction installContentsSwipe(document, window, compact, navigation, openContents) {\n  let start = null;\n  function reset() {\n    start = null;\n    document.removeEventListener('touchmove', move);\n  }\n  function move(event) {\n    if (!start || event.touches.length !== 1) { reset(); return; }\n    const touch = event.touches[0];\n    const dx = touch.clientX - start.x;\n    const dy = Math.abs(touch.clientY - start.y);\n    if (touch.identifier !== start.id || dx \u003c -8 || (dy > 12 && dy >= dx)) {\n      reset();\n      return;\n    }\n    if (dx > 16 && dx > 1.5 * dy && event.cancelable) event.preventDefault();\n  }\n  document.addEventListener('touchstart', event => {\n    reset();\n    if (!compact.matches || navigation.open || event.touches.length !== 1\n        || window.scrollX > 1 || (window.visualViewport?.scale || 1) > 1.01) return;\n    const touch = event.touches[0];\n    if (touch.clientX > 48 || document.getSelection()?.isCollapsed === false) return;\n    if (window !== window.top) {\n      try {\n        // A reader in the Library pane shares its host's pinch magnification.\n        if (window.top.visualViewport?.scale > 1.01) return;\n      } catch {\n        // An external embedder owns its viewport and edge gestures.\n        return;\n      }\n    }\n    start = { id: touch.identifier, x: touch.clientX, y: touch.clientY };\n    document.addEventListener('touchmove', move, { passive: false });\n  }, { passive: true });\n  document.addEventListener('touchend', event => {\n    if (!start) return;\n    const touch = Array.from(event.changedTouches).find(item => item.identifier === start.id);\n    const dx = touch ? touch.clientX - start.x : 0;\n    const dy = touch ? Math.abs(touch.clientY - start.y) : Infinity;\n    reset();\n    if (!event.touches.length && dx >= 52 && dx > 1.5 * dy) openContents();\n  }, { passive: true });\n  document.addEventListener('touchcancel', reset, { passive: true });\n}\n\nfunction installLibraryPane(document, window, navigation, selectPanel) {\n  const compact = window.matchMedia('(max-width:700px), (pointer:coarse) and (max-height:500px)');\n  const pane = navigation.querySelector('.contents-panel');\n  const button = navigation.querySelector('summary');\n  const main = document.getElementById('source-document');\n  let opener = button;\n  let closeTimer;\n  function linger() {\n    window.clearTimeout(closeTimer);\n    document.body.dataset.libraryNear = 'true';\n    closeTimer = window.setTimeout(() => { delete document.body.dataset.libraryNear; }, 3200);\n  }\n\n  function syncPane() {\n    const modal = navigation.open && compact.matches;\n    document.body.dataset.navOpen = String(navigation.open);\n    button?.setAttribute('aria-expanded', String(navigation.open));\n    if (main) main.inert = modal;\n    if (modal) {\n      pane?.setAttribute('role', 'dialog');\n      pane?.setAttribute('aria-modal', 'true');\n    } else {\n      pane?.removeAttribute('role');\n      pane?.removeAttribute('aria-modal');\n    }\n  }\n  function closePane(restoreFocus) {\n    if (!navigation.open) return;\n    navigation.open = false;\n    syncPane();\n    if (restoreFocus) (opener?.isConnected ? opener : button)?.focus({ preventScroll: true });\n    if (!compact.matches) linger();\n  }\n  function openContents(control = button) {\n    opener = control;\n    selectPanel('contents');\n    navigation.open = true;\n    syncPane();\n    navigation.querySelector('[data-nav-tab=\"contents\"]')?.focus({ preventScroll: true });\n  }\n\n  button?.addEventListener('click', () => { opener = button; });\n  navigation.addEventListener('toggle', () => {\n    syncPane();\n    if (navigation.open && compact.matches && !pane?.contains(document.activeElement)) {\n      navigation.querySelector('[data-nav-tab][aria-selected=\"true\"]')?.focus({ preventScroll: true });\n    }\n  });\n  compact.addEventListener('change', syncPane);\n  syncPane();\n  installContentsSwipe(document, window, compact, navigation, openContents);\n  function openDownloadTools() {\n    if (window.location.hash !== '#download') return;\n    opener = button;\n    selectPanel('tools');\n    navigation.open = true;\n    syncPane();\n    const section = navigation.querySelector('[data-download-scope]');\n    const target = section?.querySelector('a[download]') || section;\n    if (target) {\n      target.focus({preventScroll:true});\n      // Scroll the tools pane to the file links without moving the reading page.\n      for (let parent = target.parentElement; parent && pane?.contains(parent); parent = parent.parentElement) {\n        if (parent.clientHeight && parent.scrollHeight > parent.clientHeight\n            && ['auto','scroll'].includes(window.getComputedStyle(parent).overflowY)) {\n          parent.scrollTop += target.getBoundingClientRect().top - parent.getBoundingClientRect().top - 12;\n        }\n      }\n    }\n  }\n  window.addEventListener('hashchange', openDownloadTools);\n  openDownloadTools();\n\n  document.addEventListener('click', event => {\n    const target = event.target.closest?.('a,button,summary');\n    if (target?.matches('[data-open-reader-contents]') && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {\n      event.preventDefault();\n      openContents(target);\n      return;\n    }\n    if (!navigation.open) return;\n    if (target?.closest('[data-close-navigation]')) closePane(true);\n    else if (compact.matches && navigation.contains(target) && target?.matches('[data-source-target],[data-reader-page-link]')) {\n      closePane(false);\n    } else if (compact.matches && !pane?.contains(event.target) && !button?.contains(event.target)) {\n      closePane(true);\n    }\n  });\n  document.addEventListener('keydown', event => {\n    if (!navigation.open || event.defaultPrevented) return;\n    if (event.key === 'Escape') {\n      event.preventDefault();\n      closePane(true);\n    } else if (event.key === 'Tab' && compact.matches && pane) {\n      const candidates = pane.querySelectorAll('button,a[href],input,select,summary,[tabindex]');\n      const eligible = element => element.tabIndex >= 0 && !element.disabled\n        && !element.closest('[hidden],[inert]') && element.getClientRects().length > 0;\n      // Seek from each end so a page list only measures its first and last controls.\n      let first, last;\n      for (let i = 0; i \u003c candidates.length && !first; i += 1) {\n        if (eligible(candidates[i])) first = candidates[i];\n      }\n      for (let i = candidates.length - 1; i >= 0 && !last; i -= 1) {\n        if (eligible(candidates[i])) last = candidates[i];\n      }\n      if (first && last && (document.activeElement === (event.shiftKey ? first : last)\n          || !pane.contains(document.activeElement))) {\n        event.preventDefault();\n        (event.shiftKey ? last : first).focus();\n      }\n    }\n  });\n\n  if (!button) return;\n  let frame = 0, pointerX = 0, pointerY = 0, near = false;\n  function proximity() {\n    frame = 0;\n    const r = button.getBoundingClientRect();\n    const inside = pointerX >= r.left - 72 && pointerX \u003c= r.right + 72\n      && pointerY >= r.top - 72 && pointerY \u003c= r.bottom + 72;\n    if (inside && !near) {\n      window.clearTimeout(closeTimer);\n      document.body.dataset.libraryNear = 'true';\n    } else if (!inside && near) linger();\n    near = inside;\n  }\n  document.addEventListener('pointermove', event => {\n    if (event.pointerType === 'touch') return;\n    pointerX = event.clientX;\n    pointerY = event.clientY;\n    if (!frame) frame = window.requestAnimationFrame(proximity);\n  }, { passive: true });\n  document.addEventListener('pointerout', event => {\n    if (!event.relatedTarget && near) {\n      near = false;\n      linger();\n    }\n  }, { passive: true });\n}\n\nexport function initialiseSourceReader(document, window) {\n  if (!document?.body || document.body.dataset.sourceReaderReady === 'true') return;\n  document.body.dataset.sourceReaderReady = 'true';\n  const body = document.body;\n  const navigation = document.getElementById('reader-navigation');\n  const font = document.getElementById('text-size');\n  const fontOutput = document.getElementById('text-size-value');\n  const passages = document.getElementById('passage-toggle');\n  const aq = document.getElementById('aq-toggle');\n  const fromLibrary = libraryReturnContext(window.location.search);\n  if (fromLibrary) {\n    // Carry the entry context through source navigation, including local review files.\n    const readerLinks = document.querySelectorAll('.source-section-title a,.document-contents-list a,.section-nav a,.contents-link,.page-thumbnail');\n    for (const link of readerLinks) {\n      const href = link.getAttribute('href');\n      if (!href || href.startsWith('#')) continue;\n      const destination = resolveLanguageTarget(href, window.location.href, true);\n      if (destination) link.href = destination;\n    }\n  }\n  const readPreferences = () => {\n    try {\n      const value = JSON.parse(window.localStorage.getItem(PREFERENCE_KEY) || '{}');\n      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};\n    } catch { return {}; }\n  };\n  const preferences = readPreferences();\n  const savePreferences = () => {\n    try {\n      window.localStorage.setItem(PREFERENCE_KEY, JSON.stringify({\n        textSize: Number(font?.value || 19), passages: Boolean(passages?.checked), aq: Boolean(aq?.checked),\n      }));\n    } catch { /* Reading remains available when storage is disabled. */ }\n  };\n  if (font && Number.isFinite(preferences.textSize)) font.value = String(Math.max(18, Math.min(27, preferences.textSize)));\n  if (passages && typeof preferences.passages === 'boolean') passages.checked = preferences.passages;\n  if (aq && typeof preferences.aq === 'boolean') aq.checked = preferences.aq;\n\n  // The native Reader's standard 1.19rem is 19.04 logical pixels.\n  const textSize = () => {\n    const step = Math.max(18, Math.min(27, Number(font?.value) || 19));\n    return step === 19 ? 19.04 : step;\n  };\n  let currentTextSize = textSize();\n  body.style.setProperty('--reader-text-size', `${currentTextSize}px`);\n  initialisePagedReader(document, window);\n  const sourceDocument = document.getElementById('source-document');\n  if (sourceDocument && !sourceDocument.careSourcePosition) {\n    sourceDocument.careSourcePosition = () => {\n      const line = Math.min(100, window.innerHeight * .18);\n      for (const passage of sourceDocument.querySelectorAll('.source-passage,.source-section-title')) {\n        const rect = passage.getBoundingClientRect();\n        if (rect.height && rect.bottom > line && rect.top \u003c window.innerHeight) {\n          return {sourceId:passage.closest('[data-source-id]')?.dataset.sourceId,\n            passageId:passage.dataset.passageId || '', paneRow:passage.dataset.paneRow};\n        }\n      }\n      return null;\n    };\n  }\n  for (const back of document.querySelectorAll('.open-care-action,[data-reader-back]')) {\n    // The installed offline reader's blob URL has no relative base. Its host\n    // wires both links directly to the originating native pane.\n    let original;\n    try { original = new URL(back.href, document.baseURI); } catch { continue; }\n    const update = () => {\n      if (back.hasAttribute('data-clean-source-back')) return;\n      const address = new URL(original);\n      const params = new URLSearchParams(address.hash.slice(1));\n      if (!params.has('book')) return;\n      const position = sourceDocument?.careSourcePosition?.();\n      if (position?.sourceId) {\n        params.set('source', position.sourceId);\n        if (position.passageId) params.set('focus', position.passageId);\n        else params.delete('focus');\n        address.hash = params.toString();\n      }\n      back.href = address.href;\n    };\n    for (const event of ['focus','pointerdown','contextmenu','click','auxclick']) back.addEventListener(event, update);\n  }\n  let { hosts, sections } = readerSourceElements(document);\n  const activeHosts = new Set();\n  const measured = new WeakMap();\n  const overlays = new WeakMap();\n  let frame = 0;\n  let geometryRevision = 0;\n  const schedule = () => {\n    if (!frame) frame = window.requestAnimationFrame(update);\n  };\n  const applyPreferences = () => {\n    const size = textSize();\n    const fontChanged = size !== currentTextSize;\n    currentTextSize = size;\n    body.style.setProperty('--reader-text-size', `${size}px`);\n    if (fontOutput) fontOutput.textContent = `${Math.round(size)} px`;\n    body.dataset.passages = String(Boolean(passages?.checked));\n    body.dataset.aq = String(Boolean(aq?.checked));\n    geometryRevision += 1;\n    schedule();\n    if (fontChanged) document.dispatchEvent(new window.CustomEvent('care-source-reader-font-change', { detail: { textSize: size } }));\n  };\n  for (const control of [font, passages, aq]) control?.addEventListener('input', () => {\n    applyPreferences();\n    savePreferences();\n  });\n  applyPreferences();\n\n  const contentsSearch = document.getElementById('contents-search');\n  let searchableHeadings = [];\n  const filterContents = () => {\n    const query = (contentsSearch?.value || '').normalize('NFC').toLowerCase().trim();\n    let matches = 0;\n    for (const { element, title } of searchableHeadings) {\n      element.hidden = !title.includes(query);\n      if (!element.hidden && !element.closest('[data-nav-panel]')?.hidden) matches += 1;\n    }\n    document.querySelectorAll('[data-contents-empty]').forEach(element => {\n      element.hidden = !query || matches > 0 || body.dataset.readerTab === 'tools';\n    });\n  };\n  const refreshSearchableHeadings = () => {\n    searchableHeadings = [...document.querySelectorAll('.contents-row[data-source-title],.page-thumbnail[data-source-title]')]\n      .map(element => ({ element, title: element.dataset.sourceTitle.normalize('NFC').toLowerCase() }));\n    filterContents();\n  };\n  contentsSearch?.addEventListener('input', refreshSearchableHeadings);\n  navigation?.addEventListener('toggle', () => { if (navigation.open) refreshSearchableHeadings(); });\n  refreshSearchableHeadings();\n  const tabs = [...document.querySelectorAll('[data-nav-tab]')];\n  const selectTab = selected => {\n    body.dataset.readerTab = selected.dataset.navTab;\n    const settings = selected.dataset.navTab === 'tools';\n    const searchLabel = contentsSearch?.closest('label');\n    if (searchLabel) {\n      searchLabel.hidden = settings;\n      const prompt = selected.dataset.navTab === 'pages' ? 'Find a page' : 'Find a section';\n      contentsSearch.placeholder = prompt;\n      const name = searchLabel.querySelector('.sr-only');\n      if (name) name.textContent = prompt;\n    }\n    for (const tab of tabs) {\n      const current = tab === selected;\n      tab.setAttribute('role', 'tab');\n      if (!tab.id) tab.id = `reader-tab-${tab.dataset.navTab}`;\n      tab.setAttribute('aria-controls', `reader-panel-${tab.dataset.navTab}`);\n      tab.setAttribute('aria-selected', String(current));\n      tab.tabIndex = current ? 0 : -1;\n    }\n    for (const panel of document.querySelectorAll('[data-nav-panel]')) {\n      panel.hidden = panel.dataset.navPanel !== selected.dataset.navTab;\n      panel.setAttribute('role', 'tabpanel');\n      panel.id = `reader-panel-${panel.dataset.navPanel}`;\n      panel.setAttribute('aria-labelledby', `reader-tab-${panel.dataset.navPanel}`);\n    }\n    filterContents();\n  };\n  tabs[0]?.parentElement?.setAttribute('role', 'tablist');\n  for (const [index, tab] of tabs.entries()) {\n    tab.addEventListener('click', () => selectTab(tab));\n    tab.addEventListener('keydown', event => {\n      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1\n        : ['ArrowRight', 'ArrowDown'].includes(event.key) ? (index + 1) % tabs.length\n          : ['ArrowLeft', 'ArrowUp'].includes(event.key) ? (index + tabs.length - 1) % tabs.length : null;\n      if (next === null) return;\n      event.preventDefault();\n      selectTab(tabs[next]);\n      tabs[next].focus();\n    });\n  }\n  if (tabs.length) selectTab(tabs.find(tab => tab.getAttribute('aria-selected') === 'true') || tabs[0]);\n  if (navigation) installLibraryPane(document, window, navigation, name => {\n    const selected = tabs.find(tab => tab.dataset.navTab === name);\n    if (selected) selectTab(selected);\n  });\n  document.getElementById('reader-language')?.addEventListener('change', event => {\n    const destination = resolveLanguageTarget(event.target.value, window.location.href, fromLibrary);\n    if (destination) window.location.href = destination;\n  });\n\n  const sectionVisibility = new Map();\n  let links = [];\n  const refreshSourceLinks = () => {\n    links = [...document.querySelectorAll(body.dataset.paginated === 'true'\n      ? '.contents-link[data-source-target]' : '.contents-link[data-source-target],.page-thumbnail[data-source-target]')];\n  };\n  refreshSourceLinks();\n  let activeSource = null;\n  const selectSource = sourceId => {\n    if (!sourceId || activeSource === sourceId) return;\n    activeSource = sourceId;\n    for (const link of links) {\n      const current = link.dataset.sourceTarget === sourceId || link.dataset.sourceTarget === `source-${sourceId}`;\n      if (current) link.setAttribute('aria-current', 'location');\n      else link.removeAttribute('aria-current');\n    }\n  };\n  let sectionObserver = null;\n  const observeSections = () => {\n    if (!window.IntersectionObserver) return;\n    sectionObserver?.disconnect();\n    sectionVisibility.clear();\n    const observer = new window.IntersectionObserver(entries => {\n      if (sectionObserver !== observer) return;\n      for (const entry of entries) {\n        if (entry.isIntersecting) sectionVisibility.set(entry.target, entry.boundingClientRect.top);\n        else sectionVisibility.delete(entry.target);\n      }\n      // Only currently visible sections are measured, never all book sections on scroll.\n      const visible = [...sectionVisibility.keys()].map(section => ({ section, top: section.getBoundingClientRect().top }));\n      visible.sort((a, b) => Math.abs(a.top - window.innerHeight * 0.2) - Math.abs(b.top - window.innerHeight * 0.2));\n      if (visible[0]) selectSource(visible[0].section.dataset.sourceId);\n    }, { rootMargin: `-${window.innerHeight * 0.1}px 0px -${window.innerHeight * 0.55}px 0px`, threshold: 0 });\n    sectionObserver = observer;\n    sections.forEach(section => observer.observe(section));\n  };\n  observeSections();\n  selectSource(sections[0]?.dataset.sourceId);\n\n  const resizeObserver = window.ResizeObserver ? new window.ResizeObserver(entries => {\n    for (const entry of entries) measured.delete(entry.target);\n    schedule();\n  }) : null;\n  let hostObserver = null;\n  const observeHosts = () => {\n    hostObserver?.disconnect();\n    hostObserver = null;\n    for (const host of activeHosts) resizeObserver?.unobserve(host);\n    activeHosts.clear();\n    if (!aq?.checked) return;\n    if (!window.IntersectionObserver) {\n      hosts.forEach(host => activeHosts.add(host));\n      return;\n    }\n    const observer = new window.IntersectionObserver(entries => {\n      if (hostObserver !== observer) return;\n      for (const entry of entries) {\n        if (entry.isIntersecting) {\n          activeHosts.add(entry.target);\n          resizeObserver?.observe(entry.target);\n        } else {\n          activeHosts.delete(entry.target);\n          resizeObserver?.unobserve(entry.target);\n          overlays.get(entry.target)?.replaceChildren();\n          measured.delete(entry.target);\n        }\n      }\n      schedule();\n    }, { rootMargin: `${window.innerHeight}px 0px`, threshold: 0 });\n    hostObserver = observer;\n    hosts.forEach(host => observer.observe(host));\n  };\n  observeHosts();\n  aq?.addEventListener('input', observeHosts);\n\n  document.addEventListener('care-source-scale-changed', () => {\n    geometryRevision += 1;\n    schedule();\n  });\n  const observeNewPages = event => {\n    const batch = event.detail;\n    if (batch && !batch.replacing) {\n      for (const slot of batch.added) {\n        for (const section of slot.querySelectorAll('.source-section[data-source-id]')) {\n          sections.push(section);\n          sectionObserver?.observe(section);\n        }\n        for (const host of slot.querySelectorAll('.source-text')) {\n          hosts.push(host);\n          if (hostObserver) hostObserver.observe(host);\n          else if (aq?.checked) activeHosts.add(host);\n        }\n      }\n      if (navigation?.open || contentsSearch?.value) refreshSearchableHeadings();\n      return;\n    }\n    geometryRevision += 1;\n    ({ hosts, sections } = readerSourceElements(document));\n    refreshSearchableHeadings();\n    refreshSourceLinks();\n    const previousSource = activeSource;\n    activeSource = null;\n    observeSections();\n    observeHosts();\n    selectSource(previousSource || sections[0]?.dataset.sourceId);\n    schedule();\n  };\n  document.addEventListener('care-source-pages-added', observeNewPages);\n  document.addEventListener('care-source-pages-changed', observeNewPages);\n\n  function measureHost(host, viewport) {\n    const hostRect = host.getBoundingClientRect();\n    if (hostRect.bottom \u003c viewport.top || hostRect.top > viewport.bottom) return;\n    const prior = measured.get(host);\n    const documentTop = window.scrollY + viewport.top;\n    const documentBottom = window.scrollY + viewport.bottom;\n    const buffer = window.innerHeight * 0.5;\n    if (prior && prior.revision === geometryRevision && prior.width === hostRect.width\n        && prior.top \u003c= documentTop + buffer && prior.bottom >= documentBottom - buffer) return;\n    let overlay = overlays.get(host);\n    if (!overlay) {\n      overlay = document.createElement('div');\n      overlay.className = 'aq-overlay';\n      overlay.setAttribute('aria-hidden', 'true');\n      host.append(overlay);\n      overlays.set(host, overlay);\n    }\n    const parentBounds = new Map();\n    const parentVisibility = new Map();\n    const filter = {\n      acceptNode(node) {\n        const parent = node.parentElement;\n        if (!parent || parent.closest(META_SELECTOR)) return 2;\n        let visible = parentVisibility.get(parent);\n        if (visible === undefined) {\n          const style = window.getComputedStyle(parent);\n          visible = style.display !== 'none' && style.visibility !== 'hidden' && !parent.closest('[hidden]');\n          parentVisibility.set(parent, visible);\n        }\n        if (!visible) return 2;\n        let rect = parentBounds.get(parent);\n        if (!rect) { rect = parent.getBoundingClientRect(); parentBounds.set(parent, rect); }\n        return rect.bottom >= viewport.top && rect.top \u003c= viewport.bottom ? 1 : 2;\n      },\n    };\n    const fragments = [];\n    for (const root of visibleTextRoots(host, viewport, overlay)) {\n      const walker = document.createTreeWalker(root, 4, filter);\n      for (let node = walker.nextNode(); node; node = walker.nextNode()) {\n        fragments.push(...measureTextNode(node, viewport, parentBounds.get(node.parentElement)));\n      }\n    }\n    const rows = [];\n    for (const fragment of fragments.sort((a, b) => a.top - b.top)) {\n      let row = rows.at(-1);\n      if (!row || Math.abs(row.top - fragment.top) > Math.max(1, Math.min(row.height, fragment.height) * 0.4)) {\n        row = { top: fragment.top, height: fragment.height, value: null };\n        rows.push(row);\n      }\n      const value = calculateAq(fragment.text);\n      if (value !== null) row.value = (row.value ?? 0) + value;\n    }\n    const labels = document.createDocumentFragment();\n    const border = Number.parseFloat(window.getComputedStyle(host).borderTopWidth) || 0;\n    for (const row of rows) {\n      const box = logicalAqLineBox(row, hostRect, host.offsetWidth, host.scrollTop, border);\n      const label = document.createElement('span');\n      label.className = 'aq-line';\n      label.textContent = row.value === null ? '\u2014' : `AQ ${row.value}`;\n      label.style.top = `${box.top}px`;\n      label.style.height = `${box.height}px`;\n      label.style.lineHeight = `${box.height}px`;\n      labels.append(label);\n    }\n    overlay.replaceChildren(labels);\n    measured.set(host, { top: documentTop, bottom: documentBottom, width: hostRect.width, revision: geometryRevision });\n  }\n\n  function update() {\n    frame = 0;\n    if (body.dataset.paginated !== 'true' && document.getElementById('source-document')?.dataset.pagesReady !== 'reading') {\n      const scrollable = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);\n      const progress = scrollable ? Math.max(0, Math.min(100, window.scrollY / scrollable * 100)) : 100;\n      document.querySelectorAll('.progress-fill').forEach(element => { element.style.width = `${progress}%`; });\n      document.querySelectorAll('[data-reading-progress]').forEach(element => { element.textContent = `${Math.round(progress)}%`; });\n    }\n    if (!aq?.checked) return;\n    const viewport = { top: -window.innerHeight, bottom: window.innerHeight * 2 };\n    for (const host of activeHosts) measureHost(host, viewport);\n  }\n  window.addEventListener('scroll', schedule, { passive: true });\n  window.addEventListener('resize', () => {\n    geometryRevision += 1;\n    observeSections();\n    observeHosts();\n    schedule();\n  }, { passive: true });\n  document.fonts?.ready?.then(() => { geometryRevision += 1; schedule(); });\n  schedule();\n}\n\nif (typeof document !== 'undefined' && typeof window !== 'undefined') initialiseSourceReader(document, window);\n\u003c/script>\u003c/body>\u003c/html>\n";
+const cleanSourceShell="\u003c!doctype html>\u003chtml lang=\"und\">\u003chead>\u003cmeta charset=\"utf-8\">\u003cmeta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\u003cmeta name=\"care-source-page\" content=\"original\">\u003ctitle>Source section \u00b7 Source pane | CARE Library\u003c/title>\u003cmeta name=\"description\" content=\"Read Source section in Source pane by . Download the complete und edition in plain text.\">\u003clink rel=\"canonical\" href=\"/pane/001-source-section/\">\u003cmeta name=\"robots\" content=\"index,follow\">\u003clink rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\u003cmeta property=\"og:type\" content=\"book\">\u003cmeta property=\"og:title\" content=\"Source section \u00b7 Source pane | CARE Library\">\u003cmeta property=\"og:description\" content=\"Read Source section in Source pane by . Download the complete und edition in plain text.\">\u003cmeta property=\"og:url\" content=\"/pane/001-source-section/\">\u003clink rel=\"alternate\" type=\"text/plain\" href=\"#download\">\u003cscript type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Chapter\",\"@id\":\"/pane/001-source-section/#source\",\"name\":\"Source section\",\"url\":\"/pane/001-source-section/\",\"identifier\":\"pane\",\"position\":1,\"inLanguage\":\"und\",\"isPartOf\":{\"@type\":\"Book\",\"@id\":\"/pane#book\",\"name\":\"Source pane\",\"url\":\"/pane\",\"author\":{\"@type\":\"Person\",\"name\":\"\"}}}\u003c/script>\u003cstyle>/* Studio manuscript surface */\n/* Mix tiny light and dark flecks directly into the surface. Shadow tones need\n   more dark opacity than light opacity for the grain to stay neutral. */\n.studio, .reader-studio-layout, .source-reader, .studio-picker-panel[data-picker-mode=\"studio\"] {\n  --writing-material-grain: url(\"data:image/svg+xml,\\\n%3Csvg xmlns='http://www.w3.org/2000/svg' width='192' height='192'%3E\\\n%3Cfilter id='grain' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E\\\n%3CfeTurbulence type='fractalNoise' baseFrequency='.91' numOctaves='1' seed='31' stitchTiles='stitch' result='noise'/%3E\\\n%3CfeColorMatrix in='noise' values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -.30 0 0 0 .15' result='shadow'/%3E\\\n%3CfeColorMatrix in='noise' values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  .038 0 0 0 -.019' result='light'/%3E\\\n%3CfeMerge%3E%3CfeMergeNode in='shadow'/%3E%3CfeMergeNode in='light'/%3E%3C/feMerge%3E\\\n%3CfeGaussianBlur stdDeviation='.28'/%3E\\\n%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23grain)'/%3E%3C/svg%3E\");\n  --writing-material-sheet-edge:\n    inset 0 1px 0 #d4e5e21b,\n    inset 0 -1px 0 #070c104a;\n  --writing-material-sheet-lift:\n    0 2px 3px #070a0e73,\n    0 1.05rem 2.6rem #05080b4d;\n  --writing-material-sheet-shadow: var(--writing-material-sheet-edge), var(--writing-material-sheet-lift);\n  --companion-control-finish: linear-gradient(165deg, #f0f4e40c, #f0f4e400 55%, #07100c18);\n  --companion-raised-edge: inset 0 1px #f1f4df2e, inset 0 -1px #080e135c, 0 1px 2px #060b0e55;\n  --companion-inset-edge: inset 0 1px 3px #080d1180, 0 1px #d4e5dc17;\n}\n\n/* The Studio manuscript and standalone source books paint from the same sheet. */\n.reader-studio-layout, .source-reader {\n  --ground: #131e1a;\n  --paper: #26302b;\n  --paper-ink: #efeee7;\n  --paper-rule: #bbd2c140;\n  --manuscript-finish: var(--writing-material-grain, none) 0 0 / 144px 144px var(--paper);\n}\n.source-reader {\n  --rule: #91b5a333;\n  --muted: #a8b9ab;\n  --serif: \"Iowan Old Style\", \"Palatino Linotype\", Palatino, Georgia, serif;\n  --sans: -apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif;\n  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;\n}\n.reader-studio-layout, body.source-reader::before {\n  background:\n    var(--writing-material-grain, none),\n    radial-gradient(ellipse at 16% -22%, #9bbdb11e, #9bbdb117 26%, #9bbdb10a 54%, #9bbdb103 74%, #9bbdb100 96%),\n    radial-gradient(ellipse at 101% 42%, #b6a6c617, #b6a6c611 25%, #b6a6c608 52%, #b6a6c602 72%, #b6a6c600 94%),\n    var(--ground);\n}\n.reader-studio-layout .reader-physical-pages .writing-a4-sheet,\n.source-reader :where(.reading-page, .reader-paper) {\n  border: 1px solid var(--rule);\n  border-radius: .22rem;\n  background: var(--manuscript-finish);\n  box-shadow: var(--writing-material-sheet-shadow);\n}\n.reader-studio-layout .reader-physical-pages .writing-a4-sheet,\n.source-reader :where(.reading-page .page-content) {\n  padding: calc(210mm * .08) calc(210mm * .10);\n}\n/* End studio manuscript surface */\n\n/* Reader controls and document flow for a standalone book. */\n:root {\n  color-scheme: dark;\n  --reader-line: #405247;\n  --reader-jade: #aac8b9;\n  --reader-jade-dark: #182923;\n  --reader-panel: #192820;\n  --reader-nav-width: clamp(19rem, 30vw, 25rem);\n  --reader-page-gutter: max(clamp(8px, 2.6vw, 36px), env(safe-area-inset-left), env(safe-area-inset-right));\n  --reader-page-top: calc(clamp(44px, 5vw, 55px) + env(safe-area-inset-top));\n  --reader-pane-gap: max(clamp(9px, 1.5vw, 16px), env(safe-area-inset-right));\n  --reader-pane-bottom: max(clamp(9px, 1.4vw, 15px), env(safe-area-inset-bottom));\n  --reader-line-height: 1.58;\n}\n\n* { box-sizing: border-box; }\nhtml { scroll-behavior: auto; scroll-padding-top: var(--reader-page-top); }\nbody.source-reader {\n  --reader-measure: 210mm;\n  --reader-sheet-height: 297mm;\n  --reader-canvas: var(--ground);\n  --reader-paper: var(--paper);\n  --reader-ink: var(--paper-ink);\n  --reader-muted: var(--muted);\n  --reader-faint: var(--muted);\n  --reader-rule: var(--rule);\n  --reader-ui-font: var(--sans);\n  --reader-serif: var(--serif);\n  --edition-display: Baskerville, \"Iowan Old Style\", Georgia, serif;\n  margin: 0;\n  isolation: isolate;\n  min-height: 100vh;\n  min-height: 100dvh;\n  background: var(--reader-canvas);\n  color: var(--reader-ink);\n  font: var(--reader-text-size, 1.19rem)/var(--reader-line-height) var(--serif);\n  text-rendering: optimizeLegibility;\n}\nbody.source-reader::before {\n  content: \"\";\n  position: fixed;\n  inset: 0;\n  z-index: -1;\n  pointer-events: none;\n}\nbody[data-reader-theme=\"blue\"] {\n  --ground: color-mix(in srgb, var(--care-source-pane-ground, #111219) 97%, var(--care-source-pane-ink, #ebe9e0));\n  --paper: color-mix(in srgb, var(--care-source-pane-paper, #11151b) 93%, var(--care-source-pane-ink, #ebe9e0));\n  --paper-ink: var(--care-source-pane-ink, #ebe9e0);\n  --reader-panel: #1c2732;\n  --reader-line: #435461;\n  --muted: #b0bdc5;\n  --reader-faint: #a5b3bd;\n  --rule: #bdcbd841;\n  --paper-rule: #bdcbd841;\n  --reader-jade: #bfcedf;\n}\nbody[data-reader-theme=\"paper\"] {\n  --ground: #53575a;\n  --paper: #f6f3eb;\n  --paper-ink: #232622;\n  --muted: #555e58;\n  --reader-faint: #59635e;\n  --rule: #79817b55;\n  --paper-rule: #79817b55;\n}\n.source-reader ::selection { background: #799e8c70; color: #fffdf6; }\n.source-reader a { color: inherit; text-decoration-color: #81998c80; text-underline-offset: .22em; }\n.source-reader a:hover { color: #c2dbcc; text-decoration-color: currentColor; }\n.source-reader[data-reader-theme=\"paper\"] :is(.reading-page, .reader-paper) a:hover { color: #334839; }\n.source-reader :is(button, input, select, summary, a) { -webkit-tap-highlight-color: transparent; }\n.source-reader :is(a, button, input, select, summary, [tabindex]):focus-visible {\n  outline: 2px solid #c1e0d0;\n  outline-offset: 4px;\n}\n.source-reader[data-reader-theme=\"paper\"] :is(.reading-page, .reader-paper) a:focus-visible { outline-color: #456454; }\n.source-reader button, .source-reader select { font: inherit; }\n.source-reader button { cursor: pointer; }\n.source-reader [hidden] { display: none !important; }\n.source-reader .sr-only {\n  position: absolute !important;\n  width: 1px;\n  height: 1px;\n  margin: -1px;\n  padding: 0;\n  overflow: hidden;\n  clip: rect(0, 0, 0, 0);\n  clip-path: inset(50%);\n  border: 0;\n  white-space: nowrap;\n}\n.source-reader summary { cursor: pointer; list-style: none; }\n.source-reader summary::-webkit-details-marker { display: none; }\n.source-reader button svg, .source-reader summary svg { display: block; flex-shrink: 0; }\n.source-reader .skip {\n  position: fixed;\n  z-index: 100;\n  top: -100px;\n  left: 24px;\n  padding: 8px 14px;\n  border: 1px solid var(--reader-jade);\n  border-radius: 5px;\n  background: var(--reader-panel);\n  font: 13px/1.5 var(--reader-ui-font);\n}\n.source-reader .skip:focus { top: 20px; }\n.reader-masthead {\n  position: fixed;\n  z-index: 4;\n  inset: 0 0 auto;\n  display: grid;\n  grid-template-columns: minmax(7rem, 1fr) minmax(0, 3fr) minmax(7rem, 1fr);\n  align-items: center;\n  min-height: 43px;\n  padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));\n  color: #e6e9e5;\n  font: 12px/1.4 var(--reader-ui-font);\n  pointer-events: none;\n}\n.reader-masthead::before {\n  content: \"\";\n  position: absolute;\n  z-index: -1;\n  inset: 0;\n  background: #202624f2;\n  border-bottom: 1px solid #d4ddd51c;\n}\n.source-reader:not([data-reader-masthead-pending]) .reader-book-identity,\n.source-reader:not([data-reader-masthead-pending]) .reader-masthead::before {\n  animation: reader-masthead-fade .45s ease-out 1.8s forwards;\n}\n@keyframes reader-masthead-fade { to { opacity: 0; } }\n.source-reader .reader-back-link {\n  justify-self: start;\n  padding: .34rem .55rem;\n  border: 1px solid #d3e2d52e;\n  border-radius: .45rem;\n  background: #252e2be8;\n  color: #dce7e0;\n  text-decoration: none;\n  pointer-events: auto;\n}\n.source-reader .reader-back-link::before { content: '\u2039'; margin-inline-end: .35em; }\n.source-reader .reader-back-link:is(:hover, :focus-visible) { color: #fff; }\n.reader-book-identity { display: grid; min-width: 0; text-align: center; }\n.reader-book-identity > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n[data-reader-title] { font-weight: 600; }\n[data-reader-edition] { color: #aebdb5; font-size: 10px; }\n.reader-page-controls {\n  position: fixed;\n  z-index: 4;\n  bottom: var(--reader-pane-bottom);\n  left: 50%;\n  transform: translateX(-50%);\n  display: flex;\n  align-items: center;\n  gap: 2px;\n  padding: 3px;\n  border: 1px solid #aebcb447;\n  border-radius: 9px;\n  background: #222a27f5;\n  box-shadow: 0 5px 18px #080c0b72;\n  color: #e6e9e5;\n  font: 12px/1 var(--reader-ui-font);\n  font-variant-numeric: tabular-nums;\n}\n.reader-page-controls button, .reader-page-controls select, .reader-page-controls input {\n  box-sizing: border-box;\n  min-width: 28px;\n  height: 29px;\n  padding: 0 5px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n}\n.reader-page-controls button:enabled:is(:hover,:focus-visible), .reader-page-controls select:is(:hover,:focus-visible) { background: #dcebe31a; }\n.reader-page-controls button:disabled { opacity: .32; cursor: default; }\n.reader-page-controls select { color-scheme: dark; }\n.reader-page-controls [data-reader-step], #reader-zoom-out, #reader-zoom-in { font-size: 17px; }\n.reader-page-count { display: flex; align-items: center; gap: 4px; white-space: nowrap; padding-inline: 2px; }\n.reader-page-count input { width: 3.8ch; min-width: 0; padding: 0 2px; text-align: center; background: #060e0b5c; }\n[data-reader-page-count] { color: #abb9b1; }\n.reader-dock-zoom { display: flex; align-items: center; gap: 2px; padding-inline-start: 4px; border-inline-start: 1px solid #aebcb435; }\n#reader-zoom-value { min-width: 42px; }\n.reader-page-controls [data-open-reader-downloads] { display: grid; place-items: center; }\n.reader-page-controls [data-open-reader-downloads] svg { inline-size: 16px; block-size: 16px; }\n\n.reader-document {\n  width: min(970px, calc(100% - 2 * var(--reader-page-gutter)));\n  position: relative;\n  margin: var(--reader-page-top) auto 4.5rem;\n  font-kerning: normal;\n  font-variant-ligatures: common-ligatures contextual;\n}\n.reader-paper {\n  width: min(100%, var(--reader-measure));\n  min-height: min(100dvh, var(--reader-sheet-height));\n  margin: 0 auto;\n  padding: min(8%, calc(var(--reader-measure) * .08)) min(10%, calc(var(--reader-measure) * .10));\n}\n.document-title {\n  display: grid;\n  justify-items: center;\n  align-content: center;\n  margin: 0 auto 4rem;\n  text-align: center;\n}\n.book-title { overflow-wrap: anywhere; }\n.source-section {\n  position: relative;\n  max-width: 66ch;\n  margin: 0 auto;\n  padding: 0;\n  scroll-margin-top: 42px;\n}\n.source-section + .source-section { margin-top: 76px; padding-top: 55px; border-top: 1px solid #a5b3b218; }\n.source-section-title a { text-decoration: none; }\n.source-section-title a:hover { text-decoration: underline; }\n.source-text {\n  position: relative;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  tab-size: 4;\n  orphans: 3;\n  widows: 3;\n}\n.source-text p { margin: 0; }\n.source-passage { position: relative; }\n.source-figure { margin: .7em auto 1em; text-align: center; }\n.source-text .source-figure img {\n  display: block;\n  margin-inline: auto;\n  max-width: 100%;\n  max-height: calc(var(--reader-sheet-height, 297mm) * .65);\n  height: auto;\n  object-fit: contain;\n}\n.source-inline-figure img {\n  display: inline-block;\n  width: auto;\n  height: auto;\n  max-inline-size: 2.5em;\n  max-block-size: 3em;\n  vertical-align: middle;\n}\n.source-locator { height: 0; margin: 0; }\n.source-notes details { margin: .5em 0 .5em .4em; }\n.source-notes ul { padding-inline-start: 1.4em; }\n.source-subheading {\n  margin: 1.5em 0 .5em;\n  font: 400 1.18em/1.25 var(--edition-display);\n  text-wrap: balance;\n  break-after: avoid;\n}\n:is(h1, h2).source-subheading { margin-block-start: 1.65em; font-size: 1.45em; }\nh3.source-subheading { font-size: 1.27em; }\n:is(h5, h6).source-subheading { font-size: 1.03em; font-style: italic; }\n.source-passage:first-child .source-subheading:first-child { margin-block-start: 0; }\n.source-text [id] { scroll-margin-top: 42px; }\n.source-text [data-passage-id] { position: relative; }\n.source-text :target { background: #a6cbb921; outline: 4px solid #a6cbb921; border-radius: 2px; }\n.source-text :is(img, video, svg) { max-width: 100%; height: auto; }\n.source-text :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; }\n.source-text table { max-width: 100%; border-collapse: collapse; font-size: .85em; }\n.source-text th, .source-text td { padding: .4em .6em; border: 1px solid var(--reader-line); overflow-wrap: anywhere; }\n.source-reader .unavailable { color: var(--reader-muted); font: 14px/1.8 var(--reader-ui-font); }\n\n/* These labels float in the document margins; toggles never move the text. */\n.source-reader .passage-marker {\n  position: absolute;\n  display: block;\n  top: 0;\n  right: calc(100% + 20px);\n  width: 36px;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: #95b2a5;\n  font: 500 .68rem/calc(var(--reader-text-size, 1.19rem) * var(--reader-line-height)) var(--edition-display);\n  font-variant-numeric: lining-nums tabular-nums;\n  text-align: right;\n  text-decoration: none;\n  white-space: nowrap;\n  user-select: none;\n  opacity: 0;\n  visibility: hidden;\n  pointer-events: none;\n}\n.passage-marker::before { content: attr(data-passage-number); }\nbody[data-passages=\"true\"] .passage-marker { opacity: .68; visibility: visible; pointer-events: auto; }\nbody[data-reader-theme=\"paper\"] .passage-marker { color: #4e6c5e; }\nbody[data-passages=\"true\"] [data-reader-passage-selected] {\n  background: color-mix(in srgb, var(--reader-jade) 17%, transparent);\n  box-shadow: -.12rem 0 color-mix(in srgb, var(--reader-jade) 65%, transparent);\n  border-radius: .18rem;\n}\n.source-reader .passage-marker[data-reader-passage]:is(:hover, [aria-pressed=\"true\"]) {\n  color: var(--reader-ink);\n  opacity: 1;\n}\n.aq-overlay {\n  position: absolute;\n  inset: 0 auto 0 calc(100% + 20px);\n  width: 38px;\n  color: #8faaa4;\n  font: 9px/1.5 ui-monospace, \"SFMono-Regular\", Menlo, monospace;\n  pointer-events: none;\n  user-select: none;\n  visibility: hidden;\n}\nbody[data-aq=\"true\"] .aq-overlay { visibility: visible; }\n.aq-line { position: absolute; right: 0; padding-left: 8px; border-left: 1px solid #aac8b92b; white-space: nowrap; }\n\n\n/* The native book measures the text on A4 first, then scales the sheet as a unit. */\n.reader-document:is([data-pages-ready=\"opening\"], [data-pages-ready=\"pending\"]) > [data-reader-source-flow] { display: none; }\n.reading-pages {\n  --reader-stack-width: max(100%, var(--slot-width, 0px));\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: clamp(10px, calc(24px * var(--page-scale, 1)), 30px);\n  width: var(--reader-stack-width);\n  margin-inline-start: max(calc((100% - var(--reader-stack-width)) / 2),\n    calc((100% - 100vw) / 2 + var(--reader-page-gutter)));\n  overflow-anchor: none;\n}\n.page-slot {\n  position: relative;\n  flex: none;\n  width: var(--slot-width);\n  height: var(--slot-height);\n  margin-inline: auto;\n  /* The unscaled A4 box must not make a fitted sheet horizontally scrollable. */\n  overflow: hidden;\n  overflow: clip;\n  border-radius: calc(.22rem * var(--page-scale, 1));\n  box-shadow: var(--writing-material-sheet-lift);\n}\n:where(.page-slot) > .reading-page { box-shadow: var(--writing-material-sheet-edge); }\n.reading-page {\n  --writing-default-size: var(--reader-text-size, 1.19rem);\n  position: absolute;\n  inset: 0 auto auto 0;\n  width: var(--reader-measure);\n  height: var(--reader-sheet-height);\n  margin: 0;\n  padding: 0;\n  color: var(--paper-ink);\n  text-align: start;\n  font-kerning: normal;\n  font-variant-ligatures: common-ligatures contextual;\n  transform: scale(var(--page-scale, 1));\n  transform-origin: top left;\n}\n.page-content {\n  box-sizing: border-box;\n  width: 100%;\n  height: 100%;\n  overflow: hidden;\n}\n.reading-page:is([data-page-kind=\"contents\"], [data-page-kind=\"text\"]) .page-content {\n  padding: calc(var(--reader-measure) * .085) calc(var(--reader-measure) * .125) calc(var(--reader-measure) * .10);\n}\n.reading-page .source-section { max-width: none; margin: 0; padding: 0; border: 0; }\n.reading-page .source-section + .source-section { margin-top: 1.75rem; }\n.source-chapter-number {\n  display: block;\n  margin: 0 0 .75rem;\n  color: var(--muted);\n  font: 640 .63rem/1.3 var(--mono);\n  letter-spacing: .08em;\n  text-transform: uppercase;\n}\n.passage-copy { white-space: normal; }\n.passage-copy p {\n  margin: 0;\n  text-indent: .95em;\n  text-align: justify;\n  text-align-last: start;\n  text-justify: auto;\n  -webkit-hyphens: auto;\n  hyphens: auto;\n  hyphenate-limit-chars: 7 3 3;\n  -webkit-hyphenate-limit-before: 3;\n  -webkit-hyphenate-limit-after: 3;\n  -webkit-hyphenate-limit-lines: 2;\n}\n.source-section-title ~ .source-text > .source-passage:nth-child(1 of .source-passage:not(.source-locator)) .passage-copy > p:first-child,\n.source-subheading + p { text-indent: 0; }\n.passage-copy p[data-continues-to] { text-align-last: justify; }\n.passage-copy p[data-continues-from] { text-indent: 0; }\n.passage-copy p.lineated {\n  margin: .35em 0 .8em;\n  white-space: pre-wrap;\n  text-align: start;\n  text-align-last: start;\n  text-indent: 0;\n  -webkit-hyphens: manual;\n  hyphens: manual;\n}\n.reading-page .source-passage { position:relative; }\n.reading-page .passage-marker { right: calc(100% + 16px); }\n/* Keep the same passage column throughout an edition with printed margin references. */\nbody[data-reader-citation-margin] .reading-page .passage-marker { right: calc(100% + 3.65rem); }\n.reading-page .aq-overlay { left:calc(100% + 12px); width:43px; font:9px/1.5 ui-monospace,monospace; }\n.page-number {\n  position: absolute;\n  inset-block-end: calc(var(--reader-measure) * .046);\n  inset-inline-end: calc(var(--reader-measure) * .125);\n  color: var(--muted);\n  font: .79rem/1 var(--serif);\n  font-variant-numeric: lining-nums tabular-nums;\n  user-select: none;\n}\n.reading-page .document-title[data-title-page] {\n  height: 100%;\n  width: 100%;\n  max-width: none;\n  margin: 0;\n  padding: 0;\n}\n.reader-paper > .document-contents { margin-bottom: 4rem; }\n.document-contents-list { margin: 0; padding: 0; list-style: none; }\n.document-contents-list li { margin: 0; padding: 0; }\n.document-contents-list a { text-decoration: none; }\n.toc-order { color: var(--muted); font-variant-numeric: tabular-nums; }\n.toc-title { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }\n.toc-page { min-width: 3ch; text-align: end; font-variant-numeric: lining-nums tabular-nums; }\n\n/* Shared book typography */\n.reader-studio-layout .reader-book-chapter-text {\n  font: 400 var(--writing-default-size, 1.19rem)/1.58 var(--serif);\n}\n.source-reader .reading-page { font: 400 var(--writing-default-size, 1.19rem)/1.53 var(--serif); }\n.reader-studio-layout[data-reader-book] .reader-book-title-page .reader-book-title,\n.source-reader .book-title {\n  min-block-size: 1.14em;\n  max-inline-size: 28rem;\n  margin: 0;\n  padding: .08em 0;\n  border: 0;\n  font: 540 clamp(1.7rem, calc(var(--reader-measure) * .044), 2.65rem)/1.14 var(--serif);\n  letter-spacing: -.025em;\n  text-wrap: balance;\n}\n.reader-studio-layout .folio .reader-book-author,\n.source-reader .book-author {\n  min-inline-size: 6rem;\n  min-block-size: 1.6em;\n  margin: .95rem 0 0;\n  color: var(--muted);\n  font: .98rem/1.6 var(--serif);\n}\n.reader-studio-layout[data-reader-book] .folio > .reader-book-heading {\n  display: block;\n  min-block-size: 1.25em;\n  margin: 0 0 1.55rem;\n  padding: 0;\n  border: 0;\n  font: 540 clamp(1.35rem, calc(var(--reader-measure) * .031), 2.15rem)/1.18 var(--serif);\n  letter-spacing: -.02em;\n}\n.reader-studio-layout .reader-book-contents-link {\n  display: grid;\n  grid-template-columns: 1.3rem minmax(0, 1fr) auto;\n  align-items: baseline;\n  gap: .6rem;\n  inline-size: 100%;\n  min-block-size: 2rem;\n  padding: .4rem 0;\n  border: 0;\n  border-radius: .15em;\n  background: transparent;\n  color: inherit;\n  font: 450 1.04rem/1.5 var(--serif);\n  text-align: start;\n}\n/* The compositor measures this opening space with the heading. Its sheet\n   decoration becomes the first child after the physical pages are fitted. */\n.reader-studio-layout[data-reader-book] .folio > :is(.reader-book-section-label, .reader-book-heading):first-child,\n.reader-studio-layout[data-reader-book] .folio > [data-book-pagination-pages] + :is(.reader-book-section-label, .reader-book-heading) {\n  margin-block-start: clamp(1.75rem, calc(var(--reader-measure) * .055), 2.75rem);\n}\n/* End shared book typography */\n\n.source-section-title {\n  position: relative;\n  margin: 0 0 1.55rem;\n  padding-block-end: 1.18rem;\n  font: 400 clamp(1.95rem, calc(var(--reader-measure) * .055), 2.95rem)/1.03 var(--edition-display);\n  letter-spacing: -.025em;\n  overflow-wrap: anywhere;\n  text-wrap: balance;\n}\n.source-section-title::after {\n  content: \"\";\n  position: absolute;\n  inset-block-end: 0;\n  inset-inline-start: 0;\n  inline-size: 2.3rem;\n  border-block-end: 1px solid var(--paper-rule);\n}\n.reading-page .page-content > .source-section:first-child > .source-section-title {\n  margin-block-start: calc(var(--reader-measure) * .075);\n}\n.source-heading-label {\n  display: block;\n  margin-block-end: .62rem;\n  color: var(--reader-muted);\n  font: 400 .81rem/1.4 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .105em;\n}\n.source-heading-title { display: block; }\n.source-section-opener > .source-section-heading {\n  margin: 0;\n  font: inherit;\n  letter-spacing: inherit;\n}\n.source-section-opener .source-section-heading + .source-section-heading { margin-block-start: .92rem; }\n.source-section-opener [data-heading-rank=\"book\"] {\n  color: var(--reader-muted);\n  font-size: .49em;\n  line-height: 1.17;\n  letter-spacing: 0;\n}\n.source-section-opener [data-heading-rank=\"book\"] .source-heading-label { margin-block-end: .15rem; }\n.source-section-opener :is([data-heading-rank=\"section\"], [data-heading-rank=\"subsection\"]):not(:first-child) {\n  font-size: .58em;\n  line-height: 1.15;\n  letter-spacing: -.01em;\n}\n.source-section-opener :is([data-heading-rank=\"section\"], [data-heading-rank=\"subsection\"]):not(:first-child) > span {\n  display: inline;\n}\n.source-section-opener :is([data-heading-rank=\"section\"], [data-heading-rank=\"subsection\"]):not(:first-child) > .source-heading-label {\n  margin-inline-end: .35em;\n}\n.source-section-opener .source-section-heading:not(:first-child) > .source-heading-label { margin-block-end: .28rem; }\n.source-edition-mark {\n  inline-size: fit-content;\n  max-inline-size: 100%;\n  margin-block: .72rem .85rem;\n  padding-inline-start: .62rem;\n  border-inline-start: 1px solid var(--paper-rule);\n  color: var(--reader-muted);\n  font: 500 .85rem/1.25 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .09em;\n}\n.source-section-title > .source-edition-mark { margin-block-end: 0; }\n.document-contents h2 {\n  margin: 0 0 1.05rem;\n  padding: 0 0 .95rem;\n  border-block-end: 1px solid var(--paper-rule);\n  font: 400 clamp(1.85rem, calc(var(--reader-measure) * .059), 3.05rem)/1.05 var(--edition-display);\n  letter-spacing: -.028em;\n  text-wrap: balance;\n}\n.reading-page .document-contents:not([data-contents-continuation]) > h2 {\n  margin-block-start: calc(var(--reader-measure) * .042);\n}\n.document-contents[data-contents-continuation] h2 {\n  margin-block-end: .9rem;\n  padding-block-end: .65rem;\n  color: var(--reader-muted);\n  font: 400 .9rem/1.4 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .09em;\n}\n.document-contents-list a,\n.document-contents-list .toc-heading:not(:has(a)) {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: .3rem .8rem;\n  align-items: baseline;\n  padding-block: .36rem;\n  font: 400 1.05rem/1.33 var(--serif);\n  text-align: start;\n}\n.document-contents-list a:hover .toc-title { text-decoration: underline; text-decoration-thickness: 1px; }\n.document-contents-list .toc-heading {\n  margin-block-start: .9rem;\n  color: var(--reader-muted);\n}\n.document-contents-list .toc-heading a,\n.document-contents-list .toc-heading:not(:has(a)) {\n  font: 400 1.12rem/1.22 var(--edition-display);\n}\n.document-contents-list .toc-heading .toc-title { color: var(--reader-ink); }\n.document-contents-list .toc-heading[data-toc-depth=\"0\"] .toc-title { font-size: 1.22rem; }\n.document-contents-list .toc-heading:first-child,\n.document-contents-list .toc-heading + .toc-heading { margin-block-start: 0; }\n.document-contents-list [data-toc-depth=\"1\"] { padding-inline-start: .85rem; }\n.document-contents-list [data-toc-depth=\"2\"] { padding-inline-start: 1.7rem; }\n.document-contents-list [data-toc-depth=\"3\"] { padding-inline-start: 2.55rem; }\n.document-contents-list a:has(.toc-label),\n.document-contents-list .toc-heading:not(:has(a)):has(.toc-label) {\n  grid-template-columns: minmax(1.4rem, max-content) minmax(0, 1fr) auto;\n}\n.document-contents-list .toc-heading a:has(.toc-label) {\n  grid-template-columns: 5.25rem minmax(0, 1fr) auto;\n}\n.toc-label {\n  color: var(--reader-muted);\n  font-size: .76em;\n  font-variant-caps: all-small-caps;\n  font-variant-numeric: lining-nums tabular-nums;\n  letter-spacing: .045em;\n}\n.toc-page { color: var(--reader-muted); font-size: .83em; }\n.toc-edition-mark {\n  display: block;\n  margin-block-start: .08rem;\n  color: var(--reader-muted);\n  font: 500 .73rem/1.15 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .065em;\n}\n.source-reader :is(.toc-order, .contents-number) { display: none; }\n\n.source-reader .source-section + .source-section[data-reading-flow] {\n  margin-block-start: 0;\n  padding-block-start: 0;\n  border-block-start: 0;\n}\n.source-flow-marker {\n  position: absolute;\n  inset-inline-end: calc(100% + .5rem);\n  inline-size: 4rem;\n  color: var(--reader-muted);\n  font: 450 .69rem/1.9rem var(--serif);\n  font-variant-numeric: tabular-nums;\n  text-decoration: none;\n  text-align: end;\n  white-space: nowrap;\n}\n.source-flow-marker:hover, .source-flow-marker:focus-visible { text-decoration: underline; }\n.toc-context {\n  margin-inline-start: .35em;\n  color: var(--reader-muted);\n  font-size: .78em;\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n.toc-part { white-space: normal; }\n/* Reserve the outer edge for optional passage numbers on a reference line. */\nbody[data-passages=\"true\"] .reader-paper .source-flow-marker + .source-text > .source-passage:first-of-type > .passage-marker {\n  right: calc(100% + 3.65rem);\n  width: 3ch;\n}\n.toc-group { display: block; margin-block: .65em .2em; font-weight: 600; }\n.source-reader .document-contents[data-flow-index] .document-contents-list {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));\n  column-gap: 1.5rem;\n}\n.source-reader .document-contents[data-flow-index] li > a {\n  min-block-size: 0;\n  padding-block: .24em;\n  font-size: .91rem;\n  line-height: 1.4;\n}\n@media (max-width: 700px) {\n  .reader-paper .source-flow-marker {\n    position: static;\n    float: inline-start;\n    inline-size: auto;\n    margin-inline-end: .5rem;\n  }\n}\n\n\n.control-row { display: flex; align-items: center; justify-content: space-between; gap: .55rem; min-height: 34px; padding: 2px 0; }\n.control-label { min-width: 0; color: #d6dbd5; font-size: 12px; line-height: 1.55; }\n.control-label small { display: block; margin-top: 2px; color: var(--reader-faint); font-size: 10px; line-height: 1.5; }\n.control-note { margin: 6px 0 0; color: #99a9a3; font: 10px/1.7 var(--reader-ui-font); }\n.text-size-control { display: flex; flex: 0 1 170px; min-width: 0; align-items: center; gap: 7px; color: #a8bcb0; }\n.text-size-control > span:first-child { font: 11px/1 var(--reader-serif); }\n.text-size-control > span:nth-last-child(2) { font: 18px/1 var(--reader-serif); }\n.text-size-control output { min-width: 31px; color: #a4b7aa; font: 9px/1.4 var(--reader-ui-font); text-align: right; white-space: nowrap; }\n.text-size-control input[type=\"range\"] { flex: 1; width: 64px; min-width: 38px; height: 24px; margin: 0; background: transparent; accent-color: #aac8b9; cursor: pointer; }\n.control-row select {\n  max-width: 160px;\n  min-height: 31px;\n  padding: 4px 24px 4px 9px;\n  border: 1px solid #55675f80;\n  border-radius: 5px;\n  background: var(--library-input);\n  box-shadow: var(--companion-inset-edge);\n  color: var(--library-ink);\n  font: 11px/1.4 var(--reader-ui-font);\n  cursor: pointer;\n}\n.switch-control {\n  position: relative;\n  display: inline-flex;\n  flex: 0 0 auto;\n  width: 36px;\n  height: 21px;\n  margin: 0;\n  padding: 0;\n  appearance: none;\n  border: 1px solid #60716980;\n  border-radius: 20px;\n  background: var(--reader-line);\n  vertical-align: middle;\n  cursor: pointer;\n}\n.switch-control::after {\n  content: \"\";\n  position: absolute;\n  top: 3px;\n  left: 3px;\n  width: 13px;\n  height: 13px;\n  border-radius: 50%;\n  background: #a4b0b0;\n  transition: transform 140ms ease, background 140ms ease;\n}\n.switch-control:is(:checked, [aria-checked=\"true\"]), .switch-control:has(input:checked) { border-color: #93b6a5; background: #789d8c; }\n.switch-control:is(:checked, [aria-checked=\"true\"])::after, .switch-control:has(input:checked)::after { transform: translateX(15px); background: #eff1e9; }\n.switch-control input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }\n.switch-control:has(input:focus-visible) { outline: 2px solid #c1e0d0; outline-offset: 4px; }\n.mark-controls { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .9rem; }\n.mark-controls .control-row { cursor: pointer; }\n.panel-divider { height: 1px; margin: .45rem 0; border: 0; background: #9caeaa24; }\n.panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: .55rem; }\n.panel-actions a, .download-links a {\n  display: flex;\n  align-items: center;\n  gap: .45rem;\n  min-height: 2.05rem;\n  padding: .35rem .55rem;\n  border: 1px solid var(--library-border);\n  border-radius: .5rem;\n  background: var(--companion-control-finish), var(--library-row);\n  box-shadow: var(--companion-raised-edge);\n  color: var(--library-ink);\n  font: 620 .76rem/1.25 var(--reader-ui-font);\n  text-decoration: none;\n}\n.panel-actions .open-care-action {\n  min-height: 2.75rem;\n  padding: .45rem .65rem;\n  border-radius: .66rem;\n  background-color: var(--library-control);\n  font-size: .81rem;\n}\n.open-care-action svg { width: 1.18rem; height: 1.18rem; fill: var(--library-accent); }\n.panel-actions a:hover, .download-links a:hover { border-color: var(--library-accent); background-color: var(--library-active); color: var(--library-ink); }\n.download-links { display: flex; flex-wrap: wrap; gap: .4rem; margin: .56rem 0 0; }\n.download-links a { justify-content: center; flex: 1; }\n.edition-note { margin: 12px 0 0; color: var(--reader-faint); font: 10px/1.75 var(--reader-ui-font); overflow-wrap: anywhere; }\n.edition-note p { margin: 7px 0; }\n.edition-note summary { color: #abbfb3; }\n.edition-note a { color: #b7c9bd; }\n\n.reading-page[data-page-kind=\"title\"] > .page-number { visibility: hidden; }\n.document-contents h2 a { text-decoration: none; }\n.document-contents h2 a:hover { text-decoration: underline; text-decoration-thickness: 1px; }\n\n/* Companion palette and control geometry from the native Reader Librarian. */\n:is(.reader-navigation, .reader-library-launcher) {\n  --library-glass: #2c4036;\n  --library-floor: #1b2923;\n  --library-well: #17251e;\n  --library-input: #1d3025;\n  --library-control: #304337;\n  --library-row: #283b2f;\n  --library-active: #3b5847;\n  --library-accent: #a8d9c1;\n  --library-rule: #91b5a333;\n  --library-border: #99baa34f;\n  --library-muted: #a8b9ab;\n  --library-ink: #f0eee2;\n}\n.reader-navigation {\n  position: fixed;\n  z-index: 50;\n  inset: 0;\n  pointer-events: none;\n  font: 13px/1.5 var(--reader-ui-font);\n}\nbody[data-reader-theme=\"blue\"] :is(.reader-navigation, .reader-library-launcher) {\n  --library-glass: #344451;\n  --library-floor: #202b35;\n  --library-well: #1a252e;\n  --library-input: #22333e;\n  --library-control: #354957;\n  --library-row: #2d3f4b;\n  --library-active: #415b6c;\n  --library-accent: #bfd5e5;\n  --library-rule: #9bb4c53d;\n  --library-border: #a4bac94f;\n  --library-muted: #b1bfc8;\n}\n.reader-fab {\n  position: absolute;\n  right: var(--reader-pane-gap);\n  bottom: var(--reader-pane-bottom);\n  display: grid;\n  place-items: center;\n  width: 36px;\n  height: 36px;\n  border: 1px solid color-mix(in srgb, var(--library-accent) 38%, transparent);\n  border-radius: .62rem;\n  background: var(--writing-material-grain) 0 0 / 144px 144px,\n    linear-gradient(155deg, var(--library-glass), var(--library-well));\n  color: var(--library-accent);\n  box-shadow: inset 0 1px #d4e5d91b, 0 .35rem 1rem #050d0873;\n  opacity: .48;\n  pointer-events: auto;\n  transition: opacity .5s ease, color .25s, border-color .25s;\n}\n.reader-fab svg { width: 17px; height: 17px; fill: currentColor; }\n.reader-library-launcher {\n  position: fixed;\n  z-index: 51;\n  bottom: calc(var(--reader-pane-bottom) + 43px);\n  padding: 0;\n  opacity: .72;\n}\n.reader-library-launcher svg {\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.45;\n  stroke-linejoin: round;\n  stroke-linecap: round;\n}\n.reader-library-launcher[aria-expanded=\"true\"] { opacity: 1; }\n.reader-navigation[open] > .reader-fab,\n.reader-navigation[data-library-near] > .reader-fab,\n.reader-fab:is(:hover, :focus-visible) {\n  opacity: 1;\n  color: var(--library-accent);\n  border-color: var(--library-accent);\n}\n.contents-panel {\n  position: absolute;\n  contain: layout;\n  right: var(--reader-pane-gap);\n  bottom: calc(var(--reader-pane-bottom) + 45px);\n  display: flex;\n  flex-direction: column;\n  width: var(--reader-nav-width);\n  max-width: calc(100vw - 32px);\n  max-height: min(630px, calc(100vh - 84px));\n  max-height: min(630px, calc(100dvh - 84px));\n  padding: clamp(.75rem, 1.15vw, 1rem);\n  overflow: hidden;\n  overscroll-behavior: contain;\n  border: 1px solid var(--library-border);\n  border-radius: 1.05rem;\n  background: var(--writing-material-grain) 0 0 / 144px 144px,\n    radial-gradient(ellipse at 96% 0%, #bbd2c110, transparent 62%),\n    linear-gradient(145deg, var(--library-glass), var(--library-floor) 85%);\n  color: var(--library-ink);\n  box-shadow: inset 0 1px #e4edda36, inset 0 -1px #08120b70, 0 2px 4px #050b0880, 0 .8rem 2.6rem #060d0985;\n  pointer-events: auto;\n}\n.reader-navigation:not([open]) > .contents-panel { display: none; }\n@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine) {\n  .reader-navigation[data-library-launcher-visible] .contents-panel {\n    bottom: calc(var(--reader-pane-bottom) + 86px);\n    max-height: min(630px, calc(100dvh - 125px));\n  }\n}\n.nav-head {\n  display: flex;\n  flex: none;\n  align-items: center;\n  justify-content: space-between;\n  gap: .45rem;\n  padding: .1rem .34rem;\n  margin-bottom: .56rem;\n}\n.nav-head > :is(span,h2) {\n  margin: .1rem 0;\n  color: var(--library-ink);\n  font: 600 1.2rem/1.13 \"Iowan Old Style\", \"Palatino Linotype\", Palatino, Georgia, serif;\n  letter-spacing: -.02em;\n}\n.contents-panel [data-reader-library-destination] {\n  --accent: var(--library-accent);\n  --ink: var(--library-ink);\n  --muted: var(--library-muted);\n  --research-rule: var(--library-rule);\n  --research-control: var(--library-control);\n  --wash: var(--library-active);\n  margin-block: 0 .68rem;\n}\n.contents-panel [data-reader-library-destination] svg {\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.5;\n  stroke-linecap: round;\n  stroke-linejoin: round;\n}\n.panel-close, .nav-tabs button, .reader-zoom button {\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--library-muted);\n}\n.panel-close {\n  display: grid;\n  place-items: center;\n  flex: none;\n  inline-size: 44px;\n  block-size: 44px;\n  padding: 0;\n  user-select: none;\n  border-color: var(--library-rule);\n  border-radius: 50%;\n  background: var(--companion-control-finish), var(--library-input);\n  color: var(--library-ink);\n  box-shadow: var(--companion-raised-edge);\n}\n.panel-close svg { width: 1.1rem; height: 1.1rem; pointer-events: none; }\n.panel-close:focus-visible { outline-offset: 2px; }\n.nav-tabs {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  flex: none;\n  gap: .16rem;\n  padding: .2rem;\n  border: 1px solid var(--library-border);\n  border-radius: .72rem;\n  background: var(--library-well);\n  box-shadow: var(--companion-inset-edge);\n}\n.nav-tabs button {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: .3rem;\n  min-width: 0;\n  min-height: 1.85rem;\n  padding: .18rem .1rem;\n  border-radius: .5rem;\n  font: 620 .75rem/1.15 var(--reader-ui-font);\n}\n.nav-tabs svg { width: .9rem; height: .9rem; }\n.nav-tabs button[aria-selected=\"true\"] {\n  color: #eaf2e8;\n  border-color: color-mix(in srgb, var(--library-accent) 53%, var(--library-well));\n  background: var(--companion-control-finish), var(--library-active);\n  box-shadow: var(--companion-raised-edge);\n}\n.panel-close:hover, .nav-tabs button:hover, .reader-zoom button:hover { border-color: var(--library-border); color: var(--library-ink); }\n.contents-search { display: block; flex: none; margin: .56rem 0 .12rem; }\n.contents-search input {\n  width: 100%;\n  height: 2.4rem;\n  padding: .45rem .62rem;\n  border: 1px solid var(--library-rule);\n  border-radius: .62rem;\n  background: var(--library-input);\n  box-shadow: var(--companion-inset-edge);\n  color: var(--library-ink);\n  font: .81rem/1.4 var(--reader-ui-font);\n}\n.contents-search input::placeholder { color: var(--library-muted); }\n.contents-panel [data-nav-panel] { display: flex; flex: 1 1 auto; min-height: 0; flex-direction: column; }\n.contents-list, .page-thumbnails, .tools-panel {\n  flex: 1 1 auto;\n  min-height: 0;\n  margin: 0;\n  overflow: auto;\n  overscroll-behavior: contain;\n  scrollbar-color: #708d7a73 transparent;\n  scrollbar-width: thin;\n}\n.contents-list { list-style: none; padding: .4rem .1rem; }\n.contents-row + .contents-row { margin-top: .26rem; }\n.contents-link {\n  display: flex;\n  align-items: baseline;\n  gap: .65rem;\n  min-height: 2.05rem;\n  padding: .44rem .58rem;\n  border: 1px solid var(--library-rule);\n  border-radius: .5rem;\n  background: var(--companion-control-finish), var(--library-row);\n  box-shadow: inset 0 1px #e8eedf14;\n  text-decoration: none;\n  color: var(--library-ink);\n  font: 500 .84rem/1.4 var(--reader-ui-font);\n  overflow-wrap: anywhere;\n}\n.contents-number { flex: 0 0 2ch; color: var(--library-accent); font: .68rem/1.5 ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }\n.contents-edition-mark {\n  display: block;\n  margin-block-start: .13rem;\n  color: var(--library-muted);\n  font: 500 .7rem/1.25 var(--reader-ui-font);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .055em;\n}\n.contents-link:hover, .contents-link[aria-current]:not([aria-current=\"false\"]) {\n  background-color: var(--library-active);\n  border-color: var(--library-border);\n  color: var(--library-ink);\n}\n.contents-link[aria-current]:not([aria-current=\"false\"]) { box-shadow: inset 2px 0 var(--library-accent); }\n.contents-panel .contents-link:focus-visible { outline-offset: -2px; }\n.document-contents-list a:focus-visible { outline-offset: 0; }\n.empty-contents { margin: 12px 4px; color: var(--reader-muted); }\n.tools-panel { padding: 6px 3px 14px; }\n.download-section > .control-label { margin: 0; }\n.download-languages, .download-axioms { margin-block-start: .7rem; }\n.download-edition { margin-block-start: .6rem; padding-block-start: .5rem; border-top: 1px solid var(--library-border); }\n.download-edition > strong { font-weight: 600; }\n\n\n.page-thumbnails {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  align-content: start;\n  align-items: start;\n  gap: 16px 6px;\n  padding: 12px 2px;\n}\n.page-thumbnail { display: grid; justify-items: center; min-width: 0; color: var(--reader-muted); text-decoration: none; }\n.page-preview {\n  max-width: 100%;\n  border: 1px solid var(--reader-rule);\n  border-radius: 3px;\n  background: var(--reader-paper);\n  box-shadow: 0 1px 2px #07100a88, 0 3px 8px #07100a48;\n}\n.mini-page { position: relative; display: block; width: 110px; max-width: 100%; aspect-ratio: 210 / 297; overflow: hidden; border-radius: 2px; background: var(--writing-material-grain, none) 0 0 / 144px 144px var(--paper); }\n.mini-page > .reading-page.thumbnail-sheet { transform: scale(var(--thumbnail-scale, .130952)); transform-origin: top left; box-shadow: none; pointer-events: none; }\n.thumbnail-label { margin-top: 5px; color: var(--reader-faint); font: 10px/1.45 var(--reader-ui-font); font-variant-numeric: tabular-nums; }\n.page-thumbnail:hover .page-preview, .page-thumbnail[aria-current=\"page\"] .page-preview { border-color: #b2d5b7; }\n.page-thumbnail[aria-current=\"page\"] .page-preview { outline: 1px solid #b2d5b747; outline-offset: 2px; }\n.page-thumbnail[aria-current=\"page\"] .thumbnail-label { color: var(--reader-ink); }\n.contents-panel .page-thumbnail:focus-visible { outline-offset: 0; }\n.reader-progress { display: flex; flex: none; gap: 10px; align-items: center; padding: 9px 3px 0; border-top: 1px solid #a1b99926; }\n.progress-track { flex: 1; height: 2px; background: #c2d7be20; }\n.progress-fill { display: block; height: 100%; max-width: 100%; background: #a1c3a8; }\n.progress-label { color: var(--reader-faint); font: 10px/1.5 var(--reader-ui-font); font-variant-numeric: tabular-nums; }\n\n@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {\n  html { overscroll-behavior-x: contain; }\n  .reader-masthead { grid-template-columns: minmax(5rem, 1fr) minmax(0, 3fr) minmax(2rem, 1fr); }\n  .reader-paper { min-height: calc(100dvh - 44px); padding: 43px clamp(18px, 5vw, 35px) 72px; }\n  .document-title { margin-bottom: 45px; }\n  .source-section, .source-text [id] { scroll-margin-top: 26px; }\n  .reader-navigation[open]::before {\n    content: \"\";\n    position: fixed;\n    inset: 0;\n    background: #07110d59;\n    backdrop-filter: blur(7px);\n    -webkit-backdrop-filter: blur(7px);\n    pointer-events: auto;\n    touch-action: none;\n  }\n  .contents-panel {\n    inset: max(10px, env(safe-area-inset-top)) auto max(10px, env(safe-area-inset-bottom)) max(9px, env(safe-area-inset-left));\n    width: min(350px, calc(100% - 45px - env(safe-area-inset-left)));\n    height: auto;\n    max-width: none;\n    max-height: none;\n    padding: 12px 15px;\n    box-shadow: var(--writing-material-sheet-shadow), 10px 0 45px #05100b4a;\n    animation: reader-drawer-in .2s ease-out;\n  }\n  .nav-tabs button { min-height: 38px; }\n  .contents-search input { height: 39px; font-size: 16px; }\n  .contents-link { min-height: 44px; font-size: 16px; }\n  .control-row { min-height: 42px; }\n  .control-row select { max-width: 55%; min-height: 36px; }\n  .tools-panel { padding-inline: 2px; }\n}\n@media (hover: none) and (pointer: coarse) and (max-width: 700px),\n       (hover: none) and (pointer: coarse) and (max-height: 500px) {\n  .reader-navigation[open] > .reader-fab { visibility: hidden; }\n  .reader-dock-zoom button { display: none; }\n}\n@media (max-width: 450px) {\n  .reader-page-controls { left: max(8px, env(safe-area-inset-left)); transform: none; gap: 1px; }\n  .reader-page-controls button, .reader-page-controls input, .reader-page-controls select { padding-inline: 3px; }\n  .reader-page-controls button, .reader-page-controls select { min-width: 25px; height: 31px; }\n  .reader-dock-zoom { gap: 1px; }\n  #reader-zoom-fit { width: 53px; }\n}\n@media (max-width: 375px) {\n  #reader-zoom-value { display: none; }\n}\n@media (max-width: 310px) {\n  #reader-zoom-out, #reader-zoom-in { display: none; }\n}\n@media (pointer: coarse) {\n  .reader-page-controls :is(button, input, select) { block-size: 38px; }\n}\n@keyframes reader-drawer-in { from { opacity: .7; transform: translateX(-18px); } }\n@media (max-width: 359px) {\n  .contents-panel { padding-inline: 10px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  html { scroll-behavior: auto; }\n  .source-reader:not([data-reader-masthead-pending]) .reader-book-identity,\n  .source-reader:not([data-reader-masthead-pending]) .reader-masthead::before { animation-duration: 1ms; }\n  .contents-panel { animation: none; }\n  .reader-fab, .switch-control::after { transition: none; }\n}\n@media print {\n  :root { color-scheme: light; }\n  body.source-reader {\n    --paper: white;\n    --paper-ink: #111;\n    --muted: #555;\n    --reader-faint: #555;\n    background: white;\n    color: var(--paper-ink);\n  }\n  body.source-reader::before, .reader-navigation, .reader-library-launcher, .care-reference-library-companion,\n  .reader-masthead, .reader-page-controls, .skip, .passage-marker, .aq-overlay { display: none !important; }\n  .reader-document { width: 100%; max-width: none; margin: 0; inset-inline-start: 0; }\n  .reader-paper { min-height: 0; padding: 0; border: 0; background: white; box-shadow: none; }\n  .reading-pages { display: block; width: 100%; margin-inline-start: 0; }\n  .page-slot { width: 210mm !important; height: 297mm !important; margin: 0 !important; overflow: visible; border-radius: 0; box-shadow: none; break-after: page; }\n  .reading-page { position: relative; transform: none; border: 0; background: white; box-shadow: none; }\n  .book-title, .book-author, .source-section-title, .source-subheading, .source-reader a { color: #111; }\n  .source-reader a { text-decoration: none; }\n  .source-reader .reader-back-link { display: none; }\n  .document-title { margin-bottom: 30pt; }\n  .source-section-title { break-after: avoid; }\n}\n.source-note-ref { font-size: .72em; vertical-align: super; line-height: 0; text-decoration: none; }\n.source-note-ref:hover, .source-note-ref:focus-visible { text-decoration: underline; }\n.transcription-gap { color: var(--reader-muted); font-size: .88em; }\n.passage-copy .source-list-statement {\n  padding-inline-start: 2.8em;\n  margin-block: .42em;\n  text-indent: 0;\n}\n.source-item-number {\n  display: inline-block;\n  width: 2.55em;\n  margin-inline-start: -2.8em;\n  color: var(--muted, currentColor);\n  font-size: .92em;\n  font-variant-numeric: lining-nums tabular-nums;\n}\n.source-list-rubric, .source-list-unit, .source-list-proof {\n  break-after: avoid;\n  text-align: start;\n  font-family: inherit;\n}\n.source-list-rubric {\n  margin: 1.3em 0 .6em;\n  padding-top: .55em;\n  border-top: 1px solid currentColor;\n  font-size: .94em;\n  letter-spacing: .08em;\n}\n.source-list-unit { margin: 1.15em 0 .4em; font-size: .98em; letter-spacing: .045em; }\n.source-list-proof { margin: .65em 0 .2em; font-weight: normal; font-style: italic; font-size: .82em; }\n.passage-copy .source-quotation { margin: .6em 0 .6em 1.4em; padding: 0; }\n.passage-copy .source-quotation p { text-indent: 0; }\n\nsup.care-source-note-ref {font:600 .64em/0 system-ui,sans-serif;vertical-align:super;margin-inline-start:.14em;color:var(--beautiful-muted,currentColor);font-variant-numeric:tabular-nums;}\n.care-source-endnotes {font-size:.86em;line-height:1.62;overflow-wrap:anywhere;}\n.care-source-endnotes>.care-endnote-heading {margin:2.25em 0 .85em;padding-top:.8em;border-top:1px solid color-mix(in srgb,currentColor 21%,transparent);font-size:1em;font-weight:600;line-height:1.3;letter-spacing:.025em;}\n.care-source-endnotes>.care-endnote-list {margin:0;padding-inline-start:2.5em;list-style:decimal outside;}\n.care-endnote-list>li {margin:0 0 .8em;padding-inline-start:.35em;}\n.care-endnote-list>li::marker {color:color-mix(in srgb,currentColor 70%,transparent);font-variant-numeric:tabular-nums;}\n.care-source-endnotes>.care-endnote-continuation {margin-inline-start:2.85em;margin-block-end:.8em;}\n.care-source-endnotes :is(li,.care-endnote-preface,.care-endnote-continuation)>p {text-indent:0;margin-block:0 .55em;}\n.care-source-endnotes :is(li,.care-endnote-preface,.care-endnote-continuation) p:last-child {margin-block-end:0;}\n.care-source-endnotes>.care-endnote-preface {margin-block-end:.8em;}\n.care-source-note-ref>a,.care-endnote-list>li>.care-endnote-return {color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 45%,transparent);text-underline-offset:.2em;}\n.care-source-note-ref>a:hover,.care-endnote-list>li>.care-endnote-return:hover {text-decoration-color:currentColor;}\n.care-source-note-ref>a:focus-visible,.care-endnote-list>li>.care-endnote-return:focus-visible {outline:1px solid currentColor;outline-offset:3px;border-radius:2px;}\n.care-endnote-list>li:has(>.care-endnote-return) {position:relative;}\n.care-endnote-list>li:has(>.care-endnote-return)::marker {content:\"\";}\n.care-endnote-list>li>.care-endnote-return {position:absolute;inset-block-start:0;inset-inline-end:100%;margin-inline-end:.25em;white-space:nowrap;color:color-mix(in srgb,currentColor 76%,transparent);font-variant-numeric:tabular-nums;}\n.librarian-library {\n  display: flex;\n  align-items: center;\n  flex: none;\n  gap: .62rem;\n  inline-size: 100%;\n  min-block-size: 2.85rem;\n  padding: .54rem .6rem;\n  border: 1px solid var(--research-rule);\n  border-radius: .72rem;\n  color: var(--ink);\n  text-align: start;\n  box-shadow: var(--companion-raised-edge);\n}\n.librarian-library {\n  background: var(--companion-control-finish), color-mix(in srgb, var(--accent) 8%, var(--research-control));\n}\n.librarian-library > span { display: grid; gap: .13rem; flex: 1; min-inline-size: 0; }\n.librarian-library strong { font-size: .76rem; font-weight: 650; }\n.librarian-library small { font-size: .65rem; font-weight: 400; color: var(--muted); }\n.librarian-library-book { inline-size: 1.18rem; block-size: 1.18rem; color: var(--accent); }\n.librarian-library > .icon:last-child { inline-size: .9rem; block-size: .9rem; color: var(--muted); }\n.librarian-library:is(:hover, :focus-visible) { border-color: var(--accent); background: var(--companion-control-finish), var(--wash); }\n\u003c/style>\u003cnoscript>\u003cstyle>.js-control,.reader-progress,.nav-tabs,.contents-search,.panel-close{display:none!important}.source-reader #reader-panel-tools[hidden]{display:block!important}.source-reader .contents-panel{overflow:auto}[data-reader-opening]{margin-bottom:1.5rem}[data-reader-opening] .page-slot{width:min(100%,168mm);height:auto;aspect-ratio:210/297;container-type:inline-size}[data-reader-opening] .reading-page{width:100%!important;height:100%!important;transform:none}[data-reader-opening] .page-content{padding:8% 10%}[data-reader-opening] .document-title[data-title-page]{padding:0}[data-reader-opening] .book-title{max-width:56.45cqw;font-size:4.4cqw}[data-reader-opening] .book-author{font-size:1.976cqw;margin-top:1.915cqw}\u003c/style>\u003c/noscript>\u003c/head>\u003cbody class=\"source-reader\" data-reader-theme=\"paper\" data-passages=\"false\" data-aq=\"false\" data-nav-open=\"false\">\u003ca class=\"skip\" href=\"#source-text\">Skip to text\u003c/a>\u003cheader class=\"reader-masthead\" lang=\"en\">\n  \u003ca class=\"reader-back-link\" data-reader-back href=\"/library.html\">Back to Library\u003c/a>\n  \u003cdiv class=\"reader-book-identity\">\u003cspan data-reader-title>\u003c/span>\u003cspan data-reader-edition hidden>\u003c/span>\u003c/div>\n\u003c/header>\n\u003cdiv class=\"reader-page-controls js-control\" role=\"group\" aria-label=\"Reader controls\" hidden>\n  \u003cbutton type=\"button\" data-reader-step=\"-1\" title=\"Previous page\" aria-label=\"Previous page\" disabled>\u003cspan aria-hidden=\"true\">\u2039\u003c/span>\u003c/button>\n  \u003clabel class=\"reader-page-count\">\u003cspan class=\"sr-only\">Go to page\u003c/span>\u003cinput data-reader-page-input type=\"text\" inputmode=\"numeric\" pattern=\"[0-9]+\" autocomplete=\"off\" value=\"1\">\u003cspan aria-hidden=\"true\" data-reader-page-count>/ \u2026\u003c/span>\u003c/label>\n  \u003cbutton type=\"button\" data-reader-step=\"1\" title=\"Next page\" aria-label=\"Next page\" disabled>\u003cspan aria-hidden=\"true\">\u203a\u003c/span>\u003c/button>\n  \u003cdiv class=\"reader-dock-zoom\" role=\"group\" aria-label=\"Zoom\">\n    \u003cbutton type=\"button\" id=\"reader-zoom-out\" title=\"Zoom out\" aria-label=\"Zoom out\">\u2212\u003c/button>\n    \u003cbutton type=\"button\" id=\"reader-zoom-value\" title=\"Actual size\" aria-label=\"Reset zoom to 100%\">82%\u003c/button>\n    \u003cbutton type=\"button\" id=\"reader-zoom-in\" title=\"Zoom in\" aria-label=\"Zoom in\">+\u003c/button>\n    \u003cselect id=\"reader-zoom-fit\" aria-label=\"Fit pages\">\u003coption value=\"\" disabled>Fit\u003c/option>\u003coption value=\"page\">Fit page\u003c/option>\u003coption value=\"fit\">Fit width\u003c/option>\u003c/select>\n  \u003c/div>\n  \u003cbutton type=\"button\" data-open-reader-downloads title=\"Download\" aria-label=\"Download\" aria-controls=\"reader-panel-tools\" hidden>\u003csvg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\u003cpath d=\"M10 2.8v9.4m-3.4-3.4 3.4 3.4 3.4-3.4M3.7 12.5v3.8h12.6v-3.8\"/>\u003c/svg>\u003c/button>\n\u003c/div>\n\u003cbutton type=\"button\" class=\"reader-fab reader-library-launcher\" data-open-reader-library aria-label=\"Open Library pane\" aria-expanded=\"false\" title=\"Open Library pane\" hidden>\u003c/button>\n\u003cdetails id=\"reader-navigation\" class=\"reader-navigation\" lang=\"en\">\u003csummary class=\"reader-fab\" title=\"Contents, pages and reading tools\" aria-label=\"Contents, pages and reading tools\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\u003cpath d=\"M4 5.5A2.5 2.5 0 0 1 6.5 3H11a2 2 0 0 1 2 2v14.5a2.7 2.7 0 0 0-2-1H6.5A2.5 2.5 0 0 1 4 16V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H15a2 2 0 0 0-2 2v14.5a2.7 2.7 0 0 1 2-1h2.5A2.5 2.5 0 0 0 20 16V5.5Z\"/>\u003c/svg>\u003cspan class=\"sr-only\">Contents\u003c/span>\u003c/summary>\u003caside class=\"contents-panel\" aria-label=\"CARE the Librarian\">\u003cdiv class=\"nav-head\">\u003cspan>CARE the Librarian\u003c/span>\u003cbutton type=\"button\" data-close-navigation class=\"panel-close\" aria-label=\"Close CARE the Librarian\" title=\"Close CARE the Librarian\">\u003csvg viewBox=\"0 0 20 20\" aria-hidden=\"true\">\u003cpath d=\"m5 5 10 10m0-10L5 15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>\u003c/svg>\u003c/button>\u003c/div>\u003cbutton type=\"button\" class=\"librarian-library\" data-reader-library-destination hidden title=\"Browse the Library beside this book\">\n          \u003csvg class=\"icon librarian-library-book\" aria-hidden=\"true\" viewBox=\"0 0 20 20\">\u003cpath d=\"M10 5.3C7.7 3.7 4.7 3.2 2.5 4v11c2.3-.8 5.3-.3 7.5 1.3 2.2-1.6 5.2-2.1 7.5-1.3V4c-2.2-.8-5.2-.3-7.5 1.3ZM10 5.3v11\"/>\u003c/svg>\n          \u003cspan>\u003cstrong>Open Library\u003c/strong>\u003csmall>Browse beside this book\u003c/small>\u003c/span>\n          \u003csvg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 20 20\">\u003cpath d=\"M4 10h12m-5-5 5 5-5 5\"/>\u003c/svg>\n        \u003c/button>\u003cdiv class=\"nav-tabs\" role=\"tablist\" aria-label=\"Library panels\">\u003cbutton id=\"reader-tab-contents\" type=\"button\" role=\"tab\" data-nav-tab=\"contents\" aria-selected=\"true\" aria-controls=\"reader-panel-contents\" tabindex=\"0\">\u003csvg viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\">\u003cpath d=\"M4 4h16v16H4zM9 4v16M12 8h5m-5 4h5m-5 4h3\" stroke=\"currentColor\" stroke-width=\"1.3\" stroke-linecap=\"round\"/>\u003c/svg>\u003cspan>Contents\u003c/span>\u003c/button>\u003cbutton id=\"reader-tab-pages\" type=\"button\" role=\"tab\" data-nav-tab=\"pages\" aria-selected=\"false\" aria-controls=\"reader-panel-pages\" tabindex=\"-1\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\">\u003crect x=\"4\" y=\"3\" width=\"7\" height=\"8\" rx=\"1\"/>\u003crect x=\"14\" y=\"3\" width=\"6\" height=\"8\" rx=\"1\"/>\u003crect x=\"4\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/>\u003crect x=\"14\" y=\"14\" width=\"6\" height=\"7\" rx=\"1\"/>\u003c/svg>\u003cspan>Pages\u003c/span>\u003c/button>\u003cbutton id=\"reader-tab-tools\" type=\"button\" role=\"tab\" data-nav-tab=\"tools\" aria-selected=\"false\" aria-controls=\"reader-panel-tools\" tabindex=\"-1\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\">\u003cpath d=\"M3 7h6m4 0h8M3 17h10m4 0h4\"/>\u003ccircle cx=\"11\" cy=\"7\" r=\"2\"/>\u003ccircle cx=\"15\" cy=\"17\" r=\"2\"/>\u003c/svg>\u003cspan>Tools\u003c/span>\u003c/button>\u003c/div>\u003clabel class=\"contents-search\">\u003cspan class=\"sr-only\">Find a section\u003c/span>\u003cinput id=\"contents-search\" type=\"search\" placeholder=\"Find a section\" autocomplete=\"off\">\u003c/label>\u003cdiv id=\"reader-panel-contents\" data-nav-panel=\"contents\" role=\"tabpanel\" aria-labelledby=\"reader-tab-contents\">\u003col class=\"contents-list\">\u003cli class=\"contents-row\" data-source-title=\"Source section\">\u003ca class=\"contents-link\" href=\"/pane/001-source-section/\" data-source-target=\"source-pane\" data-source-title=\"Source section\" aria-current=\"page\">\u003cspan class=\"contents-number\" hidden>01\u003c/span>\u003cspan>Source section\u003c/span>\u003c/a>\u003c/li>\u003c/ol>\u003c/div>\u003cdiv id=\"reader-panel-pages\" data-nav-panel=\"pages\" role=\"tabpanel\" aria-labelledby=\"reader-tab-pages\" hidden>\u003cdiv class=\"page-thumbnails\" data-pages-list>\u003c/div>\u003c/div>\u003cdiv id=\"reader-panel-tools\" data-nav-panel=\"tools\" role=\"tabpanel\" aria-labelledby=\"reader-tab-tools\" hidden>\u003csection id=\"reader-tools\" class=\"tools-panel\" aria-label=\"Reading tools\">\u003cdiv class=\"control-row js-control\">\u003clabel class=\"control-label\" for=\"reader-language\">Language\u003c/label>\u003cselect id=\"reader-language\">\u003coption value=\"/pane/001-source-section/\">und \u00b7 Original\u003c/option>\u003c/select>\u003c/div>\u003cnoscript>\u003cul class=\"language-links\">\u003c/ul>\u003c/noscript>\u003cdiv class=\"control-row js-control\">\u003clabel class=\"control-label\" for=\"reader-theme\">Paper\u003c/label>\u003cselect id=\"reader-theme\">\u003coption value=\"green\">Deep green\u003c/option>\u003coption value=\"blue\">Blue slate\u003c/option>\u003coption value=\"paper\" selected>Light paper\u003c/option>\u003c/select>\u003c/div>\u003cdiv class=\"control-row text-size-row js-control\">\u003clabel class=\"control-label\" for=\"text-size\">Text size\u003c/label>\u003cdiv class=\"text-size-control\">\u003cspan aria-hidden=\"true\">A\u003c/span>\u003cinput id=\"text-size\" type=\"range\" min=\"18\" max=\"27\" value=\"19\" step=\"1\">\u003cspan aria-hidden=\"true\">A\u003c/span>\u003coutput id=\"text-size-value\" for=\"text-size\">19\u003c/output>\u003c/div>\u003c/div>\u003cdiv class=\"mark-controls\">\u003clabel class=\"control-row js-control\" for=\"passage-toggle\">\u003cspan class=\"control-label\">Passage marks\u003c/span>\u003cinput class=\"switch-control\" id=\"passage-toggle\" type=\"checkbox\">\u003c/label>\u003clabel class=\"control-row js-control\" for=\"aq-toggle\" title=\"AQ per line. Letters A\u2013Z score 10\u201335. Digits keep their value.\">\u003cspan class=\"control-label\">AQ per line\u003c/span>\u003cinput class=\"switch-control\" id=\"aq-toggle\" type=\"checkbox\">\u003c/label>\u003c/div>\u003cdiv class=\"panel-divider\">\u003c/div>\u003cdiv class=\"download-section\" data-download-scope=\"book\" tabindex=\"-1\">\u003cnoscript>\u003cspan id=\"download\">\u003c/span>\u003c/noscript>\u003cp class=\"control-label\">Download und edition\u003c/p>\u003cdiv class=\"download-links\">\u003ca download href=\"#download\">TXT\u003c/a>\u003c/div>\u003cp class=\"control-note\">Whole book \u00b7 Clean source edition\u003c/p>\u003c/div>\u003cdiv class=\"panel-actions\">\u003ca class=\"open-care-action\" href=\"/library.html#book=pane&amp;source=pane\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\u003cpath d=\"M4 5.5A2.5 2.5 0 0 1 6.5 3H11a2 2 0 0 1 2 2v14.5a2.7 2.7 0 0 0-2-1H6.5A2.5 2.5 0 0 1 4 16V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H15a2 2 0 0 0-2 2v14.5a2.7 2.7 0 0 1 2-1h2.5A2.5 2.5 0 0 0 20 16V5.5Z\"/>\u003c/svg>\u003cspan>Open in CARE\u003c/span>\u003cspan aria-hidden=\"true\">\u2197\u003c/span>\u003c/a>\u003ca href=\"/library.html\">Library home \u003cspan aria-hidden=\"true\">\u2197\u003c/span>\u003c/a>\u003c/div>\u003cdetails class=\"edition-note\">\u003csummary>Edition &amp; source\u003c/summary>\u003c/details>\u003c/section>\u003c/div>\u003cp data-contents-empty class=\"empty-contents\" hidden>No matching sections.\u003c/p>\u003cdiv class=\"reader-progress\">\u003cdiv class=\"progress-track\">\u003cspan class=\"progress-fill\">\u003c/span>\u003c/div>\u003cspan class=\"progress-label\" data-reading-progress>0%\u003c/span>\u003c/div>\u003c/aside>\u003c/details>\u003cmain id=\"source-document\" class=\"reader-document\" data-book-edition=\"/pane\" data-chapter-source=\"pane\">\u003cscript data-reader-opening-script>// Runs before the first sheet is parsed, including in standalone downloaded books.\n(() => {\n  const main = document.currentScript.parentElement;\n  // Only the neutral online address negotiates a language. A passage citation\n  // belongs to the exact original text. Standalone and explicitly chosen editions\n  // always keep their own wording, even in a browser with different preferences.\n  const options = [...(document.getElementById('reader-language')?.options || [])];\n  const online = ['https:', 'http:'].includes(location.protocol);\n  const canonicalUrl = document.querySelector('link[rel=\"canonical\"]')?.href;\n  const canonicalPath = canonicalUrl && new URL(canonicalUrl).pathname.replace(/\\/$/, '');\n  if (online && canonicalPath === location.pathname.replace(/\\/$/, '') && options.length > 1 &&\n      options.some(option => option.selected && option.hasAttribute('data-original')) &&\n      !location.hash.startsWith('#ref=')) {\n    const request = new URLSearchParams(location.search);\n    const explicit = request.get('language');\n    const preferences = explicit ? [explicit] : navigator.languages || [navigator.language];\n    const available = new Map(options.map(option => [option.lang.toLowerCase(), option]));\n    let chosen;\n    for (const preference of preferences) {\n      let code = String(preference).toLowerCase();\n      while (code && !chosen) {\n        chosen = available.get(code);\n        const parent = code.lastIndexOf('-');\n        if (parent \u003c 0) break;\n        code = code.slice(0, parent);\n      }\n      if (chosen) break;\n    }\n    if (chosen && !chosen.hasAttribute('data-original') &&\n        !(chosen.hasAttribute('data-pane-edition') && location.hash === '#download')) {\n      const target = new URL(chosen.value, location.href);\n      if (target.origin === location.origin) {\n        if (!chosen.hasAttribute('data-pane-edition')) {\n          target.search = location.search;\n          target.hash = location.hash;\n        }\n        location.replace(target.href);\n        return;\n      }\n    }\n  }\n  // A permanent chapter link has its own crawlable HTML. Reading it online opens\n  // the already-generated edition at the same chapter, with the book's true folios.\n  if (main.dataset.chapterSource && ['https:', 'http:'].includes(location.protocol)) {\n    const book = new URL(main.dataset.bookEdition, location.href);\n    const canonical = document.querySelector('link[rel=\"canonical\"]')?.href;\n    const cleanPath = path => path.replace(/\\/$/, '');\n    if (book.origin === location.origin && canonical &&\n        cleanPath(new URL(canonical).pathname) === cleanPath(location.pathname) &&\n        cleanPath(book.pathname) !== cleanPath(location.pathname)) {\n      book.search = location.search;\n      const chapter = 'source-' + main.dataset.chapterSource;\n      const go = target => {\n        book.hash = encodeURIComponent(target).replace(/^ref%3D/, 'ref=');\n        location.replace(book.href);\n      };\n      let requested = '';\n      try { requested = decodeURIComponent(location.hash.slice(1)); } catch {}\n      if (requested.startsWith('ref=') && !('translatedChapter' in main.dataset)) {\n        // The chapter's source HTML proves which exact passage IDs are aligned.\n        document.addEventListener('DOMContentLoaded', () => {\n          go(document.getElementById(requested)?.hasAttribute('data-passage-id') ? requested : chapter);\n        }, {once:true});\n      } else {\n        if (requested === 'download') book.searchParams.set('chapter', main.dataset.chapterSource);\n        go(requested === 'download' || requested === 'document-contents-title' ? requested : chapter);\n      }\n      return;\n    }\n  }\n  // The download fragment opens the tools. A chapter can independently identify\n  // the place where reading continues when those tools are closed.\n  if (location.hash === '#download') {\n    const chapter = new URLSearchParams(location.search).get('chapter');\n    if (chapter) {\n      const settle = () => {\n        const section = document.getElementById('source-' + chapter);\n        const finished = ['true', 'continuous'].includes(main.dataset.pagesReady);\n        if (!section && !finished) return;\n        if (section && main.contains(section)) section.scrollIntoView({behavior:'instant'});\n        document.removeEventListener('care-source-pages-added', settle);\n        document.removeEventListener('care-source-pages-changed', settle);\n      };\n      document.addEventListener('care-source-pages-added', settle);\n      document.addEventListener('care-source-pages-changed', settle);\n    }\n  }\n  const width = 210 * 96 / 25.4, height = 297 * 96 / 25.4;\n  const phone = matchMedia('(hover:none) and (pointer:coarse) and (max-width:700px), (hover:none) and (pointer:coarse) and (max-height:500px)');\n  const key = 'care-source-pages-v1';\n  let saved = {};\n  try { saved = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}\n  let zoom = ['fit', 'page'].includes(saved.zoom) ? saved.zoom : null;\n  if (Number.isFinite(saved.zoom)) zoom = Math.max(.25, Math.min(2.5, saved.zoom));\n  let theme = ['green', 'blue', 'paper'].includes(saved.theme) ? saved.theme : 'paper';\n  let manualPan = false, appliedScale = 0;\n  const applyScale = ({fitWindow = false} = {}) => {\n    if (fitWindow) manualPan = false;\n    const fit = Math.max(1, main.clientWidth) / width;\n    const fitPage = Math.min(fit, Math.max(100, window.innerHeight - 110) / height);\n    let scale = Math.min(.92, fit);\n    if (zoom === 'page') scale = fitPage;\n    else if (zoom === 'fit' || phone.matches) scale = fit;\n    else if (zoom !== null) scale = manualPan ? zoom : Math.min(zoom, fit);\n    if (scale !== appliedScale) {\n      appliedScale = scale;\n      main.style.setProperty('--page-scale', String(scale));\n      main.style.setProperty('--slot-width', (width * scale) + 'px');\n      main.style.setProperty('--slot-height', (height * scale) + 'px');\n      document.body.dataset.pageZoom = String(scale);\n      const indicator = document.getElementById('reader-zoom-value');\n      if (indicator) indicator.textContent = Math.round(scale * 100) + '%';\n    }\n    const mode = document.getElementById('reader-zoom-fit');\n    const fitMode = typeof zoom === 'string' ? zoom : '';\n    if (mode && mode.value !== fitMode) mode.value = fitMode;\n    return scale;\n  };\n  function save() {\n    try { localStorage.setItem(key, JSON.stringify({zoom, theme})); } catch {}\n  }\n  main.readerPaper = {\n    width, height, phone, applyScale,\n    setZoom(value) {\n      zoom = value;\n      manualPan = typeof zoom === 'number';\n      const scale = applyScale();\n      save();\n      return scale;\n    },\n    setTheme(value) { theme = value; document.body.dataset.readerTheme = theme; save(); }\n  };\n  document.body.dataset.readerTheme = theme;\n  applyScale();\n  main.dataset.pagesReady = 'opening';\n  // Failed or blocked module loading still leaves every ordinary HTML passage available.\n  window.addEventListener('load', () => {\n    if (main.dataset.pagesReady === 'opening') main.dataset.pagesReady = 'continuous';\n  }, {once:true});\n})();\n\u003c/script>\u003cdiv class=\"reading-pages\" data-reader-opening>\u003cdiv class=\"page-slot\" data-page-number=\"1\">\u003carticle id=\"reading-page-1\" class=\"reading-page\" data-page-number=\"1\" data-page-kind=\"title\">\u003cdiv class=\"page-content\">\u003cheader class=\"document-title\" data-title-page>\u003ch1 class=\"book-title\">Source pane\u003c/h1>\u003cp class=\"book-author\">\u003c/p>\u003c/header>\u003c/div>\u003c/article>\u003c/div>\u003c/div>\u003carticle class=\"reader-paper\" data-reader-source-flow>\u003cnav class=\"document-contents\" data-contents-page aria-labelledby=\"document-contents-title\">\u003ch2 id=\"document-contents-title\">\u003ca href=\"/pane#document-contents-title\">Contents of the whole book\u003c/a>\u003c/h2>\u003col class=\"document-contents-list\">\u003cli>\u003ca href=\"#source-pane\">\u003cspan class=\"toc-order\" hidden>1\u003c/span>\u003cspan class=\"toc-title\">Source section\u003c/span>\u003cspan class=\"toc-page\" data-page-ref=\"source-pane\">\u003c/span>\u003c/a>\u003c/li>\u003c/ol>\u003c/nav>\u003cdiv id=\"source-text\">\u003csection class=\"source-section\" id=\"source-pane\" data-source-id=\"pane\" lang=\"und\" dir=\"auto\">\u003ch2 class=\"source-section-title\">Source section\u003c/h2>\u003cp class=\"unavailable\" lang=\"en\">This section\u2019s original source text has not been published.\u003c/p>\u003c/section>\u003c/div>\u003cnav class=\"section-nav\" aria-label=\"Source section navigation\" lang=\"en\">\u003ca href=\"/pane#source-pane\">Read in the complete book\u003c/a>\u003c/nav>\u003c/article>\u003c/main>\u003cscript type=\"module\" data-source-reader-runtime>/* Fixed reading sheets measured at their logical size, independently of zoom. */\n\nexport function fittedPrefix(length, fits) {\n  let low = 0, high = length;\n  while (low \u003c high) {\n    const middle = Math.ceil((low + high) / 2);\n    if (fits(middle)) low = middle;\n    else high = middle - 1;\n  }\n  return low;\n}\n\nexport function readableBoundary(text, limit) {\n  let end = Math.min(text.length, Math.max(0, limit));\n  if (end === text.length) return end;\n  if (end > 0 && /[\\uDC00-\\uDFFF]/.test(text[end]) && /[\\uD800-\\uDBFF]/.test(text[end - 1])) end -= 1;\n  const floor = Math.max(1, end - Math.min(180, Math.floor(end / 3)));\n  for (let at = end; at > floor; at -= 1) {\n    if (/\\s/.test(text[at - 1])) return at;\n  }\n  return end;\n}\n\nconst TEXT_BLOCK = 'p,h1,h2,h3,h4,h5,h6';\n\nfunction textIndex(element, document) {\n  const walker = document.createTreeWalker(element, 4);\n  const nodes = [];\n  let end = 0, previousBlock, span;\n  for (let node = walker.nextNode(); node; node = walker.nextNode()) {\n    if (!node.length) continue;\n    const start = end;\n    end += node.length;\n    const block = node.parentElement?.closest(TEXT_BLOCK);\n    if (block !== previousBlock) {\n      span = block ? { start, end } : null;\n      previousBlock = block;\n    }\n    if (span) span.end = end;\n    nodes.push({ node, start, end, span });\n  }\n  return nodes;\n}\n\nfunction indexedTextAt(nodes, offset, endBoundary) {\n  let low = 0, high = nodes.length - 1;\n  while (low \u003c high) {\n    const middle = Math.floor((low + high) / 2);\n    if (nodes[middle].end \u003c offset || (!endBoundary && nodes[middle].end === offset)) low = middle + 1;\n    else high = middle;\n  }\n  return nodes[low];\n}\n\nexport function sliceElement(element, start, end, document, nodes = textIndex(element, document)) {\n  const part = element.cloneNode(false);\n  if (!nodes.length || start === end) return part;\n  const range = document.createRange();\n  const first = indexedTextAt(nodes, start, false), last = indexedTextAt(nodes, end, true);\n  range.setStart(first.node, start - first.start);\n  range.setEnd(last.node, end - last.start);\n  let contents = range.cloneContents();\n  // A Range within one paragraph/link omits all of its surrounding elements.\n  const ancestor = range.commonAncestorContainer;\n  let wrapper = ancestor.nodeType === 1 ? ancestor : ancestor.parentElement;\n  while (wrapper && wrapper !== element) {\n    const copy = wrapper.cloneNode(false);\n    copy.append(contents);\n    contents = copy;\n    wrapper = wrapper.parentElement;\n  }\n  part.append(contents);\n  // Mark a break inside a block, even when the cut falls between nested links.\n  // A cut between two original paragraphs keeps both paragraph boundaries.\n  if (first.span && start > first.span.start) {\n    const block = part.matches(TEXT_BLOCK) ? part : part.querySelector(TEXT_BLOCK);\n    if (block) block.dataset.continuesFrom = '';\n  }\n  if (last.span && end \u003c last.span.end) {\n    const block = part.matches(TEXT_BLOCK) ? part : Array.from(part.querySelectorAll(TEXT_BLOCK)).at(-1);\n    if (block) block.dataset.continuesTo = '';\n  }\n  if (start === 0) {\n    const marker = element.querySelector(':scope > .passage-marker');\n    if (marker) part.prepend(marker.cloneNode(true));\n  }\n  return part;\n}\n\nfunction readingSheet(document, kind, number) {\n  const slot = document.createElement('div');\n  slot.className = 'page-slot';\n  slot.dataset.pageNumber = String(number);\n  slot.style.width = 'var(--slot-width)';\n  slot.style.height = 'var(--slot-height)';\n  const page = document.createElement('article');\n  page.className = 'reading-page';\n  page.dataset.pageNumber = String(number);\n  page.dataset.pageKind = kind;\n  const inner = document.createElement('div');\n  inner.className = 'page-content';\n  const footer = document.createElement('footer');\n  footer.className = 'page-number';\n  footer.setAttribute('aria-label', `Reading page ${number}`);\n  footer.textContent = String(number);\n  page.append(inner, footer);\n  slot.append(page);\n  return { slot, page, inner };\n}\n\nfunction makeThumbnail(document, page, link, pageWidth) {\n  if (link.dataset.previewReady) return;\n  const sheet = page.cloneNode(true);\n  sheet.classList.add('thumbnail-sheet');\n  sheet.style.textAlign = 'start';\n  sheet.setAttribute('aria-hidden', 'true');\n  sheet.setAttribute('inert', '');\n  for (const node of [sheet, ...sheet.querySelectorAll('[id]')]) node.removeAttribute('id');\n  sheet.querySelectorAll('.aq-overlay').forEach(node => node.remove());\n  const mini = link.querySelector('.mini-page');\n  mini.style.setProperty('--thumbnail-scale', String((mini.clientWidth || 156) / pageWidth));\n  mini.append(sheet);\n  link.dataset.previewReady = 'true';\n}\n\nexport function initialisePagedReader(document, window) {\n  const main = document.getElementById('source-document');\n  const flow = main?.querySelector('[data-reader-source-flow]');\n  if (!flow || !main.readerPaper || main.dataset.pagesReady !== 'opening') return null;\n  const paper = main.readerPaper;\n  main.dataset.pagesReady = 'pending';\n  const units = [];\n  const sectionTitles = new Map();\n  const flowMarkers = new Map();\n  for (const section of flow.querySelectorAll('.source-section[data-source-id]')) {\n    const sectionTemplate = section.cloneNode(false);\n    const title = section.dataset.sourceTitle || section.querySelector('.source-section-title')?.textContent;\n    if (title) sectionTitles.set(section.dataset.sourceId, title);\n    const marker = section.querySelector(':scope > .source-flow-marker');\n    if (marker) flowMarkers.set(section.dataset.sourceId, marker);\n    const children = section.querySelectorAll('.source-section-title,.source-text > .source-passage,.unavailable');\n    for (const node of children) {\n      node.dataset.readerUnit = String(units.length);\n      units.push({ section: sectionTemplate, node, heading: node.matches('.source-section-title') });\n    }\n  }\n  if (flowMarkers.size) document.body.dataset.readerCitationMargin = '';\n  let openingCover = main.querySelector('[data-reader-opening]');\n  const title = openingCover?.querySelector('[data-title-page]');\n  const toc = flow.querySelector('[data-contents-page]')?.cloneNode(true);\n  const tail = flow.querySelector('.section-nav')?.cloneNode(true);\n  const theme = document.getElementById('reader-theme');\n  if (theme) {\n    theme.value = document.body.dataset.readerTheme;\n    theme.addEventListener('change', () => paper.setTheme(theme.value));\n  }\n  let stack, pages = [], slots = [], links = [], currentPage = 1;\n  const pageControls = document.querySelector('.reader-page-controls');\n  const pageInput = pageControls?.querySelector('[data-reader-page-input]');\n  const pageCount = pageControls?.querySelector('[data-reader-page-count]');\n  const pageSteps = pageControls?.querySelectorAll('[data-reader-step]') || [];\n  let pendingPage;\n  let thumbnailObserver, progressFrame, revision = 0;\n  const emit = (name, detail) => document.dispatchEvent(new window.CustomEvent(name, { detail }));\n  const scalePages = paper.applyScale;\n  scalePages();\n\n  // The page that contains the reading line stays current, even on tall sheets.\n  const visibleIndex = (y = window.innerHeight * .18) => {\n    let low = 0, high = slots.length - 1;\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      if (slots[middle].getBoundingClientRect().bottom \u003c y) low = middle + 1;\n      else high = middle;\n    }\n    return low;\n  };\n  function rescale(changeScale, previousHeight = window.innerHeight) {\n    const readingLine = previousHeight * .18;\n    const slot = window.scrollY > 0 ? slots[visibleIndex(readingLine)] : null;\n    const top = slot ? slot.getBoundingClientRect().top : 0;\n    const oldScale = Number(document.body.dataset.pageZoom) || 1;\n    const scale = changeScale();\n    if (scale !== oldScale) {\n      if (slot) {\n        // Keep the point on the sheet under the reading line through the scale change.\n        const position = (readingLine - top) / oldScale;\n        const delta = slot.getBoundingClientRect().top + position * scale - window.innerHeight * .18;\n        if (Math.abs(delta) > .5) window.scrollBy({top:delta, behavior:'instant'});\n      }\n      emit('care-source-scale-changed');\n    }\n    scheduleProgress();\n  }\n  const setZoom = next => {\n    if (paper.phone.matches && typeof next !== 'string') return;  // Touch still supports native pinch.\n    rescale(() => paper.setZoom(typeof next === 'string' ? next : Math.max(.25, Math.min(2.5, next))));\n  };\n  const zoomBy = step => setZoom((Number(document.body.dataset.pageZoom) || 1) + step);\n  document.getElementById('reader-zoom-out')?.addEventListener('click', () => zoomBy(-.1));\n  document.getElementById('reader-zoom-in')?.addEventListener('click', () => zoomBy(.1));\n  document.getElementById('reader-zoom-fit')?.addEventListener('change', event => setZoom(event.target.value));\n  document.getElementById('reader-zoom-value')?.addEventListener('click', () => setZoom(1));\n\n  const goToPage = number => {\n    if (!Number.isSafeInteger(number) || number \u003c 1 || !slots.length) return false;\n    if (number > slots.length && main.dataset.pagesReady === 'reading') {\n      pendingPage = number;\n      return true;\n    }\n    pendingPage = undefined;\n    slots[Math.min(number, slots.length) - 1].scrollIntoView({block:'start', inline:'nearest', behavior:'instant'});\n    scheduleProgress();\n    return true;\n  };\n  for (const button of pageSteps) button.addEventListener('click', () => goToPage(visibleIndex() + 1 + Number(button.dataset.readerStep)));\n  pageInput?.addEventListener('focus', () => pageInput.select());\n  pageInput?.addEventListener('keydown', event => {\n    if (event.key !== 'Enter') return;\n    event.preventDefault();\n    if (!goToPage(Number(pageInput.value))) pendingPage = undefined;\n    pageInput.blur();\n  });\n  pageInput?.addEventListener('blur', () => { pageInput.value = String(pendingPage || visibleIndex() + 1); });\n  document.addEventListener('keydown', event => {\n    if (event.defaultPrevented || event.target.closest?.('input,select,textarea,button,a,summary,[contenteditable]') ||\n        document.getElementById('reader-navigation')?.open || document.getSelection()?.isCollapsed === false) return;\n    if ((event.metaKey || event.ctrlKey) && !event.altKey && !paper.phone.matches) {\n      if (!['+', '=', '-', '0'].includes(event.key)) return;\n      event.preventDefault();\n      if (event.key === '0') setZoom('page');\n      else zoomBy(event.key === '-' ? -.1 : .1);\n    } else if (!event.altKey && !event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(event.key) &&\n        goToPage(visibleIndex() + (event.key === 'ArrowLeft' ? 0 : 2))) event.preventDefault();\n  });\n\n  const refreshProgress = (force = false) => {\n    if (!slots.length) return;\n    const number = visibleIndex() + 1;\n    if (!force && currentPage === number) return;\n    links[currentPage - 1]?.removeAttribute('aria-current');\n    currentPage = number;\n    links[number - 1]?.setAttribute('aria-current', 'page');\n    document.body.dataset.currentReadingPage = String(number);\n    const measuring = main.dataset.pagesReady === 'reading';\n    if (pageControls) pageControls.hidden = false;\n    if (pageInput && document.activeElement !== pageInput) pageInput.value = String(pendingPage || number);\n    if (pageCount) pageCount.textContent = measuring ? '/ \u2026' : '/ ' + pages.length;\n    for (const button of pageSteps) button.disabled = Number(button.dataset.readerStep) \u003c 0 ? number === 1 : number === pages.length && !measuring;\n    document.querySelectorAll('[data-reading-progress]').forEach(node => { node.textContent = main.dataset.pagesReady === 'reading' ? String(number) : `${number} / ${pages.length}`; });\n    document.querySelectorAll('.progress-fill').forEach(node => { node.style.width = `${number / pages.length * 100}%`; });\n  };\n  const scheduleProgress = () => {\n    if (!progressFrame) progressFrame = window.requestAnimationFrame(() => { progressFrame = 0; refreshProgress(); });\n  };\n  window.addEventListener('scroll', scheduleProgress, { passive: true });\n\n  const installThumbnails = (append = false) => {\n    const list = document.querySelector('[data-pages-list]');\n    if (!list) return;\n    if (!append) {\n      thumbnailObserver?.disconnect();\n      thumbnailObserver = null;\n      links = [];\n      list.replaceChildren();\n    }\n    const start = links.length;\n    const added = pages.slice(start).map((page, index) => {\n      const number = start + index + 1;\n      const link = document.createElement('a');\n      const section = page.querySelector('.source-section');\n      const sectionName = section && sectionTitles.get(section.dataset.sourceId);\n      const label = sectionName || (page.dataset.pageKind === 'title' ? 'Title' : page.dataset.pageKind === 'contents' ? 'Contents' : '');\n      link.className = 'page-thumbnail';\n      link.href = `#reading-page-${number}`;\n      link.dataset.readerPageLink = String(number);\n      link.dataset.sourceTitle = `Page ${number} ${label}`;\n      link.setAttribute('aria-label', `Go to page ${number}${label ? ' \u00b7 ' + label : ''}`);\n      const preview = document.createElement('span');\n      preview.className = 'page-preview';\n      preview.setAttribute('aria-hidden', 'true');\n      const mini = document.createElement('span');\n      mini.className = 'mini-page';\n      preview.append(mini);\n      const caption = document.createElement('span');\n      caption.className = 'thumbnail-label';\n      caption.textContent = String(number);\n      link.append(preview, caption);\n      return link;\n    });\n    links.push(...added);\n    list.append(...added);\n    if (window.IntersectionObserver && !thumbnailObserver) {\n      const observer = new window.IntersectionObserver(entries => {\n        if (observer !== thumbnailObserver) return;\n        for (const entry of entries) {\n          if (!entry.isIntersecting) continue;\n          makeThumbnail(document, pages[Number(entry.target.dataset.readerPageLink) - 1], entry.target, paper.width);\n          observer.unobserve(entry.target);\n        }\n      }, { root: list, rootMargin: '250px' });\n      thumbnailObserver = observer;\n    }\n    for (const link of added) {\n      if (thumbnailObserver) thumbnailObserver.observe(link);\n      else makeThumbnail(document, pages[Number(link.dataset.readerPageLink) - 1], link, paper.width);\n    }\n  };\n  function readingLocation() {\n    const y = Math.min(100, window.innerHeight * .18);\n    const index = visibleIndex(y);\n    const current = pages[index] || main;\n    const rect = current.getBoundingClientRect();\n    const x = Math.min(window.innerWidth - 1, Math.max(1, (rect.left + rect.right) / 2));\n    const point = document.caretPositionFromPoint?.(x, y);\n    const range = !point && document.caretRangeFromPoint?.(x, y);\n    const node = point?.offsetNode || range?.startContainer;\n    const unit = node?.parentElement?.closest('[data-reader-unit]');\n    if (unit && current.contains(unit) && node.nodeType === 3 && !node.parentElement.closest('.aq-overlay,.passage-marker')) {\n      const before = document.createRange();\n      before.selectNodeContents(unit);\n      before.setEnd(node, point?.offset ?? range.startOffset);\n      const passage = node.parentElement.closest('[data-passage-id]');\n      return { unit: unit.dataset.readerUnit, passageId: passage?.dataset.passageId,\n        offset: Number(unit.dataset.readerOffset || 0) + before.toString().length, y };\n    }\n    const line = [...current.querySelectorAll('[data-reader-unit]')].find(el => el.getBoundingClientRect().bottom > y);\n    if (line && line.getBoundingClientRect().top \u003c window.innerHeight) {\n      return { unit: line.dataset.readerUnit, offset: Number(line.dataset.readerOffset || 0), y: line.getBoundingClientRect().top };\n    }\n    return { index, top: rect.top };\n  }\n\n  // Split continuations retain their original unit even after the printed\n  // passage anchor moves to an earlier sheet.\n  main.careSourcePosition = () => {\n    const selection = window.getSelection();\n    const selectedText = !selection?.isCollapsed && selection?.anchorNode?.parentElement;\n    const selected = selectedText && selectedText.closest('[data-reader-unit]');\n    const location = selected && stack?.contains(selected)\n      ? {unit:selected.dataset.readerUnit, passageId:selectedText.closest('[data-passage-id]')?.dataset.passageId}\n      : readingLocation();\n    const unit = units[location.unit];\n    if (!unit) return null;\n    return { sourceId:unit.section.dataset.sourceId, passageId:location.passageId || unit.node.dataset.passageId || '',\n      paneRow:unit.node.dataset.paneRow };\n  };\n\n  function restoreLocation(location) {\n    if (location.unit !== undefined) {\n      const pieces = [...stack.querySelectorAll(`[data-reader-unit=\"${location.unit}\"]`)];\n      const piece = pieces.reverse().find(el => Number(el.dataset.readerOffset || 0) \u003c= location.offset);\n      if (piece) {\n        const nodes = textIndex(piece, document);\n        if (nodes.length) {\n          const offset = Math.min(nodes.at(-1).end, location.offset - Number(piece.dataset.readerOffset || 0));\n          const point = indexedTextAt(nodes, offset, false);\n          const range = document.createRange();\n          range.setStart(point.node, offset - point.start);\n          range.collapse(true);\n          const rect = range.getClientRects()[0] || piece.getBoundingClientRect();\n          window.scrollBy({ top: rect.top - location.y, behavior: 'instant' });\n          return;\n        }\n      }\n    }\n    const slot = slots[Math.min(location.index ?? 0, slots.length - 1)];\n    if (slot) window.scrollBy({ top: slot.getBoundingClientRect().top - (location.top ?? 0), behavior: 'instant' });\n  }\n\n  async function reflow() {\n    const token = ++revision;\n    const first = main.dataset.pagesReady !== 'true';\n    const progressive = !stack;\n    const nextStack = document.createElement('div');\n    nextStack.className = 'reading-pages reader-page-stack';\n    const textSize = document.body.style.getPropertyValue('--reader-text-size');\n    nextStack.style.setProperty('--reader-text-size', textSize);\n    const probe = document.createElement('div');\n    probe.setAttribute('aria-hidden', 'true');\n    probe.setAttribute('inert', '');\n    probe.style.cssText = 'position:fixed;left:-100000px;top:0;width:210mm;height:297mm;visibility:hidden;contain:strict;pointer-events:none;';\n    probe.style.setProperty('--reader-text-size', textSize);\n    document.body.append(probe);\n    const nextPages = [], nextSlots = [], ids = new Map();\n    const sectionPages = new Map(), contentsRefs = [];\n    const placedMarkers = new Set();\n    let exposed = 0;\n    let page, inner, section, host, sectionKey;\n    const deferIds = el => {\n      for (const node of [el, ...el.querySelectorAll('[id]')]) {\n        if (!node.id) continue;\n        if (!ids.has(node.id)) ids.set(node.id, node);\n        node.removeAttribute('id');\n      }\n    };\n    const newPage = kind => {\n      if (section && section.childElementCount === 1 && !host.childElementCount) section.remove();\n      if (page) nextSlots.at(-1).append(page);\n      const number = nextPages.length + 1;\n      const sheet = readingSheet(document, kind, number);\n      page = sheet.page;\n      inner = sheet.inner;\n      const slot = sheet.slot;\n      ids.set(`reading-page-${number}`, page);\n      if (kind === 'text' && !ids.has('source-text')) ids.set('source-text', slot);\n      nextSlots.push(slot);\n      nextPages.push(page);\n      probe.replaceChildren(page);\n      section = host = sectionKey = null;\n    };\n    const fits = () => inner.clientHeight > 0 && inner.scrollHeight \u003c= inner.clientHeight;\n    const requireFit = () => {\n      if (!fits()) throw new Error('The page content needs more than one sheet.');\n    };\n    const startSection = unit => {\n      if (sectionKey === unit.section.dataset.sourceId) return;\n      section = unit.section.cloneNode(false);\n      sectionKey = section.dataset.sourceId;\n      section.removeAttribute('id');\n      inner.append(section);\n      host = document.createElement('div');\n      host.className = 'source-text';\n      section.append(host);\n    };\n    const appendUnit = (unit, copy) => {\n      startSection(unit);\n      if (unit.heading) section.insertBefore(copy, host);\n      else host.append(copy);\n    };\n    const acceptUnit = (unit, copy) => {\n      // Keep the reference with the first actual words, including when a trial\n      // at the foot of the previous sheet could not fit a single word.\n      const sourceId = unit.section.dataset.sourceId;\n      if (!unit.heading && flowMarkers.has(sourceId) && !placedMarkers.has(sourceId) &&\n          (copy.textContent.trim() || copy.querySelector('img'))) {\n        section.insertBefore(flowMarkers.get(sourceId).cloneNode(true), host);\n        placedMarkers.add(sourceId);\n      }\n      if (!sectionPages.has(unit.section.id)) {\n        sectionPages.set(unit.section.id, nextPages.length);\n        if (unit.section.id) ids.set(unit.section.id, section);\n      }\n      deferIds(copy);\n    };\n    function reveal(count, complete) {\n      const replacing = stack !== nextStack;\n      const previous = stack;\n      const location = replacing ? readingLocation() : null;\n      let hashId;\n      if (first && window.location.hash) {\n        try { hashId = decodeURIComponent(window.location.hash.slice(1)); } catch {}\n      }\n      const knownTarget = hashId && previous?.contains(document.getElementById(hashId));\n      const added = nextSlots.slice(exposed, count);\n      nextStack.append(...added);\n      if (replacing) main.replaceChildren(nextStack);\n      stack = nextStack;\n      exposed = count;\n      pages = nextPages.slice(0, count);\n      slots = nextSlots.slice(0, count);\n      for (const [id, node] of ids) {\n        if (node.id !== id && nextStack.contains(node)) node.id = id;\n      }\n      // Printed and miniature contents use the same folios. Unmeasured destinations\n      // keep their real links and acquire a number when their sheet is available.\n      const previewRefs = document.querySelectorAll('.thumbnail-sheet [data-page-ref]');\n      for (const ref of [...contentsRefs, ...previewRefs]) {\n        const folio = sectionPages.get(ref.dataset.pageRef);\n        const label = folio \u003c= count ? String(folio) : complete ? '' : '\u2026';\n        if (ref.textContent !== label) ref.textContent = label;\n      }\n      main.dataset.pagesReady = complete ? 'true' : 'reading';\n      if (complete) document.body.dataset.paginated = 'true';\n      if (replacing) scalePages();\n      installThumbnails(!replacing);\n      const target = hashId && document.getElementById(hashId);\n      if (target && !knownTarget && stack.contains(target)) target.scrollIntoView({behavior:'instant'});\n      else if (replacing && (previous || window.scrollY > 0)) restoreLocation(location);\n      if (pendingPage && (pendingPage \u003c= slots.length || complete)) goToPage(pendingPage);\n      refreshProgress(true);\n      emit(complete ? 'care-source-pages-changed' : 'care-source-pages-added', { added, replacing });\n    }\n\n    let lastYield = window.performance.now();\n    const yieldLayout = async () => {\n      // The current sheet remains in the measurement probe. Finished sheets are\n      // immutable: append them once, without disturbing a selection or scroll.\n      const finished = nextPages.length - 1;\n      if (progressive && finished > exposed && nextPages[finished - 1]?.dataset.pageKind === 'text'\n          && (!exposed || finished - exposed >= 12)) reveal(finished, false);\n      await new Promise(resolve => window.setTimeout(resolve, 0));\n      lastYield = window.performance.now();\n    };\n\n    try {\n      if (title) {\n        newPage('title');\n        const copy = title.cloneNode(true);\n        deferIds(copy);\n        inner.append(copy);\n        requireFit();\n      }\n      if (toc) {\n        let list, continuation = 0;\n        const contentsPage = () => {\n          newPage('contents');\n          const nav = toc.cloneNode(false);\n          const heading = toc.querySelector('h2').cloneNode(true);\n          if (continuation) {\n            nav.dataset.contentsContinuation = '';\n            (heading.querySelector('[data-open-reader-contents]') || heading).textContent = 'Contents \u00b7 continued';\n            heading.id += '-' + (continuation + 1);\n          }\n          nav.setAttribute('aria-labelledby', heading.id);\n          list = document.createElement('ol');\n          list.className = 'document-contents-list';\n          nav.append(heading, list);\n          deferIds(nav);\n          inner.append(nav);\n          continuation += 1;\n        };\n        contentsPage();\n        // Keep a division heading and its first entry on the same sheet.\n        const entries = [...toc.querySelectorAll('ol > li')];\n        for (let index = 0; index \u003c entries.length;) {\n          const copies = [];\n          do {\n            copies.push(entries[index].cloneNode(true));\n            index += 1;\n          } while (index \u003c entries.length && copies.at(-1).classList.contains('toc-heading') &&\n                   Number(entries[index].dataset.tocDepth) > Number(copies.at(-1).dataset.tocDepth));\n          const hadEntries = list.firstElementChild;\n          list.append(...copies);\n          if (!fits() && hadEntries) {\n            for (const copy of copies) copy.remove();\n            contentsPage();\n            list.append(...copies);\n          }\n          requireFit();\n          for (const copy of copies) {\n            contentsRefs.push(...copy.querySelectorAll('[data-page-ref]'));\n            deferIds(copy);\n          }\n        }\n      }\n      for (const unit of units) {\n        if (token !== revision) return;\n        if (page?.dataset.pageKind !== 'text' || (unit.heading && inner.childElementCount)) newPage('text');\n        let copy = unit.node.cloneNode(true);\n        appendUnit(unit, copy);\n        if (!fits() && copy.classList.contains('figure-passage')) {\n          copy.remove();\n          newPage('text');\n          appendUnit(unit, copy);\n          requireFit();\n        }\n        if (fits()) {\n          acceptUnit(unit, copy);\n        } else {\n          copy.remove();\n          const text = unit.node.textContent;\n          const nodes = textIndex(unit.node, document);\n          let offset = 0;\n          while (offset \u003c text.length) {\n            if (token !== revision) return;\n            const remaining = text.length - offset;\n            const fitsPrefix = length => {\n              copy = sliceElement(unit.node, offset, offset + length, document, nodes);\n              appendUnit(unit, copy);\n              const result = fits();\n              copy.remove();\n              return result;\n            };\n            // Bound layout work per trial even for a book saved as a single paragraph.\n            let upper = Math.min(remaining, 2048);\n            while (upper \u003c remaining && fitsPrefix(upper)) upper = Math.min(remaining, upper * 2);\n            const count = fittedPrefix(upper, fitsPrefix);\n            const take = readableBoundary(text.slice(offset, Math.min(text.length, offset + count + 1)), count);\n            if (take) {\n              copy = sliceElement(unit.node, offset, offset + take, document, nodes);\n              copy.dataset.readerOffset = String(offset);\n              appendUnit(unit, copy);\n              requireFit();\n              acceptUnit(unit, copy);\n              offset += take;\n            } else if (!inner.textContent.trim()) {\n              throw new Error('A source glyph cannot fit on a reading page.');\n            }\n            if (offset \u003c text.length) newPage('text');\n            if (window.performance.now() - lastYield >= 10) await yieldLayout();\n          }\n        }\n        if (window.performance.now() - lastYield >= 10) await yieldLayout();\n      }\n      if (tail?.firstElementChild) {\n        if (!page) newPage('text');\n        const copy = tail.cloneNode(true);\n        inner.append(copy);\n        if (!fits()) {\n          copy.remove();\n          newPage('text');\n          inner.append(copy);\n        }\n        requireFit();\n        deferIds(copy);\n      }\n      if (token !== revision || !page) return;\n      nextSlots.at(-1).append(page);\n      if (!ids.has('source-text')) ids.set('source-text', nextSlots[0]);\n      reveal(nextPages.length, true);\n      openingCover = null;\n    } catch (error) {\n      if (token !== revision) return;\n      // Preserve access to every source node when the browser cannot measure a sheet.\n      console.warn('CARE reader kept the continuous source edition.', error);\n      if (first) {\n        if (title) flow.prepend(title);\n        const currentHash = window.location.hash;\n        main.replaceChildren(flow);\n        main.dataset.pagesReady = 'continuous';\n        openingCover = stack = null;\n        pages = []; slots = [];\n        if (pageControls) pageControls.hidden = true;\n        installThumbnails();\n        if (currentHash) {\n          try { document.getElementById(decodeURIComponent(currentHash.slice(1)))?.scrollIntoView({behavior:'instant'}); } catch {}\n        }\n        emit('care-source-pages-added');\n      }\n    } finally {\n      probe.remove();\n    }\n  }\n\n  let timer;\n  const requestReflow = delay => {\n    revision += 1;\n    window.clearTimeout(timer);\n    timer = window.setTimeout(reflow, delay);\n  };\n  document.addEventListener('care-source-reader-font-change', () => requestReflow(100));\n  let lastWidth = main.clientWidth, lastViewportWidth = window.innerWidth, lastHeight = window.innerHeight;\n  let fitFrame = 0;\n  const fitOnResize = () => {\n    if (fitFrame) return;\n    fitFrame = window.requestAnimationFrame(() => {\n      fitFrame = 0;\n      const width = main.clientWidth, viewportWidth = window.innerWidth, height = window.innerHeight;\n      const widthChanged = width !== lastWidth || viewportWidth !== lastViewportWidth;\n      if (!widthChanged && height === lastHeight) return;\n      rescale(() => scalePages({fitWindow:widthChanged}), lastHeight);\n      lastWidth = width;\n      lastViewportWidth = viewportWidth;\n      lastHeight = height;\n    });\n  };\n  if (window.ResizeObserver) new window.ResizeObserver(fitOnResize).observe(main);\n  window.addEventListener('resize', fitOnResize, { passive: true });\n  // Measure after initial fonts settle. Subsequent loads invalidate the layout once.\n  if (document.fonts) {\n    document.fonts.ready.then(() => requestReflow(0));\n    document.fonts.addEventListener('loadingdone', () => requestReflow(0));\n  } else window.requestAnimationFrame(() => requestReflow(0));\n  return { reflow, setZoom, get pages() { return pages; } };\n}\n\n/* Progressive reading controls. Source text nodes are never rewritten. */\n\n\nconst PREFERENCE_KEY = 'care-source-reader-preferences-v1';\nconst META_SELECTOR = 'script,style,noscript,template,.aq-overlay,.passage-marker';\n\nexport function calculateAq(value) {\n  let total = 0;\n  let found = false;\n  for (const character of String(value ?? '').normalize('NFKD').toUpperCase()) {\n    const code = character.codePointAt(0);\n    if (code >= 48 && code \u003c= 57) {\n      total += code - 48;\n      found = true;\n    } else if (code >= 65 && code \u003c= 90) {\n      total += code - 55;\n      found = true;\n    }\n  }\n  return found ? total : null;\n}\n\nexport function libraryReturnContext(search) {\n  return new URLSearchParams(search || '').get('from') === 'library';\n}\n\nexport function resolveLanguageTarget(value, baseHref, fromLibrary = false) {\n  try {\n    const base = new URL(baseHref);\n    const target = new URL(value, base);\n    const localPreview = base.protocol === 'file:' && target.protocol === 'file:'\n      && !/^(?:[a-z][a-z0-9+.-]*:|\\/\\/|\\\\)/i.test(String(value))\n      && target.hostname === base.hostname;\n    const sameOrigin = ['https:', 'http:'].includes(base.protocol)\n      && target.origin === base.origin && target.protocol === base.protocol;\n    if (!sameOrigin && !localPreview) return null;\n    if (fromLibrary) target.searchParams.set('from', 'library');\n    return target.href;\n  } catch {\n    return null;\n  }\n}\n\nfunction codePointBoundary(text, offset, forward = false) {\n  const value = Math.max(0, Math.min(text.length, offset));\n  const code = text.charCodeAt(value);\n  const previous = text.charCodeAt(value - 1);\n  return code >= 0xDC00 && code \u003c= 0xDFFF && previous >= 0xD800 && previous \u003c= 0xDBFF\n    ? value + (forward ? 1 : -1) : value;\n}\n\nfunction lineGroups(rectangles) {\n  const lines = [];\n  for (const rect of rectangles.filter(rect => rect.height > 0 && Number.isFinite(rect.top)).sort((a, b) => a.top - b.top)) {\n    const previous = lines.at(-1);\n    if (previous && Math.abs(previous.top - rect.top) \u003c= Math.max(1, Math.min(previous.height, rect.height) * 0.4)) {\n      previous.left = Math.min(previous.left, rect.left);\n      previous.right = Math.max(previous.right, rect.right);\n      previous.bottom = Math.max(previous.bottom, rect.bottom);\n      previous.height = previous.bottom - previous.top;\n    } else {\n      lines.push({ top: rect.top, bottom: rect.bottom, height: rect.height, left: rect.left, right: rect.right });\n    }\n  }\n  return lines;\n}\n\n/** Measure only a nearby vertical slice, including long tokens that wrap mid-word. */\nexport function measureTextNode(node, viewport, fallbackRect = null) {\n  const text = node.nodeValue || '';\n  if (!text) return [];\n  const range = node.ownerDocument.createRange();\n  const samples = new Map();\n  const rectAt = offset => {\n    const start = codePointBoundary(text, Math.min(offset, text.length - 1));\n    if (samples.has(start)) return samples.get(start);\n    range.setStart(node, start);\n    range.setEnd(node, codePointBoundary(text, start + 1, true));\n    const rect = [...range.getClientRects()].find(item => item.height > 0 && Number.isFinite(item.top)) || null;\n    samples.set(start, rect);\n    return rect;\n  };\n  const sampleAt = offset => {\n    const direct = rectAt(offset);\n    if (direct) return direct;\n    // Collapsed white space can lack a rectangle. Nearby glyphs determine its row.\n    for (const distance of [1, 2, 4, 8, 16, 32]) {\n      for (const index of [offset - distance, offset + distance]) {\n        if (index >= 0 && index \u003c text.length) {\n          const rect = rectAt(index);\n          if (rect) return rect;\n        }\n      }\n    }\n    return fallbackRect;\n  };\n  const firstMatching = (low, high, predicate) => {\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      const rect = sampleAt(middle);\n      if (!rect || predicate(rect)) high = middle;\n      else low = middle + 1;\n    }\n    return low;\n  };\n  const start = codePointBoundary(text, firstMatching(0, text.length, rect => rect.bottom >= viewport.top));\n  const end = codePointBoundary(text, firstMatching(start, text.length, rect => rect.top > viewport.bottom), true);\n  if (end \u003c= start) return [];\n  range.setStart(node, start);\n  range.setEnd(node, end);\n  const lines = lineGroups([...range.getClientRects()].filter(rect => rect.bottom >= viewport.top && rect.top \u003c= viewport.bottom));\n  const result = [];\n  let cursor = start;\n  for (let index = 0; index \u003c lines.length; index += 1) {\n    const next = lines[index + 1];\n    const boundary = next\n      ? codePointBoundary(text, firstMatching(cursor, end, rect => rect.top >= next.top - Math.max(1, next.height * 0.25)))\n      : end;\n    if (boundary > cursor) result.push({ ...lines[index], text: text.slice(cursor, boundary) });\n    cursor = boundary;\n  }\n  return result;\n}\n\n/** Select nearby block passages without walking a long chapter's offscreen DOM. */\nexport function visibleTextRoots(host, viewport, overlay = null) {\n  const children = host.children;\n  let count = children.length;\n  if (count && children.item(count - 1) === overlay) count -= 1;\n  if (!count || !children.item(0).matches('.source-passage')\n      || !children.item(count - 1).matches('.source-passage')) return [host];\n  const bounds = new Map();\n  const rectAt = index => {\n    if (!bounds.has(index)) bounds.set(index, children.item(index).getBoundingClientRect());\n    return bounds.get(index);\n  };\n  const firstMatching = predicate => {\n    let low = 0, high = count;\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      if (predicate(rectAt(middle))) high = middle;\n      else low = middle + 1;\n    }\n    return low;\n  };\n  const start = firstMatching(rect => rect.bottom >= viewport.top);\n  const end = firstMatching(rect => rect.top > viewport.bottom);\n  const roots = [];\n  for (let index = start; index \u003c end; index += 1) roots.push(children.item(index));\n  return roots;\n}\n\nexport function readerSourceElements(document) {\n  const root = document.getElementById('source-document') || document;\n  return {\n    hosts: [...root.querySelectorAll('.source-text')],\n    sections: [...root.querySelectorAll('.source-section[data-source-id]')],\n  };\n}\n\nexport function logicalAqLineBox(row, hostRect, logicalWidth, scrollTop = 0, borderTop = 0) {\n  const measuredScale = logicalWidth > 0 ? hostRect.width / logicalWidth : 1;\n  const scale = Number.isFinite(measuredScale) && measuredScale > 0 ? measuredScale : 1;\n  return { top: (row.top - hostRect.top) / scale + scrollTop - borderTop, height: row.height / scale };\n}\n\n// A one-finger gesture starts at the left margin. Let the browser handle\n// ordinary page scrolling, pinching and panning a magnified page.\nfunction installContentsSwipe(document, window, compact, navigation, openContents) {\n  let start = null;\n  function reset() {\n    start = null;\n    document.removeEventListener('touchmove', move);\n  }\n  function move(event) {\n    if (!start || event.touches.length !== 1) { reset(); return; }\n    const touch = event.touches[0];\n    const dx = touch.clientX - start.x;\n    const dy = Math.abs(touch.clientY - start.y);\n    if (touch.identifier !== start.id || dx \u003c -8 || (dy > 12 && dy >= dx)) {\n      reset();\n      return;\n    }\n    if (dx > 16 && dx > 1.5 * dy && event.cancelable) event.preventDefault();\n  }\n  document.addEventListener('touchstart', event => {\n    reset();\n    if (!compact.matches || navigation.open || event.touches.length !== 1\n        || window.scrollX > 1 || (window.visualViewport?.scale || 1) > 1.01) return;\n    const touch = event.touches[0];\n    if (touch.clientX > 48 || document.getSelection()?.isCollapsed === false) return;\n    if (window !== window.top) {\n      try {\n        // A reader in the Library pane shares its host's pinch magnification.\n        if (window.top.visualViewport?.scale > 1.01) return;\n      } catch {\n        // An external embedder owns its viewport and edge gestures.\n        return;\n      }\n    }\n    start = { id: touch.identifier, x: touch.clientX, y: touch.clientY };\n    document.addEventListener('touchmove', move, { passive: false });\n  }, { passive: true });\n  document.addEventListener('touchend', event => {\n    if (!start) return;\n    const touch = Array.from(event.changedTouches).find(item => item.identifier === start.id);\n    const dx = touch ? touch.clientX - start.x : 0;\n    const dy = touch ? Math.abs(touch.clientY - start.y) : Infinity;\n    reset();\n    if (!event.touches.length && dx >= 52 && dx > 1.5 * dy) openContents();\n  }, { passive: true });\n  document.addEventListener('touchcancel', reset, { passive: true });\n}\n\nfunction installLibraryPane(document, window, navigation, selectPanel) {\n  const compact = window.matchMedia('(max-width:700px), (pointer:coarse) and (max-height:500px)');\n  const pane = navigation.querySelector('.contents-panel');\n  const button = navigation.querySelector('summary');\n  const closeButton = navigation.querySelector('[data-close-navigation]');\n  const downloads = navigation.querySelector('[data-download-scope]');\n  const downloadButton = document.querySelector('[data-open-reader-downloads]');\n  if (downloadButton) downloadButton.hidden = !downloads?.querySelector('a[download]');\n  const main = document.getElementById('source-document');\n  let opener = button;\n  let closeTimer;\n  function linger() {\n    window.clearTimeout(closeTimer);\n    navigation.setAttribute('data-library-near', '');\n    closeTimer = window.setTimeout(() => navigation.removeAttribute('data-library-near'), 3200);\n  }\n\n  function syncPane() {\n    const modal = navigation.open && compact.matches;\n    button?.setAttribute('aria-expanded', String(navigation.open));\n    button?.setAttribute('aria-label', navigation.open ? 'Close CARE the Librarian' : 'Open CARE the Librarian');\n    button?.setAttribute('title', navigation.open ? 'Close CARE the Librarian' : 'Contents, pages and reading tools');\n    if (main && main.inert !== modal) main.inert = modal;\n    if (modal) {\n      pane?.setAttribute('role', 'dialog');\n      pane?.setAttribute('aria-modal', 'true');\n    } else {\n      pane?.removeAttribute('role');\n      pane?.removeAttribute('aria-modal');\n    }\n  }\n  function closePane(restoreFocus) {\n    if (!navigation.open) return;\n    navigation.open = false;\n    syncPane();\n    if (restoreFocus) (opener?.isConnected ? opener : button)?.focus({ preventScroll: true });\n    if (!compact.matches) linger();\n  }\n  function openContents(control = button) {\n    opener = control;\n    selectPanel('contents');\n    navigation.open = true;\n    syncPane();\n    navigation.querySelector('[data-nav-tab=\"contents\"]')?.focus({ preventScroll: true });\n  }\n\n  closeButton?.addEventListener('click', () => closePane(true));\n  button?.addEventListener('click', event => {\n    event.preventDefault();\n    if (navigation.open) {\n      closePane(true);\n      return;\n    }\n    opener = button;\n    navigation.open = true;\n    syncPane();\n  });\n  navigation.addEventListener('toggle', () => {\n    syncPane();\n    if (navigation.open && compact.matches && !pane?.contains(document.activeElement)) {\n      navigation.querySelector('[data-nav-tab][aria-selected=\"true\"]')?.focus({ preventScroll: true });\n    }\n  });\n  compact.addEventListener('change', syncPane);\n  syncPane();\n  installContentsSwipe(document, window, compact, navigation, openContents);\n  function openDownloadTools(control = button) {\n    opener = control;\n    selectPanel('tools');\n    navigation.open = true;\n    syncPane();\n    focusTool(downloads?.querySelector('a[download]') || downloads);\n  }\n  function focusTool(target) {\n    if (!target) return;\n    target.focus({preventScroll:true});\n    for (let parent = target.parentElement; parent && pane?.contains(parent); parent = parent.parentElement) {\n      if (parent.clientHeight && parent.scrollHeight > parent.clientHeight\n          && ['auto','scroll'].includes(window.getComputedStyle(parent).overflowY)) {\n        parent.scrollTop += target.getBoundingClientRect().top - parent.getBoundingClientRect().top - 12;\n      }\n    }\n  }\n  function openDownloadHash() {\n    if (window.location.hash === '#download') openDownloadTools();\n  }\n  window.addEventListener('hashchange', openDownloadHash);\n  openDownloadHash();\n\n  document.addEventListener('click', event => {\n    const target = event.target.closest?.('a,button,summary');\n    if (target?.matches('[data-open-source-note]') && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) {\n      const note = document.getElementById(target.hash.slice(1));\n      if (note && navigation.contains(note)) {\n        event.preventDefault();\n        opener = target;\n        selectPanel('tools');\n        navigation.open = true;\n        for (let parent = note.parentElement; parent && navigation.contains(parent); parent = parent.parentElement) {\n          if (parent.tagName === 'DETAILS') parent.open = true;\n        }\n        syncPane();\n        focusTool(note);\n        return;\n      }\n    }\n    if (target?.matches('[data-open-reader-contents]') && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {\n      event.preventDefault();\n      openContents(target);\n      return;\n    }\n    if (target?.matches('[data-open-reader-downloads]')) {\n      openDownloadTools(target);\n      return;\n    }\n    if (!navigation.open) return;\n    if (compact.matches && navigation.contains(target) && target?.matches('[data-source-target],[data-reader-page-link]')) {\n      closePane(false);\n    } else if (!pane?.contains(event.target) && !button?.contains(event.target) &&\n        (compact.matches || document.getSelection()?.isCollapsed !== false)) {\n      closePane(compact.matches || Boolean(pane?.contains(document.activeElement)));\n    }\n  });\n  document.addEventListener('keydown', event => {\n    if (!navigation.open || event.defaultPrevented) return;\n    if (event.key === 'Escape') {\n      event.preventDefault();\n      closePane(true);\n    } else if (event.key === 'Tab' && compact.matches && pane) {\n      const candidates = pane.querySelectorAll('button,a[href],input,select,summary,[tabindex]');\n      const eligible = element => element.tabIndex >= 0 && !element.disabled\n        && !element.closest('[hidden],[inert]') && element.getClientRects().length > 0;\n      // Seek from each end so a page list only measures its first and last controls.\n      let first, last;\n      for (let i = 0; i \u003c candidates.length && !first; i += 1) {\n        if (eligible(candidates[i])) first = candidates[i];\n      }\n      for (let i = candidates.length - 1; i >= 0 && !last; i -= 1) {\n        if (eligible(candidates[i])) last = candidates[i];\n      }\n      if (first && last && (document.activeElement === (event.shiftKey ? first : last)\n          || !pane.contains(document.activeElement))) {\n        event.preventDefault();\n        (event.shiftKey ? last : first).focus();\n      }\n    }\n  });\n}\n\nexport function initialiseSourceReader(document, window) {\n  if (!document?.body || document.body.dataset.sourceReaderReady === 'true') return;\n  document.body.dataset.sourceReaderReady = 'true';\n  const body = document.body;\n  const navigation = document.getElementById('reader-navigation');\n  const font = document.getElementById('text-size');\n  const fontOutput = document.getElementById('text-size-value');\n  const passages = document.getElementById('passage-toggle');\n  const aq = document.getElementById('aq-toggle');\n  const fromLibrary = libraryReturnContext(window.location.search);\n  const pinnedOriginal = new URLSearchParams(window.location.search).get('language') === 'original';\n  if (fromLibrary || pinnedOriginal) {\n    // Carry the entry context through source navigation, including local review files.\n    const readerLinks = document.querySelectorAll('.source-section-title a,.source-flow-marker,.document-contents-list a,.section-nav a,.contents-link,.page-thumbnail');\n    for (const link of readerLinks) {\n      const href = link.getAttribute('href');\n      if (!href || href.startsWith('#')) continue;\n      const destination = resolveLanguageTarget(href, window.location.href, fromLibrary);\n      if (destination) {\n        const address = new URL(destination);\n        if (pinnedOriginal) address.searchParams.set('language','original');\n        link.href = address.href;\n      }\n    }\n  }\n  const readPreferences = () => {\n    try {\n      const value = JSON.parse(window.localStorage.getItem(PREFERENCE_KEY) || '{}');\n      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};\n    } catch { return {}; }\n  };\n  const preferences = readPreferences();\n  const savePreferences = () => {\n    try {\n      window.localStorage.setItem(PREFERENCE_KEY, JSON.stringify({\n        textSize: Number(font?.value || 19), passages: Boolean(passages?.checked), aq: Boolean(aq?.checked),\n      }));\n    } catch { /* Reading remains available when storage is disabled. */ }\n  };\n  if (font && Number.isFinite(preferences.textSize)) font.value = String(Math.max(18, Math.min(27, preferences.textSize)));\n  if (passages && typeof preferences.passages === 'boolean') passages.checked = preferences.passages;\n  if (aq && typeof preferences.aq === 'boolean') aq.checked = preferences.aq;\n\n  // The native Reader's standard 1.19rem is 19.04 logical pixels.\n  const textSize = () => {\n    const step = Math.max(18, Math.min(27, Number(font?.value) || 19));\n    return step === 19 ? 19.04 : step;\n  };\n  let currentTextSize = textSize();\n  body.style.setProperty('--reader-text-size', `${currentTextSize}px`);\n  const sourceDocument = document.getElementById('source-document');\n  if (sourceDocument && !sourceDocument.careSourcePosition) {\n    sourceDocument.careSourcePosition = () => {\n      const line = Math.min(100, window.innerHeight * .18);\n      for (const passage of sourceDocument.querySelectorAll('.source-passage,.source-section-title')) {\n        const rect = passage.getBoundingClientRect();\n        if (rect.height && rect.bottom > line && rect.top \u003c window.innerHeight) {\n          return {sourceId:passage.closest('[data-source-id]')?.dataset.sourceId,\n            passageId:passage.dataset.passageId || '', paneRow:passage.dataset.paneRow};\n        }\n      }\n      return null;\n    };\n  }\n  for (const back of document.querySelectorAll('.open-care-action,[data-reader-back]')) {\n    // The installed offline reader's blob URL has no relative base. Its host\n    // wires both links directly to the originating native pane.\n    let original;\n    try { original = new URL(back.href, document.baseURI); } catch { continue; }\n    const update = () => {\n      if (back.hasAttribute('data-clean-source-back')) return;\n      const address = new URL(original);\n      const params = new URLSearchParams(address.hash.slice(1));\n      if (!params.has('book')) return;\n      const edition = document.getElementById('reader-language')?.selectedOptions?.[0];\n      if (edition?.lang) {\n        params.set('edition',edition.hasAttribute('data-original') ? 'original' : edition.lang);\n        address.hash = params.toString();\n      }\n      const position = sourceDocument?.careSourcePosition?.();\n      if (position?.sourceId) {\n        params.set('source', position.sourceId);\n        if (position.passageId) params.set('focus', position.passageId);\n        else params.delete('focus');\n        address.hash = params.toString();\n      }\n      back.href = address.href;\n    };\n    for (const event of ['focus','pointerdown','contextmenu','click','auxclick']) back.addEventListener(event, update);\n  }\n  let { hosts, sections } = readerSourceElements(document);\n  const activeHosts = new Set();\n  const measured = new WeakMap();\n  const overlays = new WeakMap();\n  let frame = 0;\n  let geometryRevision = 0;\n  const schedule = () => {\n    if (!frame) frame = window.requestAnimationFrame(update);\n  };\n  const applyPreferences = () => {\n    const size = textSize();\n    const fontChanged = size !== currentTextSize;\n    currentTextSize = size;\n    body.style.setProperty('--reader-text-size', `${size}px`);\n    if (fontOutput) fontOutput.textContent = `${Math.round(size)} px`;\n    body.dataset.passages = String(Boolean(passages?.checked));\n    body.dataset.aq = String(Boolean(aq?.checked));\n    geometryRevision += 1;\n    schedule();\n    if (fontChanged) document.dispatchEvent(new window.CustomEvent('care-source-reader-font-change', { detail: { textSize: size } }));\n  };\n  for (const control of [font, passages, aq]) control?.addEventListener('input', () => {\n    applyPreferences();\n    savePreferences();\n  });\n  applyPreferences();\n\n  const contentsSearch = document.getElementById('contents-search');\n  const contentsEmpty = navigation?.querySelector('[data-contents-empty]');\n  let searchableHeadings = [];\n  const searchQuery = () => (contentsSearch?.value || '').normalize('NFC').toLowerCase().trim();\n  const filterContents = () => {\n    const query = searchQuery();\n    let matches = 0;\n    for (const { element, title } of searchableHeadings) {\n      element.hidden = !title.includes(query);\n      if (!element.hidden && !element.closest('[data-nav-panel]')?.hidden) matches += 1;\n    }\n    if (contentsEmpty) contentsEmpty.hidden = !query || matches > 0 || body.dataset.readerTab === 'tools';\n    if (!query) searchableHeadings = [];\n  };\n  const refreshSearchableHeadings = () => {\n    if (navigation && searchQuery()) {\n      searchableHeadings = [...navigation.querySelectorAll('.contents-row[data-source-title],.page-thumbnail[data-source-title]')]\n        .map(element => ({ element, title: element.dataset.sourceTitle.normalize('NFC').toLowerCase() }));\n    }\n    filterContents();\n  };\n  contentsSearch?.addEventListener('input', refreshSearchableHeadings);\n  navigation?.addEventListener('toggle', () => { if (navigation.open) refreshSearchableHeadings(); });\n  refreshSearchableHeadings();\n  const tabs = [...document.querySelectorAll('[data-nav-tab]')];\n  const selectTab = selected => {\n    body.dataset.readerTab = selected.dataset.navTab;\n    const settings = selected.dataset.navTab === 'tools';\n    const searchLabel = contentsSearch?.closest('label');\n    if (searchLabel) {\n      searchLabel.hidden = settings;\n      const prompt = selected.dataset.navTab === 'pages' ? 'Find a page' : 'Find a section';\n      contentsSearch.placeholder = prompt;\n      const name = searchLabel.querySelector('.sr-only');\n      if (name) name.textContent = prompt;\n    }\n    for (const tab of tabs) {\n      const current = tab === selected;\n      tab.setAttribute('role', 'tab');\n      if (!tab.id) tab.id = `reader-tab-${tab.dataset.navTab}`;\n      tab.setAttribute('aria-controls', `reader-panel-${tab.dataset.navTab}`);\n      tab.setAttribute('aria-selected', String(current));\n      tab.tabIndex = current ? 0 : -1;\n    }\n    for (const panel of document.querySelectorAll('[data-nav-panel]')) {\n      panel.hidden = panel.dataset.navPanel !== selected.dataset.navTab;\n      panel.setAttribute('role', 'tabpanel');\n      panel.id = `reader-panel-${panel.dataset.navPanel}`;\n      panel.setAttribute('aria-labelledby', `reader-tab-${panel.dataset.navPanel}`);\n    }\n    filterContents();\n  };\n  tabs[0]?.parentElement?.setAttribute('role', 'tablist');\n  for (const [index, tab] of tabs.entries()) {\n    tab.addEventListener('click', () => selectTab(tab));\n    tab.addEventListener('keydown', event => {\n      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1\n        : ['ArrowRight', 'ArrowDown'].includes(event.key) ? (index + 1) % tabs.length\n          : ['ArrowLeft', 'ArrowUp'].includes(event.key) ? (index + tabs.length - 1) % tabs.length : null;\n      if (next === null) return;\n      event.preventDefault();\n      selectTab(tabs[next]);\n      tabs[next].focus();\n    });\n  }\n  if (tabs.length) selectTab(tabs.find(tab => tab.getAttribute('aria-selected') === 'true') || tabs[0]);\n  if (navigation) installLibraryPane(document, window, navigation, name => {\n    const selected = tabs.find(tab => tab.dataset.navTab === name);\n    if (selected) selectTab(selected);\n  });\n  initialisePagedReader(document, window);\n  document.getElementById('reader-language')?.addEventListener('change', event => {\n    const destination = resolveLanguageTarget(event.target.value, window.location.href, fromLibrary);\n    if (!destination) return;\n    const address = new URL(destination);\n    const option = event.target.selectedOptions[0];\n    if (option?.hasAttribute('data-pane-edition')) { window.location.href = address.href; return; }\n    if (option?.hasAttribute('data-original')) address.searchParams.set('language','original');\n    const position = sourceDocument?.careSourcePosition?.();\n    if (position?.sourceId) address.hash = 'source-' + encodeURIComponent(position.sourceId);\n    window.location.href = address.href;\n  });\n\n  const sectionVisibility = new Map();\n  let links = [];\n  const refreshSourceLinks = () => {\n    links = [...document.querySelectorAll(body.dataset.paginated === 'true'\n      ? '.contents-link[data-source-target]' : '.contents-link[data-source-target],.page-thumbnail[data-source-target]')];\n  };\n  refreshSourceLinks();\n  let activeSource = null;\n  const selectSource = sourceId => {\n    if (!sourceId || activeSource === sourceId) return;\n    activeSource = sourceId;\n    for (const link of links) {\n      const current = link.dataset.sourceTarget === sourceId || link.dataset.sourceTarget === `source-${sourceId}`;\n      if (current) link.setAttribute('aria-current', 'location');\n      else link.removeAttribute('aria-current');\n    }\n  };\n  let sectionObserver = null;\n  const observeSections = () => {\n    if (!window.IntersectionObserver) return;\n    sectionObserver?.disconnect();\n    sectionVisibility.clear();\n    const observer = new window.IntersectionObserver(entries => {\n      if (sectionObserver !== observer) return;\n      for (const entry of entries) {\n        if (entry.isIntersecting) sectionVisibility.set(entry.target, entry.boundingClientRect.top);\n        else sectionVisibility.delete(entry.target);\n      }\n      // Only currently visible sections are measured, never all book sections on scroll.\n      const visible = [...sectionVisibility.keys()].map(section => ({ section, top: section.getBoundingClientRect().top }));\n      visible.sort((a, b) => Math.abs(a.top - window.innerHeight * 0.2) - Math.abs(b.top - window.innerHeight * 0.2));\n      if (visible[0]) selectSource(visible[0].section.dataset.sourceId);\n    }, { rootMargin: `-${window.innerHeight * 0.1}px 0px -${window.innerHeight * 0.55}px 0px`, threshold: 0 });\n    sectionObserver = observer;\n    sections.forEach(section => observer.observe(section));\n  };\n  observeSections();\n  selectSource(sections[0]?.dataset.sourceId);\n\n  const resizeObserver = window.ResizeObserver ? new window.ResizeObserver(entries => {\n    for (const entry of entries) measured.delete(entry.target);\n    schedule();\n  }) : null;\n  let hostObserver = null;\n  const observeHosts = () => {\n    hostObserver?.disconnect();\n    hostObserver = null;\n    for (const host of activeHosts) resizeObserver?.unobserve(host);\n    activeHosts.clear();\n    if (!aq?.checked) return;\n    if (!window.IntersectionObserver) {\n      hosts.forEach(host => activeHosts.add(host));\n      return;\n    }\n    const observer = new window.IntersectionObserver(entries => {\n      if (hostObserver !== observer) return;\n      for (const entry of entries) {\n        if (entry.isIntersecting) {\n          activeHosts.add(entry.target);\n          resizeObserver?.observe(entry.target);\n        } else {\n          activeHosts.delete(entry.target);\n          resizeObserver?.unobserve(entry.target);\n          overlays.get(entry.target)?.replaceChildren();\n          measured.delete(entry.target);\n        }\n      }\n      schedule();\n    }, { rootMargin: `${window.innerHeight}px 0px`, threshold: 0 });\n    hostObserver = observer;\n    hosts.forEach(host => observer.observe(host));\n  };\n  observeHosts();\n  aq?.addEventListener('input', observeHosts);\n\n  document.addEventListener('care-source-scale-changed', () => {\n    geometryRevision += 1;\n    schedule();\n  });\n  const observeNewPages = event => {\n    const batch = event.detail;\n    if (batch && !batch.replacing) {\n      for (const slot of batch.added) {\n        for (const section of slot.querySelectorAll('.source-section[data-source-id]')) {\n          sections.push(section);\n          sectionObserver?.observe(section);\n        }\n        for (const host of slot.querySelectorAll('.source-text')) {\n          hosts.push(host);\n          if (hostObserver) hostObserver.observe(host);\n          else if (aq?.checked) activeHosts.add(host);\n        }\n      }\n      if (searchQuery()) refreshSearchableHeadings();\n      return;\n    }\n    geometryRevision += 1;\n    ({ hosts, sections } = readerSourceElements(document));\n    refreshSearchableHeadings();\n    refreshSourceLinks();\n    const previousSource = activeSource;\n    activeSource = null;\n    observeSections();\n    observeHosts();\n    selectSource(previousSource || sections[0]?.dataset.sourceId);\n    schedule();\n  };\n  document.addEventListener('care-source-pages-added', observeNewPages);\n  document.addEventListener('care-source-pages-changed', observeNewPages);\n\n  function measureHost(host, viewport) {\n    const hostRect = host.getBoundingClientRect();\n    if (hostRect.bottom \u003c viewport.top || hostRect.top > viewport.bottom) return;\n    const prior = measured.get(host);\n    const documentTop = window.scrollY + viewport.top;\n    const documentBottom = window.scrollY + viewport.bottom;\n    const buffer = window.innerHeight * 0.5;\n    if (prior && prior.revision === geometryRevision && prior.width === hostRect.width\n        && prior.top \u003c= documentTop + buffer && prior.bottom >= documentBottom - buffer) return;\n    let overlay = overlays.get(host);\n    if (!overlay) {\n      overlay = document.createElement('div');\n      overlay.className = 'aq-overlay';\n      overlay.setAttribute('aria-hidden', 'true');\n      host.append(overlay);\n      overlays.set(host, overlay);\n    }\n    const parentBounds = new Map();\n    const parentVisibility = new Map();\n    const filter = {\n      acceptNode(node) {\n        const parent = node.parentElement;\n        if (!parent || parent.closest(META_SELECTOR)) return 2;\n        let visible = parentVisibility.get(parent);\n        if (visible === undefined) {\n          const style = window.getComputedStyle(parent);\n          visible = style.display !== 'none' && style.visibility !== 'hidden' && !parent.closest('[hidden]');\n          parentVisibility.set(parent, visible);\n        }\n        if (!visible) return 2;\n        let rect = parentBounds.get(parent);\n        if (!rect) { rect = parent.getBoundingClientRect(); parentBounds.set(parent, rect); }\n        return rect.bottom >= viewport.top && rect.top \u003c= viewport.bottom ? 1 : 2;\n      },\n    };\n    const fragments = [];\n    for (const root of visibleTextRoots(host, viewport, overlay)) {\n      const walker = document.createTreeWalker(root, 4, filter);\n      for (let node = walker.nextNode(); node; node = walker.nextNode()) {\n        fragments.push(...measureTextNode(node, viewport, parentBounds.get(node.parentElement)));\n      }\n    }\n    const rows = [];\n    for (const fragment of fragments.sort((a, b) => a.top - b.top)) {\n      let row = rows.at(-1);\n      if (!row || Math.abs(row.top - fragment.top) > Math.max(1, Math.min(row.height, fragment.height) * 0.4)) {\n        row = { top: fragment.top, height: fragment.height, value: null };\n        rows.push(row);\n      }\n      const value = calculateAq(fragment.text);\n      if (value !== null) row.value = (row.value ?? 0) + value;\n    }\n    const labels = document.createDocumentFragment();\n    const border = Number.parseFloat(window.getComputedStyle(host).borderTopWidth) || 0;\n    for (const row of rows) {\n      const box = logicalAqLineBox(row, hostRect, host.offsetWidth, host.scrollTop, border);\n      const label = document.createElement('span');\n      label.className = 'aq-line';\n      label.textContent = row.value === null ? '\u2014' : `AQ ${row.value}`;\n      label.style.top = `${box.top}px`;\n      label.style.height = `${box.height}px`;\n      label.style.lineHeight = `${box.height}px`;\n      labels.append(label);\n    }\n    overlay.replaceChildren(labels);\n    measured.set(host, { top: documentTop, bottom: documentBottom, width: hostRect.width, revision: geometryRevision });\n  }\n\n  function update() {\n    frame = 0;\n    if (body.dataset.paginated !== 'true' && document.getElementById('source-document')?.dataset.pagesReady !== 'reading') {\n      const scrollable = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);\n      const progress = scrollable ? Math.max(0, Math.min(100, window.scrollY / scrollable * 100)) : 100;\n      document.querySelectorAll('.progress-fill').forEach(element => { element.style.width = `${progress}%`; });\n      document.querySelectorAll('[data-reading-progress]').forEach(element => { element.textContent = `${Math.round(progress)}%`; });\n    }\n    if (!aq?.checked) return;\n    const viewport = { top: -window.innerHeight, bottom: window.innerHeight * 2 };\n    for (const host of activeHosts) measureHost(host, viewport);\n  }\n  window.addEventListener('scroll', schedule, { passive: true });\n  let observerHeight = window.innerHeight, observerTimer, resizeFrame = 0;\n  window.addEventListener('resize', () => {\n    // IntersectionObserver follows width and transforms. Only its pixel\n    // margins need updating after a resize that changed viewport height.\n    window.clearTimeout(observerTimer);\n    if (observerHeight !== window.innerHeight) {\n      observerTimer = window.setTimeout(() => {\n        observerHeight = window.innerHeight;\n        observeSections();\n        if (aq?.checked) observeHosts();\n      }, 120);\n    }\n    if (resizeFrame) return;\n    resizeFrame = window.requestAnimationFrame(() => {\n      resizeFrame = 0;\n      geometryRevision += 1;\n      schedule();\n    });\n  }, { passive: true });\n  document.fonts?.ready?.then(() => { geometryRevision += 1; schedule(); });\n  schedule();\n}\n\nif (typeof document !== 'undefined' && typeof window !== 'undefined') initialiseSourceReader(document, window);\n\u003c/script>\u003c/body>\u003c/html>\n";
+const nativeReaderLibrary=(()=>{
+const referenceLibraryMarkup = "    <aside class=\"library-dock\" id=\"care-writing-library-dock\" data-library-dock aria-labelledby=\"care-writing-library-title\" hidden>\n      <header class=\"library-dock-head\">\n        <div class=\"library-pane-history\" role=\"group\" aria-label=\"Library pane history\">\n          <button type=\"button\" data-pane-history=\"back\" aria-label=\"Back in Library pane\" title=\"Back in Library pane\" disabled>\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"m11.5 5-5 5 5 5\"/></svg>\n          </button>\n          <button type=\"button\" data-pane-history=\"forward\" aria-label=\"Forward in Library pane\" title=\"Forward in Library pane\" disabled>\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"m8.5 5 5 5-5 5\"/></svg>\n          </button>\n        </div>\n        <div class=\"library-dock-heading\">\n          <span class=\"eyebrow\" data-library-label>Library beside draft</span>\n          <h2 id=\"care-writing-library-title\" data-library-title>CARE Library</h2>\n        </div>\n        <div class=\"library-dock-controls\" role=\"group\" aria-label=\"Library pane controls\">\n          <button type=\"button\" data-action=\"library-shelf\" title=\"Open CARE Library\" aria-label=\"Open CARE Library\">\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><circle cx=\"10\" cy=\"4.5\" r=\"2.3\"/><path d=\"M10 17.5v-7m0 0C8 8.7 5.5 7.8 2.5 7.8v7.3c3 0 5.5.9 7.5 2.4m0-7c2-1.8 4.5-2.7 7.5-2.7v7.3c-3 0-5.5.9-7.5 2.4\"/></svg>\n          </button>\n          <button type=\"button\" data-action=\"library-width\" title=\"Expand Library to fill Studio\" aria-label=\"Full Studio reading view\" aria-pressed=\"false\">\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\">\n              <path class=\"library-expand-icon\" d=\"M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4\"/>\n              <path class=\"library-restore-icon\" d=\"M3 7h4V3m6 0v4h4M7 17v-4H3m14 0h-4v4\"/>\n            </svg>\n          </button>\n          <button type=\"button\" data-action=\"library-full\" title=\"Open in Library tab\" aria-label=\"Open in Library tab\">\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M10.5 4H16v5.5m0-5.5-7 7m5.5-.5V16H4V5.5h5.5\"/></svg>\n          </button>\n          <button type=\"button\" data-action=\"minimize-library\" title=\"Minimize Library pane\" aria-label=\"Minimize Library pane\">\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M3.5 15h13\"/></svg>\n          </button>\n          <button type=\"button\" data-action=\"close-library\" title=\"Close Library pane\" aria-label=\"Close Library pane\">\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"m5 5 10 10M15 5 5 15\"/></svg>\n            <span class=\"drawer-back-label\">Back to draft</span>\n          </button>\n        </div>\n      </header>\n      <div class=\"library-dock-body\">\n        <iframe data-library-frame title=\"CARE Library reading workspace\"></iframe>\n        <div class=\"library-dock-loading\" data-library-loading role=\"status\" hidden>\n          <span>Opening the Library\u2026</span>\n        </div>\n      </div>\n    </aside>\n<div class=\"writing-resume-tools\">    <button type=\"button\" class=\"library-resume-launcher\" data-action=\"resume-library\" aria-controls=\"care-writing-library-dock\" title=\"Return to your place in the Library pane\" hidden>\n      <svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 20 20\"><path d=\"M3.5 14.5h13m-10-6L10 5l3.5 3.5M10 5v6.5\"/></svg>\n      <span>Resume Library</span>\n    </button></div>";
+const referenceLibraryStyles = ".library-dock {\n  --dock-light: var(--accent);\n  --dock-glass: color-mix(in srgb, var(--dock-light) 5%, var(--studio-panel-ground));\n  --dock-edge: color-mix(in srgb, var(--dock-light) 32%, var(--dock-glass));\n  --dock-inset: max(.6rem, var(--librarian-edge));\n  --dock-top: var(--studio-inset);\n  position: absolute;\n  z-index: 2;\n  inset: var(--dock-top) var(--dock-inset) var(--librarian-panel-baseline) auto;\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr);\n  width: min(var(--studio-dock-width, 35rem), calc(100% - 2 * var(--dock-inset)));\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n  border: 1px solid var(--dock-edge);\n  border-radius: .95rem;\n  background: var(--dock-glass);\n  color: var(--ink);\n  box-shadow: var(--writing-material-sheet-shadow);\n}\n.library-dock:is([data-library-layer=\"source\"], [data-library-layer=\"raw\"]) { --dock-light: #deb089; }\n.library-dock[data-library-layer=\"ch\"] { --dock-light: #9abfe7; }\n.library-dock[data-library-layer=\"cl\"] { --dock-light: #91d6cd; }\n.library-dock[data-library-layer=\"mc\"] { --dock-light: #c0ade9; }\n.library-dock[data-library-layer=\"wb\"] { --dock-light: #e0c68e; }\n.library-dock[data-library-layer=\"numo\"] { --dock-light: #c7ade9; }\n/* Keep the reader's viewport intact while the pane is tucked away. */\n.studio.library-minimized .library-dock { visibility: hidden; }\n.studio:is(.library-open, .library-minimized).library-expanded:not(.compact) .library-dock {\n  position: absolute;\n  grid-area: auto;\n  z-index: 5;\n  inset: 0;\n  width: auto;\n  margin: 0;\n  border-radius: 0;\n  border-inline: 0;\n  border-block-end: 0;\n  box-shadow: none;\n}\n.studio.library-open.library-expanded :is(.workspace > :not(.library-dock), .writing-launchers, .writing-tools-launchers),\n.studio.compact.library-open .writing-tools-launchers {\n  visibility: hidden;\n}\n.library-dock [data-action=\"library-width\"][aria-pressed=\"false\"] .library-restore-icon,\n.library-dock [data-action=\"library-width\"][aria-pressed=\"true\"] .library-expand-icon {\n  display: none;\n}\n.library-dock-head {\n  display: flex;\n  align-items: center;\n  gap: .55rem;\n  min-width: 0;\n  min-height: 3rem;\n  padding: .38rem .62rem;\n  border-bottom: 1px solid color-mix(in srgb, var(--dock-light) 22%, var(--dock-glass));\n  background:\n    var(--writing-material-grain, none) 0 0 / 144px 144px,\n    linear-gradient(120deg, color-mix(in srgb, var(--dock-light) 17%, var(--dock-glass)), var(--dock-glass) 85%);\n  box-shadow: inset 0 1px #e6efe42e, inset 0 -1px #0a111653;\n}\n.library-pane-history {\n  display: flex;\n  flex: none;\n  border: 1px solid var(--dock-edge);\n  border-radius: .45rem;\n  background: color-mix(in srgb, var(--dock-glass) 88%, #070c0f);\n  box-shadow: var(--companion-inset-edge);\n  color: var(--dock-light);\n}\n.library-pane-history button {\n  display: grid;\n  place-items: center;\n  width: 1.5rem;\n  min-height: 1.7rem;\n  padding: 0;\n  border: 0;\n  border-radius: .32rem;\n  background: transparent;\n}\n.library-pane-history button:focus-visible { outline-offset: -2px; }\n.library-dock-heading { display: grid; flex: 1; gap: .09rem; min-width: 0; }\n.library-dock-heading :is(.eyebrow, h2) { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.library-dock-heading .eyebrow { color: var(--dock-light); font-size: .54rem; text-transform: uppercase; }\n.library-dock-heading h2 { font: 600 1.12rem/1.1 var(--serif); }\n.library-dock-controls { display: flex; flex: none; gap: .28rem; }\n@container writing (max-width: 22rem) {\n  .library-dock-head { gap: .32rem; padding-inline: .4rem; }\n  .library-dock-controls { gap: .14rem; }\n}\n.library-dock-controls button {\n  display: grid;\n  place-items: center;\n  width: 1.8rem;\n  min-height: 1.8rem;\n  padding: 0;\n  border-color: color-mix(in srgb, var(--dock-light) 18%, var(--dock-glass));\n  border-radius: .42rem;\n  background: var(--companion-control-finish), color-mix(in srgb, var(--dock-light) 6%, var(--dock-glass));\n  box-shadow: var(--companion-raised-edge);\n  color: color-mix(in srgb, var(--dock-light) 75%, #e2ede6);\n}\n.library-dock-controls button:is(:hover, :focus-visible, [aria-pressed=\"true\"]) {\n  border-color: var(--dock-edge);\n  background: color-mix(in srgb, var(--dock-light) 17%, var(--dock-glass));\n  outline-color: var(--dock-light);\n}\n.library-dock-body { position: relative; min-height: 0; background: var(--dock-glass); }\n.library-dock-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--dock-glass); }\n.library-dock-body iframe[data-library-staging] { position: absolute; inset: 0; opacity: 0; pointer-events: none; }\n.library-dock-body iframe:focus-visible { outline: 2px solid var(--dock-light); outline-offset: -2px; }\n.library-dock-loading {\n  position: absolute;\n  inset: auto .75rem .75rem auto;\n  display: grid;\n  place-items: center;\n  padding: .32rem .6rem;\n  border: 1px solid var(--dock-edge);\n  border-radius: 999px;\n  background: var(--dock-glass);\n  color: var(--dock-light);\n  font: 550 .68rem/1.4 var(--st-font, system-ui, sans-serif);\n  pointer-events: none;\n}\n.library-dock-loading span { display: flex; align-items: center; gap: .55rem; }\n.studio:not(.compact) {\n  --writing-resume-stack-height: 2.25rem;\n  --librarian-panel-baseline: calc(var(--librarian-baseline) + var(--writing-resume-stack-height) + .65rem);\n}\n.studio .writing-resume-tools :is(.library-resume-launcher, [data-numo-resume], .librarian-launcher, .writing-resume-chooser) {\n  position: relative;\n  inset: auto;\n  display: inline-flex;\n  justify-content: center;\n  align-items: center;\n  box-sizing: border-box;\n  inline-size: 2.25rem;\n  block-size: 2.25rem;\n  min-inline-size: 2.25rem;\n  min-block-size: 2.25rem;\n  min-height: 2.25rem;\n  padding: 0;\n  gap: 0;\n  border: 1px solid var(--accent-rule);\n  border-radius: .62rem;\n  background: var(--writing-material-grain, none), var(--studio-panel-ground);\n  color: var(--ink);\n  box-shadow: inset 0 1px #d4e5e21b, 0 .35rem 1rem #05080d73;\n  font: inherit;\n  cursor: pointer;\n}\n.studio .writing-resume-tools :is([data-resume-label], [data-librarian-launcher-label]) { display: none; }\n.studio .writing-resume-tools svg { inline-size: 1.05rem; block-size: 1.05rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.45; filter: none; }\n.studio .writing-resume-tools .resume-numogram-glyph { block-size: 1.4rem; }\n.studio .writing-resume-tools .librarian-launcher svg { fill: var(--accent); stroke: none; }\n.studio .writing-resume-tools button:is(:hover, :focus-visible, [aria-expanded=\"true\"]):not(:disabled) {\n  border-color: var(--accent); background-color: var(--wash); color: var(--accent);\n}\n";
+const writingResumeLibraryIcon = '<svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M10 5C8 3.7 5.4 3.4 2.5 4.2v11c2.9-.8 5.5-.5 7.5.8m0-11c2-1.3 4.6-1.6 7.5-.8v11c-2.9-.8-5.5-.5-7.5.8m0-11v11"/></svg>';
+// Each open Library pane owns its trail, including visits inside its embedded reader.
+function createLibraryPaneHistory(container, restore) {
+  const back = container?.querySelector?.('[data-pane-history="back"]');
+  const forward = container?.querySelector?.('[data-pane-history="forward"]');
+  const fields = [
+    "view", "work", "chapter", "unit", "ref", "routes", "archived", "study_set", "connection",
+    "connection_ref", "connection_pane", "field", "member", "pane", "focus_axiom", "focus_passage", "inspect_kind",
+    "inspect_id", "inspect_surface", "inspect_scope", "source_original", "q", "cite", "id",
+    "import", "import_stage", "process", "care_studio_numogram",
+  ];
+  const entries = [];
+  let index = -1;
+  let detach;
+  let replayShelf;
+  let connectedShelf;
+
+  function key(entry) {
+    if (!entry.route) return JSON.stringify([entry.manuscript ? "manuscript" : "run", entry.request]);
+    return JSON.stringify([...fields.map(field => entry.route[field] || ""), entry.fragment || entry.route.fragment || ""]);
+  }
+  function paint() {
+    if (back) back.disabled = index < 1;
+    if (forward) forward.disabled = index < 0 || index === entries.length - 1;
+  }
+  function matches(entry) {
+    return index >= 0 && key(entries[index]) === key(entry);
+  }
+  function visit(entry, {replace = false} = {}) {
+    if (replace && index >= 0) {
+      entries[index] = entry;
+      return;
+    }
+    if (matches(entry)) {
+      const old = entries[index].shelfView;
+      const next = entry.shelfView;
+      if (!old || !next || (old.kind === next.kind && old.scope === next.scope && old.identity === next.identity)) {
+        entries[index] = old && !next ? {...entry, shelfView: old} : entry;
+        return;
+      }
+    }
+    replayShelf = null;
+    entries.splice(index + 1, entries.length, entry);
+    if (entries.length > 40) entries.shift();
+    index = entries.length - 1;
+    paint();
+  }
+  function move(delta) {
+    if (Math.abs(delta) !== 1) return false;
+    const current = entries[index];
+    if (current?.shelfView) connectedShelf?.checkpoint();
+    const next = index + delta;
+    if (next < 0 || next >= entries.length) return false;
+    const target = entries[next];
+    if (current?.shelfView && target.shelfView && matches(target) && connectedShelf?.restore(target.shelfView)) {
+      index = next;
+      replayShelf = null;
+      paint();
+      return true;
+    }
+    disconnect();
+    index = next;
+    replayShelf = entries[index].shelfView;
+    paint();
+    restore(entries[index]);
+    return true;
+  }
+  function disconnect() {
+    detach?.();
+    detach = null;
+  }
+  function clear() {
+    disconnect();
+    replayShelf = null;
+    entries.length = 0;
+    index = -1;
+    paint();
+  }
+  function watch(frame, base, request, onRoute) {
+    disconnect();
+    let active = true;
+    let lastHref = "";
+    let undo = [];
+    function currentHref() {
+      try { return frame.contentWindow.location.href; }
+      catch { return ""; }
+    }
+    function sample() {
+      if (!active) return;
+      let url;
+      try { url = new URL(currentHref()); }
+      catch { return; }
+      if (url.origin !== base.origin || url.pathname !== base.pathname || url.href === lastHref ||
+          url.searchParams.get("care_studio_embed") !== "1" ||
+          url.searchParams.get("care_studio_request") !== request) return;
+      lastHref = url.href;
+      const route = {};
+      for (const field of fields) {
+        const value = url.searchParams.get(field);
+        if (value && value.length <= 2048) route[field] = value;
+      }
+      if (Object.keys(route).length) onRoute(route, url.hash);
+    }
+    function unbind() {
+      connectedShelf = null;
+      for (const remove of undo) {
+        try { remove(); } catch { /* A cross-origin navigation may have replaced the document. */ }
+      }
+      undo = [];
+    }
+    function bind() {
+      if (!active) return;
+      unbind();
+      let child, history, doc;
+      try {
+        child = frame.contentWindow;
+        if (!child || new URL(currentHref()).origin !== base.origin) return;
+        history = child.history;
+        doc = frame.contentDocument;
+      } catch { return; }
+      // Streamlit changes the active reading via replaceState, which emits no popstate.
+      // Scope the wrappers to this child document and release them on replacement.
+      for (const name of ["pushState", "replaceState"]) {
+        const original = history?.[name];
+        if (typeof original !== "function") continue;
+        const wrapped = function (...args) {
+          const result = original.apply(this, args);
+          sample();
+          return result;
+        };
+        history[name] = wrapped;
+        undo.push(() => { if (history[name] === wrapped) history[name] = original; });
+      }
+      for (const event of ["popstate", "hashchange"]) {
+        child.addEventListener?.(event, sample);
+        undo.push(() => child.removeEventListener?.(event, sample));
+      }
+      sample();
+      if (!doc?.dispatchEvent || !child.CustomEvent) return;
+      let restoreQueued = false;
+      let restoring = false;
+      connectedShelf = {
+        checkpoint() { doc.dispatchEvent(new child.CustomEvent("care-pane-shelf-ready")); },
+        restore(view) {
+          if (!active || !lastHref || currentHref() !== lastHref) return false;
+          restoring = true;
+          try {
+            const event = new child.CustomEvent("care-pane-shelf-restore", {cancelable: true, detail: {view}});
+            return !doc.dispatchEvent(event);
+          } finally { restoring = false; }
+        },
+      };
+      function shelfChanged(event) {
+        const shelf = event.detail;
+        const current = entries[index];
+        if (!active || restoring || !lastHref || currentHref() !== lastHref || !["library", "assistant"].includes(current?.route?.view) ||
+            shelf?.version !== 1 || !["library_shelf", "source_shelf"].includes(shelf.kind) ||
+            typeof shelf.scope !== "string" || typeof shelf.identity !== "string" || !shelf.shelf) return;
+        // Keep the shelf's data without retaining objects from a discarded iframe.
+        const snapshot = {...shelf, shelf: {...shelf.shelf}};
+        if (!replayShelf) {
+          visit({...current, shelfView: snapshot});
+          return;
+        }
+        if (restoreQueued) return;
+        restoreQueued = true;
+        const target = replayShelf;
+        // A freshly rendered shelf may publish before it finishes wiring its restore listener.
+        queueMicrotask(() => {
+          restoreQueued = false;
+          if (!active || frame.contentDocument !== doc || target !== replayShelf) return;
+          replayShelf = null;
+          if (!connectedShelf?.restore(target)) entries[index] = {...entries[index], shelfView: snapshot};
+        });
+      }
+      doc.addEventListener("care-pane-shelf-view", shelfChanged);
+      undo.push(() => doc.removeEventListener("care-pane-shelf-view", shelfChanged));
+      connectedShelf.checkpoint();
+    }
+    frame.addEventListener("load", bind);
+    detach = () => {
+      active = false;
+      frame.removeEventListener?.("load", bind);
+      unbind();
+    };
+    bind();
+  }
+  back?.addEventListener?.("click", () => move(-1));
+  forward?.addEventListener?.("click", () => move(1));
+  paint();
+  return {visit, move, watch, disconnect, clear, current: () => entries[index], matches};
+}
+
+function watchSplitLoading(frame, status, view, request = '') {
+  let observer
+  const indicator = view.setTimeout(() => {status.hidden = false}, 1200)
+  const fallback = view.setTimeout(() => {
+    if (!request || matchesRequest(frame.contentDocument)) stop()
+  }, 20000)
+  function matchesRequest(child) {
+    return !request || Boolean(child && new URL(child.URL).searchParams.get('care_studio_request') === request)
+  }
+  function stop() {
+    observer?.disconnect()
+    frame.removeEventListener('load', loaded)
+    view.clearTimeout(indicator); view.clearTimeout(fallback)
+    status.hidden = true
+    frame.removeAttribute('aria-busy')
+  }
+  function loaded() {
+    observer?.disconnect()
+    let child
+    try { child = frame.contentDocument } catch (_) { if (!request) stop(); return }
+    if (!child || child.URL === 'about:blank' || !matchesRequest(child)) return
+    const ready = () => {
+      const app = child.querySelector('[data-testid="stApp"]')
+      const state = app?.getAttribute('data-test-script-state')
+      if (app?.querySelector('[data-testid="stException"],[data-testid="stAlertContentError"]') ||
+          (state === 'notRunning' && app.querySelector('[data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]'))) stop()
+    }
+    observer = new view.MutationObserver(ready)
+    observer.observe(child, {childList:true,subtree:true,attributes:true,attributeFilter:['data-test-script-state']})
+    ready()
+  }
+  frame.setAttribute('aria-busy','true')
+  frame.addEventListener('load',loaded)
+  return stop
+}
+
+function mountReferenceLibraryCompanion(view, base, primary, onClose, {
+  externalLauncher = false, passageTabs = false, topInset, bottomInset, zIndex, onOpenFull,
+} = {}) {
+  const doc = view.document;
+  const host = doc.createElement('div');
+  host.className = 'care-reference-library-companion';
+  if (zIndex !== undefined) host.style.zIndex = String(zIndex);
+  const launcherStyle = doc.createElement('style');
+  const stack = 'body:has(>.care-reference-library-companion[data-library-minimized])';
+  const viewerRoot = '.care-reference-component[data-care-reference-viewer-root]:not(.inline-launcher,.lineage-companion)';
+  const viewer = `${stack} ${viewerRoot}>button.crv-launcher:not([hidden])`;
+  launcherStyle.textContent = `
+    ${stack}{
+      --care-companion-launcher-size:2.25rem;--care-companion-launcher-gap:.35rem;--care-companion-launcher-inset:1rem;
+      --care-companion-launcher-right:max(var(--care-companion-launcher-inset),env(safe-area-inset-right));
+      --care-companion-launcher-bottom:max(var(--care-companion-launcher-inset),env(safe-area-inset-bottom));
+    }
+    @media(max-width:640px){${stack}{--care-companion-launcher-inset:.5rem}}
+    @media(max-width:640px),(pointer:coarse){${stack}{--care-companion-launcher-size:max(44px,2.25rem)}}
+    ${viewer}{
+      right:var(--care-companion-launcher-right);bottom:var(--care-companion-launcher-bottom);
+      inline-size:var(--care-companion-launcher-size);block-size:var(--care-companion-launcher-size);
+      min-inline-size:0;min-block-size:0;padding:0;display:grid;place-items:center;gap:0;
+      border-radius:50%;border-color:color-mix(in srgb,var(--crv-accent) 55%,transparent);
+      background:#191c24;box-shadow:inset 0 1px #d4e5e21b,0 .35rem 1rem #05080d73;
+      opacity:1;transform:none;backdrop-filter:none;-webkit-backdrop-filter:none;
+    }
+    ${viewer} .crv-launcher-label{display:none}
+    ${viewer} svg{inline-size:1.15rem;block-size:1.15rem;fill:var(--crv-accent);filter:none;transform:translateY(.03rem)}
+    ${viewer}:is(:hover,:focus-visible){border-color:var(--crv-accent);background:color-mix(in srgb,var(--crv-accent) 14%,#191c24)}
+    ${viewer}:focus-visible{outline:2px solid var(--crv-accent);outline-offset:1px}
+  `;
+  const shadow = host.attachShadow({mode:'open'});
+  const style = doc.createElement('style');
+  style.textContent = referenceLibraryStyles + `
+    :host{position:fixed;inset:var(--companion-header-bottom,0px) 0 0;z-index:40;pointer-events:none;
+      --ink:#ece9df;--studio-panel-ground:#191c24;--accent:color-mix(in srgb,#4b9083 69%,var(--ink));
+      --accent-rule:color-mix(in srgb,var(--accent) 37%,transparent);
+      --wash:color-mix(in srgb,var(--accent) 14%,var(--studio-panel-ground));
+      --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+      --librarian-edge:max(1rem,env(safe-area-inset-right));--librarian-baseline:max(1rem,env(safe-area-inset-bottom));
+      --studio-inset:calc(2.25rem + clamp(.65rem,1.15vw,1.05rem));--writing-material-sheet-shadow:0 1rem 3rem #060a0c80;
+      --companion-control-finish:linear-gradient(155deg,#ffffff0e,transparent 75%);
+      --companion-inset-edge:inset 0 1px 3px #080c1390;--companion-raised-edge:inset 0 1px #ffffff18,0 1px 2px #0005;
+      font:.86rem/1.35 system-ui,sans-serif;color:var(--ink);}
+    *,*::before,*::after{box-sizing:border-box}
+    [hidden]{display:none!important}
+    button{border:1px solid transparent;font:inherit;color:inherit;cursor:pointer}
+    button:disabled{cursor:default;opacity:.4}
+    button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+    .icon{width:.95rem;height:.95rem;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+    .library-dock,.library-resume-launcher{pointer-events:auto}
+    .library-dock-body iframe[aria-busy="true"]{visibility:hidden}
+    .studio.library-minimized .library-dock{pointer-events:none}
+    .library-dock-head{min-height:2.75rem}
+    .library-dock-heading .eyebrow{font:650 .58rem/1.25 ui-monospace,monospace;letter-spacing:.08em}
+    .library-dock:has(>.library-dock-tabs:not([hidden])){grid-template-rows:auto auto minmax(0,1fr)}
+    .library-dock-tabs{display:flex;gap:.25rem;padding:.3rem .65rem;border-bottom:1px solid var(--accent-rule)}
+    .library-dock-tabs button{padding:.35rem .55rem;border-radius:.35rem;background:transparent;font-size:.76rem;color:inherit;opacity:.72}
+    .library-dock-tabs button:is([aria-selected="true"],:hover,:focus-visible){background:var(--wash);opacity:1}
+    .library-dock-tabs button[aria-selected="true"]{border-color:var(--accent-rule)}
+    .drawer-back-label{display:none}
+    .writing-resume-tools{
+      --accent:var(--care-companion-launcher-accent,#b56f3b);
+      --accent-rule:color-mix(in srgb,var(--accent) 55%,transparent);
+      --wash:color-mix(in srgb,var(--accent) 14%,var(--studio-panel-ground));
+      position:absolute;display:grid;right:var(--care-companion-launcher-right,var(--librarian-edge));
+      bottom:calc(var(--care-companion-launcher-bottom,var(--librarian-baseline)) + var(--care-companion-launcher-size,2.25rem) + var(--care-companion-launcher-gap,.35rem));
+    }
+    .writing-resume-tools .library-resume-launcher{
+      inline-size:var(--care-companion-launcher-size,2.25rem);block-size:var(--care-companion-launcher-size,2.25rem);
+      color:var(--accent);
+    }
+    .writing-resume-tools .library-resume-launcher:focus-visible{outline-color:var(--accent)}
+    @media(max-height:34rem){:host{--studio-inset:.45rem}}
+    @media(max-width:40rem){:host{--studio-inset:.45rem;--librarian-edge:max(.5rem,env(safe-area-inset-right));--librarian-baseline:max(.5rem,env(safe-area-inset-bottom))}
+      .library-dock-head{gap:.26rem;padding-inline:.42rem}.library-dock-controls{gap:.12rem}
+      .library-dock-controls button{width:1.66rem;min-height:1.8rem}.library-pane-history button{width:1.23rem}}
+  `;
+  const panel = doc.createElement('div');
+  panel.className = 'studio';
+  if (bottomInset !== undefined) panel.style.setProperty('--librarian-panel-baseline',bottomInset);
+  panel.innerHTML = referenceLibraryMarkup;
+  shadow.append(style,panel);
+  const dock = panel.querySelector('[data-library-dock]');
+  const frame = dock.querySelector('[data-library-frame]');
+  const status = dock.querySelector('[data-library-loading]');
+  const resume = panel.querySelector('[data-action="resume-library"]');
+  resume.hidden = true;
+  resume.innerHTML = writingResumeLibraryIcon;
+  resume.setAttribute('aria-label','Resume Library');
+  resume.title = 'Resume Library';
+  const action = name => dock.querySelector(`[data-action="${name}"]`);
+  const minimizeButton = action('minimize-library');
+  const expand = action('library-width');
+  const tabPanel = passageTabs ? dock.querySelector('.library-dock-body') : null;
+  const tabButtons = new Map();
+  const tabs = tabPanel && doc.createElement('div');
+  if (tabs) {
+    tabs.className = 'library-dock-tabs';
+    tabs.hidden = true;
+    tabs.setAttribute('role','tablist');
+    tabs.setAttribute('aria-label','Passage views');
+    tabPanel.id = 'care-library-reading-panel';
+    for (const [mode,label] of [['reading','Reading'],['axiom','Axiom Viewer']]) {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.id = `care-library-${mode}-tab`;
+      button.setAttribute('role','tab');
+      button.textContent = label;
+      button.setAttribute('aria-controls',tabPanel.id);
+      button.onclick = () => selectPassageTab(mode);
+      button.onkeydown = event => {
+        if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+        event.preventDefault();
+        const next = {Home:'reading',End:'axiom'}[event.key] || (mode === 'reading' ? 'axiom' : 'reading');
+        selectPassageTab(next);
+        tabButtons.get(next).focus({preventScroll:true});
+      };
+      tabButtons.set(mode,button);
+      tabs.append(button);
+    }
+    dock.insertBefore(tabs,tabPanel);
+  }
+  const history = createLibraryPaneHistory(dock, navigate);
+  let request = '', stopLoading, closed = false;
+  let accentRoot, lastAccent;
+  const accentObserver = view.MutationObserver ? new view.MutationObserver(syncLauncherAccent) : null;
+
+  function syncLauncherAccent() {
+    const accent = accentRoot?.style.getPropertyValue('--crv-accent') || '';
+    if (accent === lastAccent) return;
+    lastAccent = accent;
+    host.style.setProperty('--care-companion-launcher-accent',accent);
+  }
+  function watchLauncherAccent() {
+    if (externalLauncher || !host.hasAttribute('data-library-minimized')) return;
+    const next = doc.querySelector(viewerRoot);
+    if (next !== accentRoot) {
+      accentObserver?.disconnect();
+      accentRoot = next;
+      if (accentRoot) accentObserver?.observe(accentRoot,{attributes:true,attributeFilter:['style']});
+    }
+    syncLauncherAccent();
+  }
+  function measureTop() {
+    const shell = doc.querySelector('.st-key-care_study_workspace_strip') || doc.querySelector('.st-key-care_studio_navigation_host');
+    host.style.setProperty('--companion-header-bottom', Math.max(0,topInset ?? (shell?.getBoundingClientRect().bottom || 0)) + 'px');
+  }
+  function setMinimized(minimized, restoreFocus = true) {
+    if (closed || panel.classList.contains('library-minimized') === minimized) return;
+    panel.classList.toggle('library-minimized',minimized);
+    panel.classList.toggle('library-open',!minimized);
+    dock.inert = minimized;
+    resume.hidden = externalLauncher || !minimized;
+    host.toggleAttribute('data-library-minimized',minimized);
+    host.toggleAttribute('data-library-visible',!minimized);
+    if (minimized) watchLauncherAccent();
+    else { accentObserver?.disconnect(); accentRoot = null; }
+    doc.dispatchEvent(new view.CustomEvent('care:library-companion-visibility',{detail:{open:!minimized}}));
+    if (minimized) {
+      if (restoreFocus) (externalLauncher ? primary : resume)?.focus({preventScroll:true});
+    } else minimizeButton.focus({preventScroll:true});
+  }
+  function setExpanded(expanded) {
+    panel.classList.toggle('library-expanded',expanded);
+    expand.setAttribute('aria-pressed',String(expanded));
+    expand.title = expanded ? 'Restore Library pane' : 'Expand Library pane';
+    expand.setAttribute('aria-label',expand.title);
+  }
+  function paint(entry) {
+    const {route,title} = entry;
+    dock.querySelector('[data-library-title]').textContent = title || 'CARE Library';
+    dock.querySelector('[data-library-label]').textContent = route.view === 'library' ? 'Bookshelf' :
+      entry.passage || route.source_original ? 'Source passage' : 'Reading pane';
+    if (!tabs) return;
+    tabs.hidden = !entry.passage;
+    if (!entry.passage) {
+      tabPanel.removeAttribute('role');
+      tabPanel.removeAttribute('aria-labelledby');
+      return;
+    }
+    tabPanel.setAttribute('role','tabpanel');
+    tabPanel.setAttribute('aria-labelledby',tabButtons.get(entry.tab).id);
+    for (const [mode,button] of tabButtons) {
+      button.setAttribute('aria-selected',String(entry.tab === mode));
+      button.tabIndex = entry.tab === mode ? 0 : -1;
+    }
+  }
+  function navigate(entry) {
+    history.disconnect();
+    stopLoading?.();
+    paint(entry);
+    request = view.crypto.randomUUID();
+    const url = new URL(base);
+    for (const [key,value] of Object.entries(entry.route)) url.searchParams.set(key,value);
+    if (entry.fragment) url.hash = entry.fragment;
+    url.searchParams.set('care_studio_embed','1');
+    url.searchParams.set('care_studio_pane_reading','1');
+    url.searchParams.set('care_studio_request',request);
+    const {view:mode,unit,chapter} = entry.route;
+    if (mode === 'workspace' && (unit || chapter)) {
+      url.searchParams.set('care_studio_focus_pane',unit || chapter);
+      url.searchParams.set('care_studio_focus_edges','0');
+    }
+    stopLoading = watchSplitLoading(frame,status,view,request);
+    frame.src = url.href;
+    history.watch(frame,base,request,(route,fragment)=>{
+      if (history.matches({route,fragment})) return;
+      const current = history.current();
+      // Study removes the one-time inspector request and may resolve the active
+      // sheet in its URL. Those changes are still the selected passage tab.
+      if (current?.passage && route.view === current.route.view && route.work === current.route.work &&
+          route.chapter === current.route.chapter && route.ref === current.route.ref &&
+          route.focus_passage === current.route.focus_passage && fragment === (current.fragment || '') &&
+          (!route.inspect_id || route.inspect_id === current.route.inspect_id)) return;
+      const next = {route,fragment,title:route.work === current?.route.work && route.work ? current.title : 'CARE Library'};
+      history.visit(next);
+      paint(next);
+    });
+  }
+  function openEntry(entry, replace = false) {
+    doc.dispatchEvent(new view.CustomEvent('care:library-companion-open',{detail:{owner:host}}));
+    if (!history.matches(entry) || !!history.current()?.passage !== !!entry.passage) {
+      history.visit(entry,{replace});
+      navigate(entry);
+    }
+    dock.hidden = false;
+    setMinimized(false);
+    minimizeButton.focus({preventScroll:true});
+  }
+  function opened(route,title) {
+    openEntry({route,title});
+  }
+  function openPassage({route,inspectorRoute,title}) {
+    if (!tabs || !inspectorRoute) { opened(route,title); return; }
+    const current = history.current()?.passage?.route;
+    const samePassage = current?.work === route.work && current.chapter === route.chapter &&
+      (current.focus_passage || current.ref) === (route.focus_passage || route.ref);
+    openEntry({route,title,passage:{route,inspectorRoute},tab:'reading'},samePassage);
+  }
+  function selectPassageTab(tab) {
+    const current = history.current();
+    if (!current?.passage || current.tab === tab) return;
+    const entry = {...current,tab,route:tab === 'axiom' ? current.passage.inspectorRoute : current.passage.route};
+    history.visit(entry,{replace:true});
+    navigate(entry);
+  }
+  function close(restoreFocus = false) {
+    if (closed) return;
+    const visible = host.hasAttribute('data-library-visible');
+    closed = true;
+    history.clear();
+    stopLoading?.();
+    accentObserver?.disconnect();
+    view.removeEventListener('resize',measureTop);
+    view.removeEventListener('message',ready);
+    view.removeEventListener('care-reference-viewer-ready',watchLauncherAccent);
+    host.remove();
+    if (!externalLauncher) launcherStyle.remove();
+    if (visible) doc.dispatchEvent(new view.CustomEvent('care:library-companion-visibility',{detail:{open:false}}));
+    if (restoreFocus && primary?.isConnected) primary.focus({preventScroll:true});
+    onClose();
+  }
+  function resumeReading() {
+    if (!history.current()) return;
+    doc.dispatchEvent(new view.CustomEvent('care:library-companion-open',{detail:{owner:host}}));
+    setMinimized(false);
+  }
+  function ready(event) {
+    if (event.origin !== base.origin || event.source !== frame.contentWindow ||
+        event.data?.type !== 'care-studio-reader-ready' || event.data.request !== request) return;
+    stopLoading?.();
+    const heading = event.data.workTitle || event.data.shelfTitle;
+    const current = history.current();
+    if (typeof heading === 'string' && heading && current) {
+      const entry = {...current,title:heading.slice(0,300)};
+      history.visit(entry,{replace:true});
+      paint(entry);
+    }
+  }
+  action('close-library').onclick = () => close(true);
+  minimizeButton.onclick = () => setMinimized(true);
+  resume.onclick = resumeReading;
+  expand.onclick = () => setExpanded(expand.getAttribute('aria-pressed') !== 'true');
+  action('library-shelf').onclick = () => opened({view:'library'},'CARE Library');
+  action('library-full').onclick = () => {
+    const current = history.current();
+    const url = new URL(base);
+    for (const [key,value] of Object.entries(current.route)) url.searchParams.set(key,value);
+    if (current.fragment) url.hash = current.fragment;
+    if (onOpenFull) onOpenFull(url,current);
+    else view.location.assign(url.href);
+  };
+  host.addEventListener('keydown',event=>{
+    if (event.key !== 'Escape' || event.defaultPrevented || !host.hasAttribute('data-library-visible')) return;
+    event.preventDefault();
+    if (expand.getAttribute('aria-pressed') === 'true') setExpanded(false);
+    else setMinimized(true);
+  });
+  panel.classList.add('library-minimized');
+  if (!externalLauncher) doc.head.append(launcherStyle);
+  doc.body.append(host);
+  measureTop();
+  view.addEventListener('resize',measureTop);
+  view.addEventListener('message',ready);
+  view.addEventListener('care-reference-viewer-ready',watchLauncherAccent);
+  return {dock:host, open:opened, openPassage, close, minimize:(restoreFocus = true)=>setMinimized(true,restoreFocus), resume:resumeReading,
+    visible:()=>host.hasAttribute('data-library-visible')};
+}
+
+return {mount:mountReferenceLibraryCompanion, icon:writingResumeLibraryIcon};})();
 // Offline editions contain only the source passages mounted in this pane.
 // Store EPUB members without compression, with the required mimetype first.
 function cleanStoredZip(entries) {
@@ -8299,38 +10381,128 @@ const cleanCopySelector = '.passage-text,.axiom-text,.route-card-text,.item-copy
 const cleanRowId = row => row?.dataset.refId || row?.dataset.itemId || '';
 const cleanPaneOwners = new WeakMap();
 const cleanPaneSessions = new WeakMap();
+
+function cleanReaderPassageSource(passageId) {
+  const address = /^(RAW_[^:\s]+):(P\d+|S\d+)$/i.exec(passageId || '');
+  if (!address || (/^S/i.test(address[2]) && !/^RAW_DLG_/i.test(address[1]))) return '';
+  return address[1];
+}
+
+function cleanReaderPassage(page, event, {allowTextSelection = false} = {}) {
+  if (page.body.dataset.passages !== 'true' || event.defaultPrevented || event.button !== 0 ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+  const target = event.target;
+  const marker = target.closest?.('[data-reader-passage]');
+  if (!marker && (target.closest?.('a,button,input,select,textarea,label,summary,[contenteditable],.care-source-note-ref') ||
+      (!allowTextSelection && page.defaultView?.getSelection()?.isCollapsed === false))) return null;
+  const passage = target.closest?.('[data-passage-id]');
+  const section = passage?.closest('.source-section[data-source-id]');
+  const passageId = passage?.dataset.passageId;
+  const sourceId = section?.dataset.sourceId;
+  if (!sourceId || cleanReaderPassageSource(passageId) !== sourceId ||
+      (marker && marker.dataset.readerPassage !== passageId)) return null;
+  return {sourceId, passageId};
+}
+
 function cleanPaneRows(pane) {
   return [...pane.querySelectorAll(cleanRowSelector)].filter(row =>
     row.closest('[data-pane]') === pane && row.querySelector(cleanCopySelector));
 }
 
-async function cleanRegisteredChapters(view, stack, rows, signal) {
+async function cleanRegisteredChapters(view, stack, rows, signal, {preferredLanguage = '', original = false} = {}) {
   const url = stack.original_reader?.registered_book_url;
-  if (!/^\/study-original\/[a-f0-9]{64}\/registered-book$/.test(url || '')) return null;
-  try {
-    const response = await view.fetch(url, {signal});
-    if (!response.ok) return null;
-    const book = await response.json(), current = stack.active_chapter;
-    if (book.work_id !== stack.work.id || !Array.isArray(book.chapters)) return null;
-    const byId = new Map(book.chapters.map(chapter => [chapter.raw_unit_id, chapter]));
-    const mounted = byId.get(current?.raw_unit_id)?.passages || [];
-    const saved = current?.passages || [];
-    // A historical pane or a translated chapter can share the same addresses.
-    // Keep its edition if any of its words differ from the registered book.
-    if (!mounted.length || mounted.length !== rows.length || saved.length !== rows.length ||
-      !mounted.every((row, index) => row.id && row.id === cleanRowId(rows[index]) &&
-        row.id === saved[index].id && row.text.trim() === saved[index].text.trim())) return null;
-    const order = stack.chapters?.length ? stack.chapters : book.chapters;
-    const chapters = order.map(option => {
-      const chapter = byId.get(option.raw_unit_id);
-      return {raw_unit_id:option.raw_unit_id, title:option.heading_title || option.title || chapter?.title,
-        passages:chapter?.passages || []};
-    });
-    return chapters;
-  } catch { return null; }
+  if (!/^\/study-original\/[a-f0-9]{64}\/format\/registered-book$/.test(url || '')) return null;
+  const current = stack.active_chapter;
+  const translated = current?.source_rendition_type && current.source_rendition_type !== 'canonical';
+  const language = current?.source_language;
+  const originalLanguage = current?.source_versions?.options?.find(option => option.rendition_type === 'canonical')?.language_code ||
+    (!translated && (language || current?.language_code)) || 'und';
+  const preferredTranslation = !current?.source_version_explicit && preferredLanguage !== 'original' &&
+    preferredLanguage !== originalLanguage ? preferredLanguage : '';
+  const requestedLanguage = original ? '' : (translated ? language : preferredTranslation);
+  const readBook = async address => {
+    if (signal.aborted) return null;
+    try {
+      const response = await view.fetch(address, {signal, cache:'no-store'});
+      if (!response.ok) return null;
+      const book = await response.json();
+      return book.work_id === stack.work.id && Array.isArray(book.chapters) &&
+        book.chapters.every(chapter => chapter.raw_unit_id && Array.isArray(chapter.passages)) &&
+        book.chapters.some(chapter => chapter.passages.length) ? book : null;
+    } catch { return null; }
+  };
+  const matchesRegisteredText = chapter => {
+    const saved = current?.passages || [], passages = chapter?.passages || [];
+    return passages.length > 0 && passages.length === saved.length &&
+      passages.every((row, index) => row.id && row.id === saved[index].id && row.text.trim() === saved[index].text.trim());
+  };
+  const matchesMountedRows = chapter => matchesRegisteredText(chapter) && chapter.passages.length === rows.length &&
+    chapter.passages.every((row, index) => row.id === cleanRowId(rows[index]));
+  const translation = requestedLanguage ? await readBook(url + '?language=' + encodeURIComponent(requestedLanguage) + '&partial=1' +
+    (translated && current.source_translate_quotations ? '&quotations=1' : '')) : null;
+  const openedChapter = translation?.chapters.find(chapter => chapter.raw_unit_id === current?.raw_unit_id);
+  const keepTranslation = translation?.language === requestedLanguage && openedChapter &&
+    (!translated || matchesRegisteredText(openedChapter));
+  // The book inventory is independent of passages mounted in the chapter pane.
+  // Use the pane rendition on its own if the saved book cannot verify it.
+  if (translated && !original && !keepTranslation) return null;
+  const book = keepTranslation ? translation : await readBook(url);
+  if (!book) return null;
+  // The registered inventory includes source sections with no accompanying CARE build.
+  const chapters = book.chapters.map(chapter => {
+    if (chapter.raw_unit_id !== current?.raw_unit_id || !matchesMountedRows(chapter)) return chapter;
+    return {...chapter, passages:chapter.passages.map((row, index) => ({...row, ...current.passages[index]}))};
+  });
+  return {chapters, language:book.language || (keepTranslation ? requestedLanguage : originalLanguage),
+    kind:keepTranslation ? (translated ? current.source_rendition_type : 'machine') : 'canonical',
+    originalLanguage,
+    translatedCount:book.translated_count,
+    fallbackFromLanguage:requestedLanguage && !keepTranslation ? requestedLanguage : ''};
 }
 
-function cleanPassage(doc, value, index, passageId, paneRow, fallbackId) {
+// Copy the reading presentation as semantic nodes. Source HTML, event handlers
+// and arbitrary image URLs never enter the offline document.
+function cleanPaneMarkup(doc, copy, markup) {
+  const template = doc.createElement('template');
+  template.innerHTML = markup;
+  const semantic = new Set('p h1 h2 h3 h4 h5 h6 blockquote pre code strong b em i u s del ins sup sub small br hr a figure figcaption table caption thead tbody tfoot tr td th ul ol li dl dt dd ruby rt rp bdi bdo details summary'.split(' '));
+  const endnoteClasses = new Set(['care-source-note-ref','care-source-endnotes','care-endnote-heading','care-endnote-list','care-endnote-preface','care-endnote-continuation']);
+  function append(child, target) {
+    if (child.nodeType === 3) { target.append(doc.createTextNode(child.nodeValue)); return; }
+    const tag = child.localName;
+    if (!tag || ['script','style','iframe','object','embed','svg','math','template'].includes(tag)) return;
+    if (tag === 'img') {
+      const src = child.getAttribute('src') || '';
+      if (!/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(src)) return;
+      const img = doc.createElement('img');
+      img.src = src; img.alt = child.getAttribute('alt') || 'Source illustration';
+      for (const axis of ['width','height']) if (/^\d{1,5}$/.test(child.getAttribute(axis) || '')) img.setAttribute(axis, child.getAttribute(axis));
+      img.style.maxWidth = '100%'; img.style.height = 'auto';
+      target.append(img); return;
+    }
+    let node = target;
+    const endnoteClass = [...child.classList].find(name => endnoteClasses.has(name));
+    if (semantic.has(tag) || (endnoteClass && ['section','div'].includes(tag))) {
+      node = doc.createElement(tag);
+      if (tag === 'a' && /^https?:\/\//i.test(child.getAttribute('href') || '')) {
+        node.href = child.getAttribute('href'); node.target = '_blank'; node.rel = 'noopener noreferrer';
+      }
+      if (tag === 'details') node.className = 'source-notes';
+      if (tag === 'figure') node.className = 'source-figure';
+      if (/^h[1-6]$/.test(tag)) node.className = 'source-subheading';
+      if (tag === 'p' && child.querySelector('br')) node.className = 'lineated';
+      if (endnoteClass) node.className = endnoteClass;
+      if (tag === 'ol' && /^-?\d+$/.test(child.getAttribute('start') || '')) node.start = Number(child.getAttribute('start'));
+      if (tag === 'li' && /^-?\d+$/.test(child.getAttribute('value') || '')) node.value = Number(child.getAttribute('value'));
+      for (const attr of ['colspan','rowspan']) if (['td','th'].includes(tag) && /^\d{1,3}$/.test(child.getAttribute(attr) || '')) node.setAttribute(attr,child.getAttribute(attr));
+      target.append(node);
+    }
+    for (const nested of child.childNodes) append(nested, node);
+  }
+  for (const child of template.content.childNodes) append(child, copy);
+}
+
+function cleanPassage(doc, saved, index, passageId, paneRow, fallbackId) {
   const passage = doc.createElement('div');
   passage.className = 'source-passage';
   if (paneRow !== undefined) passage.dataset.paneRow = String(paneRow);
@@ -8338,34 +10510,88 @@ function cleanPassage(doc, value, index, passageId, paneRow, fallbackId) {
     passage.id = 'ref=' + passageId;
     passage.dataset.passageId = passageId;
   } else passage.id = fallbackId;
-  const marker = doc.createElement('span');
+  const inspectable = Boolean(cleanReaderPassageSource(passageId));
+  const marker = doc.createElement(inspectable ? 'button' : 'span');
   marker.className = 'passage-marker';
   marker.dataset.passageNumber = String(index + 1);
-  marker.setAttribute('aria-hidden', 'true');
+  if (inspectable) {
+    marker.type = 'button';
+    marker.dataset.readerPassage = passageId;
+    marker.setAttribute('aria-label', `Passage ${index + 1}`);
+    marker.setAttribute('aria-pressed', 'false');
+    marker.title = 'Double-click or press Enter to open in the Library pane';
+  } else marker.setAttribute('aria-hidden', 'true');
   const copy = doc.createElement('div');
   copy.className = 'passage-copy';
-  for (const block of cleanPaneBlocks(value)) {
-    const paragraph = doc.createElement('p');
-    if (block.lineated) paragraph.className = 'lineated';
-    paragraph.textContent = block.text;
-    copy.append(paragraph);
+  const view = saved.reading_projection;
+  const markup = saved.beautiful_reading_block_html || (!saved.beautiful_apparatus_only && saved.reading_block_html);
+  if (markup) cleanPaneMarkup(doc, copy, markup);
+  else if (!saved.beautiful_apparatus_only) {
+    const blocks = view?.blocks || cleanPaneBlocks(saved.reading_text ?? saved.text).map(block => [0, block.text]);
+    const body = view?.quotation ? doc.createElement('blockquote') : copy;
+    if (body !== copy) copy.append(body);
+    for (const [level, wording] of blocks) {
+      const paragraph = doc.createElement(level ? 'h' + Math.max(2, Math.min(6, level)) : 'p');
+      if (level) paragraph.className = 'source-subheading';
+      if (!level && /[\r\n]|^[ \t]/.test(wording)) paragraph.className = 'lineated';
+      paragraph.textContent = wording;
+      body.append(paragraph);
+    }
+  }
+  if (!markup && view?.notes?.length && !saved.beautiful_apparatus_only) {
+    const notes = doc.createElement('details'), summary = doc.createElement('summary');
+    notes.className = 'source-notes'; summary.textContent = 'Source notes';
+    notes.append(summary);
+    for (const [label, url] of view.notes) {
+      const note = doc.createElement('p');
+      if (/^https?:\/\//i.test(url)) {
+        const link = doc.createElement('a'); link.href = url; link.rel = 'noopener noreferrer';
+        link.target = '_blank'; link.textContent = label; note.append(link);
+      } else note.textContent = label;
+      notes.append(note);
+    }
+    copy.append(notes);
   }
   passage.append(marker, copy);
   return passage;
 }
 
-function paneSourceDocument(runtime, pane, rows, urls, bookChapters = null) {
+const bookHeadingDepth = {book:0, chapter:1, section:2, subsection:3};
+
+function cleanBookOpener(doc, divisions) {
+  const opener = doc.createElement('header');
+  opener.className = 'source-section-title source-section-opener';
+  for (const division of divisions) {
+    const heading = doc.createElement('h' + (bookHeadingDepth[division.rank] + 2));
+    heading.className = 'source-section-heading';
+    heading.dataset.headingRank = division.rank;
+    for (const [type, value] of [['label', division.label], ['title', division.title]]) {
+      if (!value) continue;
+      const part = doc.createElement('span');
+      part.className = 'source-heading-' + type;
+      part.textContent = value;
+      if (heading.childElementCount) heading.append(' ');
+      heading.append(part);
+    }
+    opener.append(heading);
+  }
+  return opener;
+}
+
+function paneSourceDocument(runtime, pane, rows, urls, book = null, bookUnavailable = false, alternateBook = '') {
   const stack = runtime.connectionStack?.(pane) || runtime.data?.stacks?.[pane.dataset.book] || runtime.data?.stack || {};
   const work = stack.work || {};
   const primaryChapter = !pane.classList.contains('route-pane') && (pane.dataset.reading ? pane.dataset.reading === stack.active_chapter?.raw_unit_id : pane.classList.contains('source-pane'));
   const chapter = primaryChapter ? stack.active_chapter : null;
   const title = chapter?.reading_title || chapter?.title ||
     pane.querySelector('.source-head h2 .reader-full-title,.care-head h2,.pane-intro h3 .reader-full-title,.window-titlebar strong .reader-full-title,.window-titlebar strong')?.textContent.trim() || 'Source section';
-  const kind = chapter?.source_rendition_type;
+  const bookChapters = book?.chapters;
+  const kind = book?.kind || chapter?.source_rendition_type;
   const edition = kind === 'machine' ? 'Saved machine translation' : kind === 'supplied' ? 'Supplied translation' :
     kind && kind !== 'canonical' ? 'Saved source rendition' : 'Saved source';
-  const language = chapter?.source_language || chapter?.language_code || 'und';
+  const language = book?.language || chapter?.source_language || chapter?.language_code || 'und';
   const doc = new DOMParser().parseFromString(cleanSourceShell, 'text/html');
+  doc.body.dataset.readerMastheadPending = '';
   // The portable shell is an offline document. The host supplies its navigation
   // and any verified download destinations for this particular book.
   doc.querySelectorAll('head link,head script[type="application/ld+json"],meta[name="description"],.section-nav').forEach(node => node.remove());
@@ -8373,15 +10599,52 @@ function paneSourceDocument(runtime, pane, rows, urls, bookChapters = null) {
   doc.title = (bookChapters && work.title) || title;
   doc.documentElement.lang = language;
   doc.querySelector('.source-section').lang = language;
-  set('.book-title', work.title || title);
+  doc.getElementById('passage-toggle').defaultChecked = true;
+  set('.book-title', bookChapters ? work.title || title : title);
   set('.book-author', work.author || '');
+  set('[data-reader-title]', doc.title);
+  const scope = doc.querySelector('[data-reader-edition]');
+  const languageName = code => {
+    if (code === 'und') return 'Language unrecorded';
+    try { return new Intl.DisplayNames(['en'], {type:'language'}).of(code); } catch { return code; }
+  };
+  const partial = book?.translatedCount < bookChapters?.length;
+  const coverage = partial ? book.translatedCount + ' of ' + bookChapters.length + ' sections translated' : '';
+  const originalCount = bookChapters?.filter(source => source.fallback_language).length || 0;
+  const editionCoverage = originalCount ? coverage + ' · ' + originalCount + ' in the original' : coverage;
+  if (partial || kind === 'machine' || kind === 'supplied' || book?.fallbackFromLanguage || bookUnavailable || !bookChapters) {
+    scope.hidden = false;
+    scope.textContent = [languageName(language), editionCoverage || (bookChapters ? edition : 'Current section')].join(' · ');
+  }
+  const contentsHeading = doc.querySelector('[data-contents-page] h2 a');
+  contentsHeading.href = '#reader-navigation';
+  contentsHeading.dataset.openReaderContents = '';
+  contentsHeading.textContent = bookChapters ? 'Contents' : 'Contents of this section';
   const languageControl = doc.querySelector('#reader-language');
   const versions = chapter?.source_versions;
   const choices = (versions?.options || []).filter(option => option.available !== false);
   const selectedVersion = choices.find(option => String(option.id) === String(versions?.selected_id));
-  let languageLabel = language;
-  try { languageLabel = language === 'und' ? 'Language unrecorded' : new Intl.DisplayNames(['en'], {type:'language'}).of(language); } catch { /* Keep the saved language code. */ }
-  languageControl.replaceChildren(new Option(selectedVersion?.label || languageLabel, language));
+  languageControl.replaceChildren(new Option((selectedVersion?.language_code === language && selectedVersion?.label) || languageName(language), language));
+  const languageRow = languageControl.closest('.control-row');
+  const availability = editionCoverage || (book?.fallbackFromLanguage ?
+    'No saved ' + languageName(book.fallbackFromLanguage) + ' source translation is available for this book.' :
+    bookUnavailable && kind !== 'canonical' ? 'The selected translation is open for the current section.' : '');
+  if (availability) {
+    const notice = doc.createElement('p');
+    notice.className = 'control-note';
+    notice.textContent = availability;
+    languageRow.after(notice);
+  }
+  if (alternateBook) {
+    const switchEdition = doc.createElement('a');
+    switchEdition.href = '#switch-edition';
+    switchEdition.dataset.readerAlternateEdition = '';
+    switchEdition.className = 'control-note';
+    const originalName = book.originalLanguage === 'und' ? '' : languageName(book.originalLanguage) + ' ';
+    switchEdition.textContent = alternateBook === 'original' ? 'Open complete ' + originalName + 'original' :
+      'Return to the ' + languageName(alternateBook) + ' translation';
+    languageRow.after(switchEdition);
+  }
   if (choices.length > 1 && pane.querySelector('[data-sheet-version-menu]')) {
     const languages = doc.createElement('a');
     languages.href = '#choose-language';
@@ -8389,7 +10652,7 @@ function paneSourceDocument(runtime, pane, rows, urls, bookChapters = null) {
     languages.textContent = 'Choose a saved language in CARE';
     languages.title = choices.map(option => option.label || option.language_code).join(' · ');
     languages.className = 'control-note';
-    languageControl.closest('.control-row').after(languages);
+    languageRow.after(languages);
   }
   languageControl.disabled = true;
   const registered = new Map((chapter?.passages || []).map(row => [row.id, row]));
@@ -8412,57 +10675,297 @@ function paneSourceDocument(runtime, pane, rows, urls, bookChapters = null) {
   const mounted = rows.map((row, index) => {
     const saved = registered.get(cleanRowId(row)) || chapter?.passages?.[index];
     const rendered = row.querySelector(cleanCopySelector);
-    return {id:exact ? cleanRowId(row) : '', text:saved?.text ?? (rendered.innerText || rendered.textContent)};
+    return {...saved, id:exact ? cleanRowId(row) : '',
+      text:saved?.text ?? (rendered.innerText || rendered.textContent),
+      reading_block_html:saved?.reading_block_html || rendered.innerHTML};
   });
-  const chapters = bookChapters || [{raw_unit_id:activeId, title, passages:mounted}];
+  const chapters = bookChapters || [{...chapter, raw_unit_id:activeId, title, passages:mounted}];
   const template = doc.querySelector('.source-section');
   const toc = doc.querySelector('.document-contents-list'), list = doc.querySelector('.contents-list');
   const printed = toc.firstElementChild, item = list.firstElementChild;
+  const apparatus = doc.createElement('details');
+  apparatus.className = 'edition-note source-notes';
+  const apparatusLabel = doc.createElement('summary');
+  apparatusLabel.textContent = 'Transcription notes'; apparatus.append(apparatusLabel);
+  const titleKey = value => String(value || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLocaleLowerCase().replace(/[.]+$/, '');
+  const titles = chapters.map(chapter => titleKey(chapter.title));
+  const downloadParagraphs = [];
+  if (chapters.every(chapter => chapter.reading_reference || chapter.reading_structure)) {
+    toc.closest('.document-contents').dataset.flowIndex = '';
+  }
+  let previousGroup = '', previousDivisions = [];
+  const divisionLabels = new Map();
+  for (const {book_layout: layout} of chapters) {
+    if (!layout) continue;
+    const openingKeys = new Set(layout.openings.map(opening => opening.key));
+    for (const division of [...layout.groups, layout.entry]) {
+      if (division.title && (!divisionLabels.has(division.key) || openingKeys.has(division.key))) {
+        divisionLabels.set(division.key, division);
+      }
+    }
+  }
   toc.replaceChildren(); list.replaceChildren();
+  function appendContents(id, label, {division = null, groupOnly = false, editionMark = ''} = {}) {
+    const entry = printed.cloneNode(true), link = entry.querySelector('a');
+    entry.classList.add('toc-entry');
+    if (division) {
+      entry.dataset.tocDepth = String(bookHeadingDepth[division.rank]);
+      if (groupOnly || division.rank === 'chapter') entry.classList.add('toc-heading');
+      if (groupOnly) entry.dataset.tocGroupOnly = '';
+      if (division.label) {
+        const ordinal = doc.createElement('span');
+        ordinal.className = 'toc-label'; ordinal.textContent = division.label;
+        link.querySelector('.toc-title').before(ordinal);
+      }
+    }
+    link.querySelector('.toc-title').replaceChildren(...label.childNodes);
+    if (editionMark) {
+      const status = doc.createElement('small');
+      status.className = 'toc-edition-mark'; status.lang = 'en'; status.textContent = editionMark;
+      link.querySelector('.toc-title').append(' ', status);
+    }
+    link.setAttribute('href', '#' + id);
+    entry.querySelector('[data-page-ref]').dataset.pageRef = id;
+    toc.append(entry);
+    return entry;
+  }
   for (const [number, source] of chapters.entries()) {
     const id = bookChapters ? 'source-' + source.raw_unit_id : 'source-pane';
     const section = template.cloneNode(false);
     section.id = id;
     section.dataset.sourceId = source.raw_unit_id;
-    const heading = doc.createElement('h2'), text = doc.createElement('div');
-    heading.className = 'source-section-title';
-    heading.textContent = source.title;
+    const fallbackLanguage = source.fallback_language;
+    const originalMark = fallbackLanguage === 'und' ? 'Original text' : fallbackLanguage ? languageName(fallbackLanguage) + ' original' : '';
+    if (fallbackLanguage) section.lang = fallbackLanguage;
+    const reference = source.reading_reference || '';
+    const flow = reference ? {type:'reference', item:reference} : source.reading_structure;
+    const layout = source.book_layout;
+    const newDivisions = layout?.groups.filter((division, index) => previousDivisions[index] !== division.key)
+      .map(division => divisionLabels.get(division.key)).filter(Boolean) || [];
+    previousDivisions = layout ? [...layout.groups, layout.entry].map(division => division.key) : [];
+    const group = flow?.group || '', groupStart = group && group !== previousGroup;
+    previousGroup = group;
+    if (flow) {
+      section.dataset.readingFlow = flow.type;
+      section.dataset.sourceTitle = source.title;
+    }
+    if (layout) {
+      section.dataset.sourceTitle = [layout.entry.label, layout.entry.title].filter(Boolean).join(' ');
+      if (layout.continuation) section.dataset.readingFlow = 'continuation';
+    }
+    const opener = layout ? cleanBookOpener(doc, layout.continuation ? newDivisions : [...newDivisions, layout.entry]) : null;
+    const heading = opener || doc.createElement('h2'), text = doc.createElement('div');
+    if (!opener) {
+      heading.className = 'source-section-title';
+      heading.textContent = groupStart ? group : source.title;
+    }
     text.className = 'source-text';
-    source.passages.forEach((passage, index) => text.append(cleanPassage(doc, passage.text, index, passage.id,
-      source.raw_unit_id === activeId ? index : undefined, 'pane-row-' + (bookChapters ? number + '-' : '') + index)));
+    const chapterNotes = doc.createElement('details'), chapterLabel = doc.createElement('summary');
+    chapterLabel.textContent = source.title; chapterNotes.append(chapterLabel);
+    const headingKeys = new Set([source.title, source.original_title, source.source_section_label,
+      ...(source.reading_heading_titles || [])].filter(Boolean).map(titleKey));
+    const openingRows = new Map((layout?.openings || []).map(opening => [opening.row, opening.blocks.map(titleKey)]));
+    let opening = true, last = null;
+    const folded = [];
+    source.passages.forEach((passage, index) => {
+      const row = cleanPassage(doc, passage, index, passage.id, source.raw_unit_id === activeId ? index : undefined,
+        'pane-row-' + (bookChapters ? number + '-' : '') + index);
+      const copy = row.querySelector('.passage-copy');
+      for (const note of copy.querySelectorAll('details')) {
+        const summary = note.querySelector('summary');
+        if (summary) summary.textContent = 'Passage ' + (index + 1) + ' · ' + summary.textContent;
+        chapterNotes.append(note);
+      }
+      const expected = openingRows.get(index), blocks = [...copy.children];
+      if (expected?.length === blocks.length && blocks.every((block, n) =>
+        !block.querySelector(':not(br)') && titleKey(block.textContent) === expected[n])) {
+        for (const block of blocks) block.remove();
+      }
+      for (const block of [...copy.children]) {
+        if (!opening) break;
+        const value = block.textContent.trim();
+        const noteRefs = block.matches('.source-subheading') ? [...block.querySelectorAll('sup.care-source-note-ref')] : [];
+        if (opener && noteRefs.length && !block.querySelector('img')) {
+          const plain = block.cloneNode(true);
+          plain.querySelectorAll('sup.care-source-note-ref').forEach(note => note.remove());
+          const headingTitle = opener.querySelector('.source-section-heading:last-child .source-heading-title');
+          if (headingTitle && headingKeys.has(titleKey(plain.textContent))) {
+            const punctuation = /[.!?]+$/.exec(headingTitle.textContent);
+            if (punctuation) headingTitle.firstChild.splitText(punctuation.index).before(...noteRefs);
+            else headingTitle.append(...noteRefs);
+            block.remove();
+            continue;
+          }
+        }
+        if (headingKeys.has(titleKey(value)) && !block.querySelector('img')) block.remove();
+        else if (value.length > 95 || value.split(/\s+/).length > 12) opening = false;
+      }
+      if (flow?.type === 'item' || flow?.type === 'continuation') {
+        for (const block of copy.querySelectorAll(':scope > p,:scope > h2,:scope > h3,:scope > h4')) {
+          const words = block.textContent.trim();
+          const kind = source.reading_list_labels?.[words];
+          if (['rubric','unit','proof'].includes(kind)) {
+            const rubric = doc.createElement('h3');
+            rubric.className = 'source-list-' + kind;
+            rubric.append(...block.childNodes); block.replaceWith(rubric);
+            continue;
+          }
+          const prefix = /^[ \t]*([IVXLCDM]{1,12}[.)]|[0-9]{1,4}[.)])(?=\s)/i.exec(block.firstChild?.nodeValue || '');
+          if (prefix && (source.reading_list_labels?.[prefix[1]] === 'number' ||
+              flow.item === prefix[1].slice(0, -1))) {
+            const numeral = block.firstChild.splitText(prefix[0].length - prefix[1].length);
+            numeral.splitText(prefix[1].length);
+            const mark = doc.createElement('span'); mark.className = 'source-item-number';
+            numeral.replaceWith(mark); mark.append(numeral);
+            block.classList.add('source-list-statement');
+          }
+        }
+      }
+      if (!copy.textContent.trim() && !copy.querySelector('img,table,hr')) {
+        row.classList.add('source-locator'); row.replaceChildren(); folded.push(row);
+        return;
+      }
+      const first = copy.firstElementChild;
+      const predecessor = passage.beautiful_join_previous || passage.reading_projection?.join_previous;
+      const inlineImage = passage.beautiful_inline_figure && copy.childElementCount === 1 &&
+        first?.matches('figure') && !first.querySelector('figcaption') && first.querySelector(':scope > img:only-child');
+      const joinsProse = predecessor && last?.id === predecessor && first?.matches('p:not(.lineated)');
+      if ((inlineImage || joinsProse) && last?.block?.matches('p:not(.lineated)')) {
+        for (const locator of folded.splice(0)) {
+          const seam = doc.createElement('span');
+          for (const {name, value} of locator.attributes) seam.setAttribute(name, value);
+          last.block.append(seam);
+        }
+        const continuation = doc.createElement('span');
+        for (const {name, value} of row.attributes) if (name !== 'class') continuation.setAttribute(name,value);
+        if (inlineImage) {
+          continuation.className = 'source-inline-figure';
+          continuation.append(row.querySelector('.passage-marker'), '\u2060', inlineImage, '\u2060');
+          last.block.append(doc.createTextNode(' '), continuation);
+          return;
+        }
+        continuation.append(row.querySelector('.passage-marker'), ...first.childNodes);
+        last.block.append(doc.createTextNode(' '), continuation);
+        first.remove();
+        row.removeAttribute('id'); row.removeAttribute('data-passage-id'); row.removeAttribute('data-pane-row');
+        last = {id:passage.id, block:copy.lastElementChild || last.block};
+        if (copy.childElementCount) text.append(row);
+        return;
+      }
+      text.append(...folded.splice(0), row);
+      if (copy.querySelector('figure')) row.classList.add('figure-passage');
+      if (!passage.beautiful_inline_figure) last = {id:passage.id, block:copy.lastElementChild};
+    });
+    text.append(...folded);
+    if (source.reading_inline_notes_html) cleanPaneMarkup(doc, text, source.reading_inline_notes_html);
+    if (bookChapters && !layout?.continuation) {
+      downloadParagraphs.push(...(layout ? [...newDivisions, layout.entry].map(division =>
+        [division.label, division.title].filter(Boolean).join(' ')) : [source.title]));
+    }
+    if (originalMark) downloadParagraphs.push(originalMark);
+    let noteNumber = 0;
+    for (const block of text.querySelectorAll('.passage-copy > :is(p,h1,h2,h3,h4,h5,h6,blockquote,pre,ol,ul,table,figure),.care-source-endnotes > :is(h3,div),.care-endnote-list > li')) {
+      for (const br of block.querySelectorAll('br')) br.after(doc.createTextNode('\n'));
+      const list = block.parentElement;
+      let number = '';
+      if (list.matches('.care-endnote-list')) {
+        noteNumber = block.hasAttribute('value') ? block.value : block === list.firstElementChild ? list.start : noteNumber + 1;
+        number = noteNumber + '. ';
+      }
+      downloadParagraphs.push(number + (block.textContent.trim() || block.querySelector('img')?.alt || ''));
+      for (const br of block.querySelectorAll('br')) br.nextSibling?.remove();
+    }
+    for (const note of chapterNotes.querySelectorAll('p')) downloadParagraphs.push(note.textContent);
+    if (chapterNotes.childElementCount > 1) apparatus.append(chapterNotes);
+    let contentsTitle = layout?.entry.title || flow?.label || source.title;
+    if (!layout && titles.indexOf(titles[number]) !== titles.lastIndexOf(titles[number])) {
+      const start = Array.from(text.querySelectorAll('p')).find(p => p.textContent.trim().length > 45);
+      if (start) contentsTitle += ' — ' + start.textContent.trim().split(/\s+/).slice(0, 7).join(' ') + '…';
+    }
     if (!source.passages.length) {
       const unavailable = doc.createElement('p');
       unavailable.className = 'unavailable';
-      unavailable.textContent = 'The saved text for this chapter is unavailable.';
+      unavailable.lang = 'en';
+      unavailable.textContent = source.translation_unavailable ?
+        'A saved translation is unavailable for this section.' : 'The saved text for this chapter is unavailable.';
       text.append(unavailable);
+      if (source.translation_unavailable) downloadParagraphs.push(unavailable.textContent);
     }
-    section.append(heading, text);
+    const showHeading = opener ? opener.childElementCount > 0 : (!flow || groupStart);
+    if (originalMark) {
+      const opening = opener || cleanBookOpener(doc, []);
+      if (!opener && showHeading) {
+        heading.className = 'source-section-heading';
+        opening.append(heading);
+      }
+      const mark = doc.createElement('p');
+      mark.className = 'source-edition-mark'; mark.lang = 'en'; mark.textContent = originalMark;
+      opening.lang = language;
+      opening.append(mark);
+      section.append(opening);
+    } else if (showHeading) section.append(heading);
+    const marker = flow?.item;
+    const start = text.querySelector('.passage-copy')?.textContent.trimStart().toLocaleLowerCase() || '';
+    const alreadyPrinted = (marker && [...text.querySelectorAll('.source-item-number')].some(
+      number => titleKey(number.textContent.replace(/[.)]$/, '')) === titleKey(marker))) ||
+      [marker, flow?.label].filter(Boolean).some(label => {
+      const prefix = label.toLocaleLowerCase();
+      return start.startsWith(prefix) && /^[.)·:\s]|^$/.test(start.slice(prefix.length));
+    });
+    if (marker && (reference || !alreadyPrinted)) {
+      const mark = doc.createElement('a');
+      mark.className = 'source-flow-marker'; mark.setAttribute('href','#' + id);
+      mark.setAttribute('aria-label',source.title); mark.title = source.title; mark.textContent = marker;
+      section.append(mark);
+    }
+    section.append(text);
     template.before(section);
 
-    const row = item.cloneNode(true), link = row.querySelector('a'), entry = printed.cloneNode(true);
-    row.dataset.sourceTitle = link.dataset.sourceTitle = source.title;
+    const row = item.cloneNode(true), link = row.querySelector('a');
+    row.dataset.sourceTitle = link.dataset.sourceTitle = flow ? source.title : contentsTitle;
     link.dataset.sourceTarget = id;
     link.setAttribute('href', '#' + id);
     link.removeAttribute('aria-current');
     if (source.raw_unit_id === activeId) link.setAttribute('aria-current', 'page');
     link.firstElementChild.textContent = String(number + 1).padStart(2, '0');
-    link.lastElementChild.textContent = source.title;
+    const label = link.lastElementChild;
+    label.textContent = layout ? [layout.entry.label, contentsTitle].filter(Boolean).join(' ') : contentsTitle;
+    if (layout?.continuation) label.append(' · Continued');
+    if (reference && contentsTitle.endsWith(' · ' + reference)) {
+      label.textContent = contentsTitle.slice(0, -reference.length - 3) + ' ';
+      const locator = doc.createElement('small'); locator.className = 'toc-context';
+      locator.textContent = reference; label.append(locator);
+    }
+    for (const division of newDivisions) {
+      const title = doc.createElement('span'); title.textContent = division.title;
+      appendContents(id, title, {division, groupOnly:true});
+    }
+    const editionMark = originalMark || (source.translation_unavailable ? 'Translation unavailable' : '');
+    const printedLabel = label.cloneNode(true);
+    if (layout) printedLabel.textContent = contentsTitle;
+    const entry = !layout?.continuation || editionMark ?
+      appendContents(id, printedLabel, {division:layout?.entry, editionMark}) : null;
+    if (editionMark) {
+      const status = doc.createElement('small');
+      status.className = 'contents-edition-mark'; status.lang = 'en'; status.textContent = editionMark;
+      label.append(status);
+    }
+    if (groupStart) {
+      const label = doc.createElement('span'); label.className = 'toc-group'; label.textContent = group;
+      row.prepend(label); entry?.prepend(label.cloneNode(true));
+    }
     list.append(row);
-    entry.querySelector('a').setAttribute('href', '#' + id);
-    entry.querySelector('.toc-order').textContent = String(number + 1);
-    entry.querySelector('.toc-title').textContent = source.title;
-    entry.querySelector('[data-page-ref]').dataset.pageRef = id;
-    toc.append(entry);
   }
   template.remove();
   // A complete edition can use the book's existing verified downloads. A
   // preserved pane exports only the wording actually present in that pane.
   const downloadSection = doc.querySelector('.download-section');
   if (runtime.data?.clean_source_local_exports === true) {
-    const name = title.replace(/[^\p{L}\p{N}_. -]/gu, '').slice(0,96) || 'Source section';
+    const downloadTitle = bookChapters && work.title || title;
+    const name = downloadTitle.replace(/[^\p{L}\p{N}_. -]/gu, '').slice(0,96) || 'Source section';
     const links = downloadSection.querySelector('.download-links');
     links.replaceChildren();
-    const files = bookChapters && (stack.original_reader?.downloads || []).filter(file =>
+    const files = bookChapters && (!kind || kind === 'canonical') && (stack.original_reader?.downloads || []).filter(file =>
       /^(pdf|epub|txt)$/.test(file.format) && /^\/study-original\/[a-f0-9]{64}\/download$/.test(file.url || ''));
     for (const file of files || []) {
       const link = doc.createElement('a');
@@ -8471,8 +10974,8 @@ function paneSourceDocument(runtime, pane, rows, urls, bookChapters = null) {
       link.textContent = file.format.toUpperCase();
       links.append(link);
     }
-    for (const file of files?.length ? [] : cleanPaneEditions({title, author:work.author || '', language,
-      paragraphs:mounted.map(passage => passage.text)})) {
+    for (const file of files?.length ? [] : cleanPaneEditions({title:downloadTitle, author:work.author || '', language,
+      paragraphs:downloadParagraphs})) {
       const link = doc.createElement('a');
       const url = URL.createObjectURL(file.blob);
       urls.push(url);
@@ -8481,8 +10984,9 @@ function paneSourceDocument(runtime, pane, rows, urls, bookChapters = null) {
       link.textContent = file.format === 'md' ? 'Markdown' : file.format.toUpperCase();
       links.append(link);
     }
-    set('.download-section .control-label', files?.length ? 'Download this book' : 'Download this source pane');
-    set('.download-section .control-note', files?.length ? 'Saved original edition' : 'Text from this pane');
+    const missingText = partial && book.translatedCount + originalCount < bookChapters.length;
+    set('.download-section .control-label', missingText ? 'Download available sections' : bookChapters ? 'Download this book' : 'Download this source pane');
+    set('.download-section .control-note', files?.length ? 'Saved original edition' : bookChapters ? editionCoverage || edition : 'Text from this pane');
   } else {
     downloadSection.remove();
   }
@@ -8491,7 +10995,102 @@ function paneSourceDocument(runtime, pane, rows, urls, bookChapters = null) {
   const provenance = doc.createElement('p');
   provenance.textContent = [work.title, title, work.year, edition].filter(Boolean).join(' · ');
   note.append(provenance);
+  if (apparatus.childElementCount > 1) note.after(apparatus);
   return '<!doctype html>\n' + doc.documentElement.outerHTML;
+}
+
+function installCleanReaderLibrary(page, base, onOpenFull) {
+  const launcher = page.querySelector('[data-open-reader-library]');
+  if (!launcher || !page.defaultView) return null;
+  const destination = page.querySelector('[data-reader-library-destination]');
+  const navigation = page.getElementById('reader-navigation');
+  let companion;
+  const create = () => nativeReaderLibrary.mount(page.defaultView, base, launcher, () => {
+    companion = null;
+    const restoreFocus = page.activeElement === launcher;
+    launcher.hidden = true;
+    navigation?.removeAttribute('data-library-launcher-visible');
+    if (restoreFocus) navigation?.querySelector('summary')?.focus({preventScroll:true});
+  }, {
+    externalLauncher:true, passageTabs:true, topInset:0, zIndex:48, onOpenFull,
+    bottomInset:'calc(var(--reader-pane-bottom) + 86px)',
+  });
+  launcher.innerHTML = nativeReaderLibrary.icon;
+  if (destination) destination.hidden = false;
+  page.addEventListener('care:library-companion-visibility', event => {
+    const open = Boolean(event.detail?.open);
+    if (open) {
+      launcher.hidden = false;
+      navigation?.setAttribute('data-library-launcher-visible', '');
+    }
+    launcher.setAttribute('aria-expanded', String(open));
+    launcher.title = open ? 'Minimise Library pane' : 'Open Library pane';
+    launcher.setAttribute('aria-label', launcher.title);
+  });
+  const openShelf = () => {
+    if (navigation) navigation.open = false;
+    companion ||= create();
+    companion.open({view:'library'}, 'CARE Library');
+  };
+  launcher.addEventListener('click', () => {
+    if (companion?.visible()) companion.minimize();
+    else if (companion) {
+      if (navigation) navigation.open = false;
+      companion.resume();
+    } else openShelf();
+  });
+  destination?.addEventListener('click', openShelf);
+  navigation?.addEventListener('toggle', () => {
+    if (navigation.open && companion?.visible()) companion.minimize(false);
+  });
+  return {
+    openPassage(route, inspectorRoute, title) {
+      if (navigation) navigation.open = false;
+      companion ||= create();
+      companion.openPassage({route, inspectorRoute, title});
+    },
+    minimize() {
+      if (!companion?.visible()) return false;
+      companion.minimize();
+      return true;
+    },
+    close() { companion?.close(); },
+  };
+}
+
+function installCleanReaderPassageSelection(page, openPassage) {
+  const main = page.getElementById('source-document');
+  let selectedId = '';
+  let painted = [];
+  const paint = () => {
+    for (const row of painted) {
+      row.removeAttribute('data-reader-passage-selected');
+      row.querySelector(':scope > [data-reader-passage]')?.setAttribute('aria-pressed', 'false');
+    }
+    painted = selectedId ? [...main.querySelectorAll('[data-passage-id="' + page.defaultView.CSS.escape(selectedId) + '"]')] : [];
+    for (const row of painted) {
+      row.setAttribute('data-reader-passage-selected', '');
+      row.querySelector(':scope > [data-reader-passage]')?.setAttribute('aria-pressed', 'true');
+    }
+  };
+  page.addEventListener('click', event => {
+    if (event.detail > 1) return;
+    const address = cleanReaderPassage(page, event);
+    if (!address) return;
+    selectedId = address.passageId;
+    paint();
+    // Native keyboard activation offers the same action as a pointer double-click.
+    if (event.detail === 0 && event.target.closest?.('[data-reader-passage]')) openPassage(address);
+  });
+  page.addEventListener('dblclick', event => {
+    const address = cleanReaderPassage(page, event, {allowTextSelection:true});
+    if (!address || address.passageId !== selectedId) return;
+    event.preventDefault();
+    page.getSelection()?.removeAllRanges();
+    openPassage(address);
+  });
+  page.addEventListener('care-source-pages-added', () => { if (selectedId) paint(); });
+  page.addEventListener('care-source-pages-changed', () => { if (selectedId) paint(); });
 }
 
 function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
@@ -8533,10 +11132,13 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
       const button = doc.createElement('button');
       button.type = 'button';
       button.dataset.paneReader = '';
-      button.title = 'Open in Reader';
-      button.setAttribute('aria-label', 'Open source in Reader');
+      button.title = 'Open in CARE Reader';
+      button.setAttribute('aria-label', 'Open in CARE Reader');
       button.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.1 2.4c1.6-.3 3-.1 4.35.8v6.25C4 8.65 2.6 8.5 1.1 8.85Zm9.8 0c-1.6-.3-3-.1-4.35.8v6.25C8 8.65 9.4 8.5 10.9 8.85Z"/></svg>';
-      lights.append(button);
+      const pin = bar.querySelector(':scope > [data-pane-pin]');
+      const bookmark = bar.querySelector(':scope > .pane-bookmark');
+      const count = bar.querySelector(':scope > [data-drawer-count]');
+      (bookmark || pin || count || lights).after(button);
     }
     const menu = root.querySelector(':scope > .desk-menu-toolbar [data-reader-menu-panel="book"]');
     if (!menu) return;
@@ -8546,7 +11148,7 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
       action.type = 'button';
       action.className = 'desk-tab';
       action.dataset.cleanSourceOpen = '';
-      action.textContent = 'Read clean text';
+      action.textContent = 'Open in CARE Reader';
       menu.prepend(action);
     }
     action.hidden = !panes().length;
@@ -8555,7 +11157,7 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
   // Field depth and chapter sliders can repaint the outer toolbar locally.
   const observer = view.MutationObserver ? new view.MutationObserver(refreshMenu) : null;
   observer?.observe(root, {childList:true});
-  const open = (pane, requested, fromBook = false) => {
+  const open = (pane, {requested, fromBook = false, atChapter = false} = {}) => {
     if (!pane || doc.querySelector('dialog[data-clean-source-reader]')) return false;
     const rows = cleanPaneRows(pane);
     if (!rows.length) return false;
@@ -8565,12 +11167,12 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
     const visible = rows.find(row => row.getBoundingClientRect().bottom > bodyTop && row.getBoundingClientRect().height);
     const selected = rows.find(row => row.matches('[aria-pressed="true"],.selected') &&
       (body.scrollTop === 0 || (row.getBoundingClientRect().bottom > bodyTop && row.getBoundingClientRect().top < body.getBoundingClientRect().bottom)));
-    const entry = requested || (fromBook ? null : selected || visible || rows[0]);
-    const chapterOpening = entry === rows[0] && body.scrollTop <= 2;
+    const entry = atChapter ? rows[0] : requested || (fromBook ? null : selected || visible || rows[0]);
+    const chapterOpening = !atChapter && entry === rows[0] && body.scrollTop <= 2;
     const offset = visible ? bodyTop - visible.getBoundingClientRect().top : 0;
     const restoreTop = body.scrollTop;
     const sourceId = entry?.dataset.sourceUnit || rows[0].dataset.sourceUnit || rows[0].dataset.selectionUnit || pane.dataset.reading || body.dataset.readingId || '';
-    const passageId = cleanRowId(entry);
+    const passageId = atChapter ? '' : cleanRowId(entry);
     const external = (runtime.cleanSourceDocument || runtime.data?.cleanSourceDocument)?.({pane, sourceId, passageId, fromBook});
     const canonical = external?.url ? new URL(external.url, doc.baseURI) : null;
     const useCanonical = canonical && canonical.origin === view.location.origin && /^https?:$/.test(canonical.protocol);
@@ -8595,33 +11197,43 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
       html:has(dialog[data-clean-source-reader][open]) .care-studio-brand{visibility:hidden!important}
       dialog[data-clean-source-reader]{position:fixed;inset:0;margin:0;padding:0;border:0;width:100%;max-width:none;height:100%;max-height:none;background:#14231e;overflow:hidden;color-scheme:dark}
       [data-clean-source-reader] iframe{display:block;width:100%;height:100%;border:0}
-      [data-clean-source-reader][data-locating] {opacity:0}
-      [data-clean-source-reader][data-locating]::backdrop{background:transparent}
-      @media(prefers-reduced-motion:no-preference){[data-clean-source-reader]:not([data-locating]){animation:care-source-enter .14s ease-out} @keyframes care-source-enter{from{opacity:0}to{opacity:1}}}
+      [data-clean-source-reader][data-locating] iframe{opacity:0}
+      [data-clean-source-reader] .care-source-loading{display:none}
+      [data-clean-source-reader][data-locating] .care-source-loading{display:grid;position:absolute;inset:0;place-items:center;margin:0;color:#b9cdc2;font:13px system-ui;animation:care-source-loading .15s .25s both}
+      @keyframes care-source-loading{from{opacity:0}to{opacity:1}}
     `;
     const frame = doc.createElement('iframe');
-    frame.title = 'Clean source document';
+    frame.setAttribute('aria-label', 'Clean source document');
     if (entry) sheet.dataset.locating = 'true';
     const urls = [];
-    const stack = runtime.data?.stack;
+    const stack = runtime.connectionStack?.(pane) || runtime.data?.stacks?.[pane.dataset.book] || runtime.data?.stack;
     const nativeBook = !useCanonical && runtime.data?.clean_source_local_exports === true &&
-      pane.matches('.source-pane:not(.route-pane)') && stack?.original_reader?.registered_book_url &&
-      (!pane.dataset.reading || pane.dataset.reading === stack.active_chapter?.raw_unit_id) &&
-      (!stack.active_chapter?.source_rendition_type || stack.active_chapter.source_rendition_type === 'canonical') &&
-      (!pane.dataset.book || pane.dataset.book === stack.work.id);
+      pane.matches('.source-pane:not(.route-pane)') && pane.dataset.studioManuscript !== 'true' &&
+      stack?.work?.id && stack.active_chapter?.raw_unit_id === sourceId &&
+      (!pane.dataset.book || pane.dataset.book === stack.work.id) && !runtime.data?.reference?.preserved;
     const controller = new AbortController();
-    let bookChapters = null;
+    let book = null, previousEdition = null, readerLibrary = null;
+    let readerSourceId = sourceId, readerPassageId = passageId;
+    const loading = doc.createElement('p');
+    loading.className = 'care-source-loading';
+    loading.setAttribute('role', 'status');
+    loading.textContent = nativeBook ? 'Opening book…' : 'Opening reader…';
     runtime.closeReaderMenu?.();
     const originPane = pane.dataset.pane;
     const originFocus = root.getRootNode().activeElement || doc.activeElement;
-    let initialReaderY = 0;
+    let initialReaderY = 0, initialEdition = null, movedBetweenEditions = false;
+    const movedInReader = () => Math.abs((frame.contentWindow?.scrollY || 0) - initialReaderY) > 4 ||
+      !frame.contentWindow?.getSelection()?.isCollapsed;
     const finish = (restorePane = true) => {
       if (!sheet.isConnected) return;
       const reader = frame.contentDocument?.getElementById('source-document');
       const position = restorePane ? reader?.careSourcePosition?.() : null;
-      const moved = position && (Math.abs((frame.contentWindow?.scrollY || 0) - initialReaderY) > 4 ||
-        !frame.contentWindow?.getSelection()?.isCollapsed);
+      const moved = position && (movedBetweenEditions || movedInReader());
       view.webkit?.messageHandlers?.careCleanReaderMagnification?.postMessage(false);
+      const option = useCanonical && frame.contentDocument?.getElementById('reader-language')?.selectedOptions?.[0];
+      const currentEdition = option?.lang ? (option.hasAttribute('data-original') ? 'original' : option.lang) : null;
+      const changedEdition = currentEdition && initialEdition && currentEdition !== initialEdition;
+      readerLibrary?.close();
       cleanPaneSessions.delete(root);
       controller.abort();
       sheet.close();
@@ -8632,14 +11244,15 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
       const current = pane.isConnected ? pane : panes().find(node => node.dataset.pane === originPane);
       if (!current) return;
       const mountedRows = cleanPaneRows(current);
-      const destination = (moved && (useCanonical || bookChapters
+      const destination = (moved && (useCanonical || book
         ? mountedRows.find(row => position.passageId && cleanRowId(row) === position.passageId)
         : position.paneRow !== undefined && mountedRows[Number(position.paneRow)])) || null;
       const returnToSource = runtime.cleanSourceReturn || runtime.data?.cleanSourceReturn;
-      if (moved && returnToSource?.({pane:current, sourceId:position.sourceId,
-        passageId:position.passageId, mounted:Boolean(destination), originSourceId:sourceId}) === true) return;
-      if (moved && bookChapters && position.sourceId !== stack.active_chapter?.raw_unit_id &&
-          bookChapters.some(chapter => chapter.raw_unit_id === position.sourceId)) {
+      if ((moved || changedEdition) && returnToSource?.({pane:current, sourceId:position?.sourceId || sourceId,
+        passageId:position?.passageId, mounted:Boolean(destination), originSourceId:sourceId,
+        edition:changedEdition ? currentEdition : ''}) === true) return;
+      if (moved && book && position.sourceId !== stack.active_chapter?.raw_unit_id &&
+          book.chapters.some(chapter => chapter.raw_unit_id === position.sourceId)) {
         runtime.api?.setTriggerValue('open_chapter', {work_id:stack.work.id, id:position.sourceId,
           passage_id:position.passageId || ''});
         return;
@@ -8680,10 +11293,29 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
         finish();
         return;
       }
-      if (!fromBook) {
-        page.body.dataset.readerTheme = 'green';
-        const theme = page.getElementById('reader-theme');
-        if (theme) theme.value = 'green';
+      readerLibrary?.close();
+      readerLibrary = !useCanonical && runtime.data?.clean_source_local_exports === true
+        ? installCleanReaderLibrary(page, new URL('/', view.location.href), url => {
+          finish(false);
+          view.location.assign(url.href);
+        }) : null;
+      const workId = stack?.work?.id;
+      if (readerLibrary && workId && (!pane.dataset.book || pane.dataset.book === workId) &&
+          !runtime.data?.reference?.preserved) {
+        installCleanReaderPassageSelection(page, ({sourceId:chapter, passageId}) => {
+          const chapterRecord = book ? book.chapters.find(source => source.raw_unit_id === chapter) : stack.active_chapter;
+          if (chapterRecord?.raw_unit_id !== chapter) return;
+          const original = chapterRecord.fallback_language || book?.kind === 'canonical' ||
+            (!book && chapterRecord.source_rendition_type === 'canonical');
+          const route = {view:'workspace', work:workId, chapter,
+            ...(original ? {ref:passageId, source_original:passageId} : {focus_passage:passageId})};
+          readerLibrary.openPassage(route, {...route, inspect_kind:'passage', inspect_id:passageId},
+            chapterRecord.title || stack.work.title);
+        });
+      }
+      if (useCanonical && initialEdition === null) {
+        const option = page.getElementById('reader-language')?.selectedOptions?.[0];
+        if (option?.lang) initialEdition = option.hasAttribute('data-original') ? 'original' : option.lang;
       }
       if (paper && ink) {
         const rootElement = page.documentElement;
@@ -8710,8 +11342,27 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
           link.rel = 'noopener noreferrer';
         }
       }
-      page.addEventListener('click', event => {
+      page.addEventListener('click', async event => {
         const link = event.target.closest?.('a');
+        if (link?.matches('[data-reader-alternate-edition]')) {
+          event.preventDefault();
+          if (link.hasAttribute('aria-busy')) return;
+          link.setAttribute('aria-busy', 'true');
+          const stored = previousEdition || await cleanRegisteredChapters(view, stack, rows, controller.signal, {original:true});
+          if (controller.signal.aborted) return;
+          link.removeAttribute('aria-busy');
+          if (!stored) { link.textContent = 'Original edition unavailable'; return; }
+          const position = page.getElementById('source-document').careSourcePosition?.();
+          movedBetweenEditions ||= movedInReader();
+          readerSourceId = position?.sourceId || sourceId;
+          readerPassageId = position?.passageId || '';
+          previousEdition = book;
+          book = stored;
+          delete frame.dataset.positioned;
+          sheet.dataset.locating = 'true';
+          mount();
+          return;
+        }
         if (link?.matches('[data-pane-languages]')) {
           event.preventDefault();
           finish();
@@ -8726,24 +11377,35 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
         }
       });
       page.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); returnToLibrary(); }
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        event.preventDefault();
+        if (!readerLibrary?.minimize()) returnToLibrary();
       });
+      const bookSource = book?.chapters.find(chapter => chapter.raw_unit_id === readerSourceId);
+      const hasBookPassage = bookSource?.passages.some(row => row.id === readerPassageId);
       const anchorId = useCanonical ? (external.passageId ? 'ref=' + external.passageId : !fromBook && 'source-' + sourceId) :
-        entry && (bookChapters ? 'ref=' + cleanRowId(entry) : 'pane-row-' + rows.indexOf(entry));
-      if (!anchorId) delete sheet.dataset.locating;
+        (entry || previousEdition) && (book ? hasBookPassage ? 'ref=' + readerPassageId :
+          bookSource && 'source-' + readerSourceId : 'pane-row-' + rows.indexOf(entry));
+      const revealReader = () => {
+        delete sheet.dataset.locating;
+        delete page.body.dataset.readerMastheadPending;
+      };
+      if (!anchorId) revealReader();
       if (anchorId && !frame.dataset.positioned) {
         const locate = () => {
           const main = page.getElementById('source-document');
           const continuous = main.dataset.pagesReady === 'continuous';
           const source = continuous ? main : main.querySelector('.reader-page-stack');
+          const complete = continuous || page.body.dataset.paginated === 'true';
           const target = source?.querySelector('#' + view.CSS.escape(anchorId)) ||
-            (!useCanonical && entry && source?.querySelector('[data-pane-row="' + rows.indexOf(entry) + '"]'));
+            (!useCanonical && !book && entry && source?.querySelector('[data-pane-row="' + rows.indexOf(entry) + '"]')) ||
+            (complete && bookSource && source?.querySelector('#' + view.CSS.escape('source-' + readerSourceId)));
           if (!target && !continuous && page.body.dataset.paginated !== 'true') return;
           if (target) {
             const opener = chapterOpening && target.closest('.page-slot');
             (opener || target).scrollIntoView({block:'start', behavior:'instant'});
           }
-          delete sheet.dataset.locating;
+          revealReader();
           initialReaderY = frame.contentWindow.scrollY;
           frame.dataset.positioned = 'true';
           page.removeEventListener('care-source-pages-added', locate);
@@ -8760,21 +11422,22 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
       if (!sheet.isConnected || controller.signal.aborted) return;
       if (useCanonical) frame.src = canonical.href;
       else {
-        const url = view.URL.createObjectURL(new Blob([paneSourceDocument(runtime, pane, rows, urls, bookChapters)], {type:'text/html'}));
+        const alternate = book?.kind === 'machine' || book?.kind === 'supplied' ? 'original' : previousEdition?.language || '';
+        const url = view.URL.createObjectURL(new Blob([paneSourceDocument(runtime, pane, rows, urls, book, nativeBook && !book, alternate)], {type:'text/html'}));
         urls.push(url);
         frame.src = url;
       }
       sheet.append(frame);
       frame.focus({preventScroll:true});
     };
-    sheet.append(style);
+    sheet.append(style, loading);
     doc.body.append(sheet);
     sheet.showModal();
     view.webkit?.messageHandlers?.careCleanReaderMagnification?.postMessage(true);
     if (nativeBook) {
       sheet.dataset.locating = 'true';
-      cleanRegisteredChapters(view, stack, rows, controller.signal).then(chapters => {
-        bookChapters = chapters;
+      cleanRegisteredChapters(view, stack, rows, controller.signal, {preferredLanguage:runtime.data?.reading_language}).then(edition => {
+        book = edition;
         mount();
       });
     } else mount();
@@ -8783,14 +11446,16 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
   const click = event => {
     const button = event.target.closest?.('[data-pane-reader],[data-clean-source-open]');
     if (!button) return;
-    const pane = button.hasAttribute('data-pane-reader') ? button.closest(cleanPaneSelector) : match().pane;
+    const atChapter = button.hasAttribute('data-pane-reader');
+    const pane = atChapter ? button.closest(cleanPaneSelector) : match().pane;
     if (!pane) return;
-    if (open(pane)) { event.preventDefault(); event.stopPropagation(); }
+    if (open(pane, {atChapter})) { event.preventDefault(); event.stopPropagation(); }
   };
   const request = event => {
     if (event.defaultPrevented || !root.isConnected || !root.getClientRects().length || (!event.detail?.id && event.detail?.opening !== 'book')) return;
     const {pane, row} = match(event.detail);
-    if (pane && (event.type === 'care-can-open-clean-source' || open(pane, row, event.detail?.opening === 'book'))) event.preventDefault();
+    if (pane && (event.type === 'care-can-open-clean-source' ||
+        open(pane, {requested:row, fromBook:event.detail?.opening === 'book'}))) event.preventDefault();
   };
   root.addEventListener('click', click, true);
   view.addEventListener('care-can-open-clean-source', request);
@@ -8807,11 +11472,6 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
     view.removeEventListener('care-open-clean-source', request);
   };
 }
-
-
-
-
-
 
 
 const SOURCE_LIBRARY_ART_KEY="care-source-library-art-v1"
@@ -8852,35 +11512,115 @@ function sourceLibraryTextLines(text,width=54,limit=39){
   }
   return lines.slice(0,limit)
 }
+function sourceLibraryPageContents(book,{footer="OPENING TEXT",contents=null,collection=false}={}){
+  const preview=book.source_preview||{},lines=contents||sourceLibraryTextLines(preview.text)
+  return `<rect x=".7" y=".7" width="208.6" height="295.6" rx="1.4" fill="#3a2d23" stroke="#6c5441" stroke-width="1.4"/><text x="21" y="17" fill="#c7a286" font-size="3" font-family="monospace">${esc(String(preview.title||book.title||"").slice(0,62).toLocaleUpperCase())}</text><path d="M21 22H189" stroke="#b583594a"/>${lines.map((line,index)=>`<text x="21" y="${34+index*5.95}" fill="#efeee8" font-family="Georgia,serif" font-size="3.7">${esc(line)}</text>`).join("")}${collection?'<path d="M21 270H189" stroke="#bd7b45" stroke-opacity=".31"/>':""}<text x="189" y="283" text-anchor="end" fill="${collection?"#dcad83":"#bb9d85"}" font-family="monospace" font-size="${collection?"4.8":"3"}"${collection?' class="source-collection-footer" letter-spacing=".8"':""}>${esc(footer)}</text>`
+}
 function sourceLibraryArtwork(book,state={}){
   const mode=sourceLibraryArtChoice(state.sourceArtwork),preview=book.source_preview||{}
   if(mode==="titles"||mode==="auto"&&book.cover_url)return shelfBookVolume(mode==="titles"?{...book,cover_url:""}:book)
   if(!preview.text)return shelfBookVolume(book)
-  const lines=sourceLibraryTextLines(preview.text)
-  return `<span class="source-page-art" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 297" focusable="false"><rect x=".7" y=".7" width="208.6" height="295.6" rx="1.4" fill="#3a2d23" stroke="#6c5441" stroke-width="1.4"/><text x="21" y="17" fill="#c7a286" font-size="3" font-family="monospace">${esc(String(preview.title||book.title||"").slice(0,62).toLocaleUpperCase())}</text><path d="M21 22H189" stroke="#b583594a"/>${lines.map((line,index)=>`<text x="21" y="${34+index*5.95}" fill="#efeee8" font-family="Georgia,serif" font-size="3.7">${esc(line)}</text>`).join("")}<text x="189" y="283" text-anchor="end" fill="#bb9d85" font-family="monospace" font-size="3">OPENING TEXT</text></svg></span>`
+  return `<span class="source-page-art" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 297" focusable="false">${sourceLibraryPageContents(book)}</svg></span>`
 }
-const SOURCE_LIBRARY_SCOPES=[["all","All sources"],["waiting","Waiting to run"],["ready","Ready to run"],["running","Running"],["interrupted","Interrupted runs"]]
-const sourceLibraryScopeMatch=(book,scope)=>scope==="waiting"?["ready","review"].includes(book.source_status)&&(!book.source_has_run||book.source_legacy):scope==="ready"?book.source_status==="ready":scope==="running"?["running","preparing"].includes(book.source_status):scope==="interrupted"?book.source_status==="interrupted":true
+function sourceLibraryCollectionArtwork(group,members){
+  const hasText=book=>Boolean(String(book.source_preview?.text||"").trim())
+  const count=members.length,front=members.find(hasText)||members[0]||{title:group.title},others=members.filter(book=>book!==front)
+  // Each leaf is source paper. Missing previews use only saved member titles.
+  const sheet=book=>sourceLibraryPageContents(book,{contents:hasText(book)?null:sourceLibraryTextLines(book.title||group.title,54,39)})
+  const contents=hasText(front)?null:sourceLibraryTextLines(members.map((book,index)=>`${book.source_collection?.order||index+1}. ${book.title}`).join("\n\n"),54,39)
+  const face=hasText(front)?front:{title:group.title}
+  return `<span class="source-page-art source-collection-art" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 238 317" focusable="false"><g transform="translate(24 0)">${sheet(others[1]||others[0]||front)}</g><g transform="translate(12 8)">${sheet(others[0]||front)}</g><path class="source-collection-tab" d="M210 27h15a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2h-15z" fill="#87502c" stroke="#bc7d48" stroke-width=".8"/><path class="source-collection-tab-mark" d="M216 35h6m-6 6h6m-6 6h6" fill="none" stroke="#faba80" stroke-width="1.1" stroke-linecap="round"/><g transform="translate(0 16)">${sourceLibraryPageContents(face,{contents,footer:`COLLECTION · ${count} ${count===1?"BOOK":"BOOKS"}`,collection:true})}</g></svg></span>`
+}
+const SOURCE_LIBRARY_SCOPES=[["all","Current imports"],["waiting","Waiting to run"],["ready","Ready to run"],["running","Running"],["interrupted","Interrupted runs"],["completed","Already in Library"],["blocked","Needs attention"],["hidden","Hidden sources"],["everything","All saved sources"]]
+function sourceLibraryScopeMatch(book,scope){
+  if(scope==="everything")return true
+  if(scope==="hidden")return Boolean(book.source_hidden)
+  if(book.source_hidden)return false
+  if(scope==="completed")return book.source_disposition==="completed"
+  if(scope==="blocked")return book.source_disposition==="blocked"
+  if(scope==="interrupted")return book.source_status==="interrupted"&&book.source_disposition!=="completed"
+  if(["completed","blocked"].includes(book.source_disposition))return false
+  return scope==="waiting"?["ready","review"].includes(book.source_status)&&(!book.source_has_run||book.source_legacy):scope==="ready"?book.source_status==="ready":scope==="running"?["running","preparing"].includes(book.source_status):true
+}
 function sourceLibraryAddCard(){
   return `<div class="book-card source-book source-add-card"><button type="button" class="book-open" data-source-library-add aria-label="Add a source. Choose files, or drop them here." aria-describedby="source-add-anywhere"><span class="book-object"><span class="source-page-art source-add-art" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 297" focusable="false"><rect class="source-add-outline" x="1.5" y="1.5" width="207" height="294" rx="3"/><rect class="source-add-inset" x="8" y="8" width="194" height="281" rx="1"/><circle class="source-add-halo" cx="105" cy="148.5" r="31"/><path class="source-add-plus" d="M105 132v33m-16.5-16.5h33"/></svg></span></span><span class="book-copy"><strong>Add a source</strong><span class="source-add-help">Choose files or drop a book here.</span><span class="source-add-anywhere" id="source-add-anywhere">You can also drop files anywhere in CARE.</span></span></button></div>`
 }
 function sourceLibraryAddControl(compact=false){
   return `<button type="button" class="library-select-toggle source-library-add" data-source-library-add title="Add source" aria-label="Add source">${shelfControlIcon("add")}${compact?"":'<span class="library-control-label">Add source</span>'}</button>`
 }
-function sourceLibraryResults(data,state){
-  const all=arr(data.books),scope=state.sourceScope||"all",terms=shelfText(state.query).trim().split(/\s+/).filter(Boolean)
-  const items=all.filter(book=>sourceLibraryScopeMatch(book,scope)&&shelfMatches(book,{...state,kind:"all"},{ignoreQuery:true})&&terms.every(term=>shelfText([book.title,book.author,book.source_name,book.source_project_key].join(" ")).includes(term)))
-  items.sort((a,b)=>state.sort==="author"?shelfText(a.author).localeCompare(shelfText(b.author))||shelfText(a.title).localeCompare(shelfText(b.title)):state.sort==="title-desc"?-shelfText(a.title).localeCompare(shelfText(b.title)):state.sort==="title"?shelfText(a.title).localeCompare(shelfText(b.title)):String(b.ingested_at||"").localeCompare(String(a.ingested_at||""))||shelfText(a.title).localeCompare(shelfText(b.title)))
-  const filtered=Boolean(terms.length||state.author||scope!=="all")
-  return {selection:{items,collection:null,base:all,total:all.length,fieldTotal:0,setTotal:0},summary:`<span>${items.length} ${items.length===1?"source":"sources"}${filtered?` · ${all.length} in CARE Import`:""}</span>${terms.length||state.author?'<button type="button" data-shelf-reset>Clear filters</button>':'<span>Drop files here, or choose + to add a source.</span>'}`,cards:sourceLibraryAddCard()+(items.map(book=>sourceLibraryCard(book,state)).join("")||(all.length?'<div class="library-empty"><strong>No sources match this view</strong><p>Try another title, author, filename or status.</p></div>':""))}
+function shelfRunActivity(book,{source=false}={}){
+  return source?{status:book.source_status,progress:book.source_run_progress||{},collection_title:book.source_collection?.title||""}:book.run_activity||{}
 }
+function shelfRunProgress(book,{source=false,prefix=""}={}){
+  if(!source)return "" // Library books keep a single quiet run light.
+  const activity=shelfRunActivity(book,{source});if(activity.status!=="running")return ""
+  const progress=activity.progress||{},current=Number(progress.current),total=Number(progress.total)
+  const measured=typeof progress.current==="number"&&typeof progress.total==="number"&&Number.isInteger(current)&&Number.isInteger(total)&&current>=0&&total>0
+  const completed=measured?Math.min(current,total):0,fraction=measured?completed/total:0,label=String(progress.label||"In progress"),count=measured?`${completed} / ${total}`:""
+  const caption=`${prefix?`${prefix} · `:""}${label}`,description=`${caption}${count?` · ${count} complete`:""}`
+  return `<span class="source-run-progress" title="${esc(description)}"><span class="source-run-caption"><span class="source-run-stage">${esc(caption)}</span>${count?`<span class="source-run-count">${esc(count)}</span>`:""}</span><span class="source-run-meter" role="progressbar" aria-label="${esc(caption)}" aria-valuemin="0" aria-valuemax="100"${measured?` aria-valuenow="${Math.round(fraction*100)}" aria-valuetext="${esc(description)}"`:""} data-indeterminate="${!measured}"><i${measured?` style="width:${fraction*100}%"`:""}></i></span></span>`
+}
+function shelfCollectionRunProgress(members,{source=false}={}){
+  if(!source)return ""
+  const active=arr(members).filter(book=>shelfRunActivity(book,{source}).status==="running")
+  if(!active.length)return ""
+  return `<span class="library-collection-run">${shelfRunProgress(active[0],{source,prefix:`${active[0].title}${active.length>1?` + ${active.length-1} running`:""}`})}</span>`
+}
+function shelfRunIndicator(book){
+  const choices=book?.members?shelfLeaves(book.members):[book]
+  const target=choices.find(item=>item?.run_activity?.process_id&&item.run_activity.status==="running")||choices.find(item=>item?.run_activity?.process_id&&["interrupted","failed","lost","repair-needed"].includes(item.run_activity.status))
+  if(!target)return ""
+  const running=target.run_activity.status==="running",interrupted=!running&&target.run_activity.interrupted===true&&target.run_activity.interruption_safe===true,label=running?"Running":interrupted?"Interrupted":"Needs you"
+  return `<button type="button" class="shelf-run-indicator" data-shelf-run-work="${esc(target.id)}" data-run-state="${running?"running":interrupted?"interrupted":"stopped"}" title="${esc(`${label} · ${target.title} · Open Run Room`)}" aria-label="${esc(`${label}: ${target.title}. Open Run Room`)}"><i aria-hidden="true"></i></button>`
+}
+function activateShelfRun(runtime,event){
+  const control=event.target?.closest?.("[data-shelf-run-work]")
+  if(!control||runtime.data?.source_library||runtime.librarySelecting)return false
+  const identity=String(control.dataset.shelfRunWork||""),book=shelfLeaves(runtime.data?.books).find(item=>String(item.id)===identity)
+  if(!book?.run_activity?.process_id||!["running","interrupted","failed","lost","repair-needed"].includes(book.run_activity.status))return false
+  event.preventDefault?.();event.stopPropagation?.()
+  runtime.api?.setTriggerValue("book_action",{action:"finish_run",work_id:identity,nonce:`${Date.now()}-${Math.random()}`})
+  return true
+}
+function shelfRunningPins(data,state={}){
+  if(!data?.source_library||state.query||state.author)return []
+  if(!["all","everything","running"].includes(state.sourceScope||"all"))return []
+  return arr(data.books).filter(book=>book.source_status==="running"&&!book.source_hidden&&(!state.sourceCollection||book.source_collection?.id===state.sourceCollection))
+}
+function shelfGridCards(data,state,items,{source=false,add=false}={}){
+  const pins=shelfRunningPins(data,state),pinned=new Set(pins.map(book=>String(book.id)))
+  const card=book=>source?(book.members?sourceLibraryCollectionCard(book,state):sourceLibraryCard(book,state)):shelfCard(book,data)
+  return (add?sourceLibraryAddCard():"")+pins.map(book=>card(book).replace('<div class="book-card','<div data-running-pin class="book-card')).join("")+items.filter(book=>book.members||!pinned.has(String(book.id))).map(card).join("")
+}
+function sourceLibraryResults(data,state){
+  const all=arr(data.books),scope=state.sourceScope||"all",terms=shelfText(state.query).trim().split(/\s+/).filter(Boolean),collection=state.sourceCollection?all.find(book=>book.source_collection?.id===state.sourceCollection)?.source_collection:null
+  const items=all.filter(book=>(!collection||book.source_collection?.id===collection.id)&&sourceLibraryScopeMatch(book,scope)&&shelfMatches(book,{...state,kind:"all"},{ignoreQuery:true})&&terms.every(term=>shelfText([book.title,book.author,book.source_name,book.source_project_key,book.source_collection?.title].join(" ")).includes(term)))
+  items.sort((a,b)=>collection&&state.sort==="source-order"?(Number(a.source_collection?.order)||0)-(Number(b.source_collection?.order)||0):state.sort==="author"?shelfText(a.author).localeCompare(shelfText(b.author))||shelfText(a.title).localeCompare(shelfText(b.title)):state.sort==="title-desc"?-shelfText(a.title).localeCompare(shelfText(b.title)):state.sort==="title"?shelfText(a.title).localeCompare(shelfText(b.title)):String(b.ingested_at||"").localeCompare(String(a.ingested_at||""))||shelfText(a.title).localeCompare(shelfText(b.title)))
+  const filtered=Boolean(terms.length||state.author||scope!=="all")
+  const groups=new Map(),display=[]
+  for(const book of items){
+    const group=book.source_collection
+    if(!collection&&!terms.length&&!state.author&&group?.id){
+      if(!groups.has(group.id)){const entry={...group,members:[]};groups.set(group.id,entry);display.push(entry)}
+      groups.get(group.id).members.push(book)
+    }else display.push(book)
+  }
+  const summary=collection?collectionShelfHeading(collection,{source:true,count:all.filter(book=>book.source_collection?.id===collection.id).length,shown:items.length,order:state.sort==="source-order",activity:shelfCollectionRunProgress(all.filter(book=>book.source_collection?.id===collection.id),{source:true})}):`<span>${items.length} ${items.length===1?"source":"sources"}${groups.size?` · ${groups.size} ${groups.size===1?"collection":"collections"}`:""}${filtered?` · ${all.length} saved`:""}</span>`
+  return {selection:{items,collection:null,base:all,total:all.length,fieldTotal:0,setTotal:0},summary:`${summary}${terms.length||state.author?'<button type="button" data-shelf-reset>Clear filters</button>':collection?"":'<span>Drop files here, or choose + to add a source.</span>'}`,cards:(shelfGridCards(data,state,display,{source:true,add:!collection})||(all.length?'<div class="library-empty"><strong>No sources match this view</strong><p>Try another title, author, filename or source view.</p></div>':""))}
+}
+function sourceLibraryCollectionCard(group,state={}){
+  const members=[...group.members].sort((a,b)=>(Number(a.source_collection?.order)||0)-(Number(b.source_collection?.order)||0)),active=members.filter(book=>book.source_status==="running"),authors=[...new Set(members.map(book=>book.author).filter(Boolean))],book={...members[0],title:group.title,author:authors.length===1?authors[0]:"Source collection",cover_url:""}
+  const cover=sourceLibraryCollectionArtwork(group,members),countLabel=`${members.length} ${members.length===1?"book":"books"}`
+  return `<div class="book-card source-book source-import-collection" data-source-running="${Boolean(active.length)}"><button type="button" class="book-open" data-source-collection="${esc(group.id)}" aria-label="${esc(`Open collection: ${group.title}, ${countLabel}`)}"><span class="book-object">${cover}</span><span class="book-copy">${shelfTitle(group.title)}<span>${esc(book.author)}</span><span class="book-layers"><b>${countLabel}</b>${active.length?`<b class="source-state">${active.length} running</b>`:"<b>Collection</b>"}</span>${shelfCollectionRunProgress(members,{source:true})}<span class="source-open-label">Open collection<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h13m-5-5 5 5-5 5"/></svg></span></span></button></div>`
+}
+function sourceLibraryRunProgress(book){return shelfRunProgress(book,{source:true})}
 function sourceLibraryCard(book,state={}){
   const primary=arr(book.source_actions).find(action=>action.primary),label=primary?.label||"Open source",progress=book.source_progress||{},fraction=Number(progress.total)>0?Math.max(0,Math.min(1,Number(progress.current||0)/Number(progress.total))):0
   const preparation=book.source_job_id?`<span class="source-preparing-detail">${esc(book.source_message||label)}${Number(progress.total)>0?` · ${Number(progress.current)||0} / ${Number(progress.total)} ${esc(progress.unit||"items")}`:""}</span>${Number(progress.total)>0?`<span class="source-staging-meter" role="progressbar" aria-valuenow="${Math.round(fraction*100)}" aria-valuemin="0" aria-valuemax="100" aria-label="Source preparation"><i style="width:${fraction*100}%"></i></span>`:""}`:""
-  return `<div class="book-card source-book" data-book-work="${esc(book.id)}"><button type="button" class="book-open" data-open-work="${esc(book.id)}" ${primary?.disabled?"disabled":""} aria-busy="${book.source_status==="preparing"}" aria-label="${esc(`${label}: ${book.title}`)}"><span class="book-object">${sourceLibraryArtwork(book,state)}</span><span class="book-copy">${shelfTitle(book.title)}<span>${esc(book.author)}</span><span class="book-layers"><b class="source-state">${esc(book.source_status_label)}</b>${book.source_format?`<b>${esc(book.source_format)}</b>`:""}${book.source_job_id?"":`<b>${Number(book.source_section_count)||0} sections</b>`}</span>${preparation}${book.source_draft_dirty?'<span class="source-draft-label">Unsaved chapter edits</span>':""}<span class="source-open-label">${esc(label)}<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h13m-5-5 5 5-5 5"/></svg></span>${book.source_date_label?`<span class="source-date">${esc(book.source_date_label)}</span>`:""}</span></button>${shelfMenuToggle(book,"Source options")}</div>`
+  return `<div class="book-card source-book" data-book-work="${esc(book.id)}" data-source-running="${book.source_status==="running"}"><button type="button" class="book-open" data-open-work="${esc(book.id)}" ${primary?.disabled?"disabled":""} aria-busy="${["preparing","running"].includes(book.source_status)}" aria-label="${esc(`${label}: ${book.title}`)}"><span class="book-object">${sourceLibraryArtwork(book,state)}</span><span class="book-copy">${shelfTitle(book.title)}<span>${esc(book.author)}</span><span class="book-layers"><b class="source-state">${esc(book.source_disposition==="completed"?"In Library":book.source_hidden?"Hidden":book.source_status_label)}</b>${book.source_format?`<b>${esc(book.source_format)}</b>`:""}${book.source_job_id?"":`<b>${Number(book.source_section_count)||0} sections</b>`}</span>${preparation}${sourceLibraryRunProgress(book)}${book.source_disposition_reason?`<span class="source-preparing-detail">${esc(book.source_disposition_reason)}</span>`:""}${book.source_draft_dirty?'<span class="source-draft-label">Unsaved chapter edits</span>':""}<span class="source-open-label">${esc(label)}<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h13m-5-5 5 5-5 5"/></svg></span>${book.source_date_label?`<span class="source-date">${esc(book.source_date_label)}</span>`:""}</span></button>${shelfMenuToggle(book,"Source options")}</div>`
 }
 function sourceLibraryCategory(data,state){
-  const scope=state.sourceScope||"all",label=SOURCE_LIBRARY_SCOPES.find(([id])=>id===scope)?.[1]||"All sources"
+  const scope=state.sourceScope||"all",label=SOURCE_LIBRARY_SCOPES.find(([id])=>id===scope)?.[1]||"Current imports"
   return `<details class="library-category" data-shelf-category data-shelf-actions><summary aria-label="Browse CARE Import, ${esc(label)}">${shelfControlIcon("category")}<span data-shelf-category-label>${esc(label)}</span></summary><div class="library-more-panel" role="group" aria-label="Source status">${SOURCE_LIBRARY_SCOPES.map(([id,title])=>`<button type="button" data-source-library-scope="${id}" class="${scope===id?"active":""}" aria-pressed="${scope===id}">${title}<span class="source-library-scope-count">${arr(data.books).filter(book=>sourceLibraryScopeMatch(book,id)).length}</span></button>`).join("")}</div></details>`
 }
 function sourceLibraryMore(state){
@@ -8888,21 +11628,24 @@ function sourceLibraryMore(state){
 }
 function sourceLibrary(data,state){
   const result=sourceLibraryResults(data,state),scope=state.sourceScope||"all",layout=state.sourceLayout==="list"?"list":"grid"
-  const label=SOURCE_LIBRARY_SCOPES.find(([id])=>id===scope)?.[1]||"All sources"
+  const label=SOURCE_LIBRARY_SCOPES.find(([id])=>id===scope)?.[1]||"Current imports"
   const options=(pairs,value)=>pairs.map(([id,label])=>`<option value="${esc(id)}" ${id===value?"selected":""}>${esc(label)}</option>`).join("")
   const authors=[...new Set(arr(data.books).map(book=>book.author).filter(Boolean))].sort((a,b)=>a.localeCompare(b))
   return `<div class="library-window source-library-window" data-library-theme="source" data-source-layout="${layout}" data-source-compact="${Boolean(data.source_library?.compact)}">
     <div class="library-toolbar"><div class="library-controls">${sourceLibraryCategory(data,state)}
-    <div class="library-tools"><label class="library-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m12.5 12.5 4 4"/></svg><input type="search" data-shelf-input="query" aria-label="Find a source" placeholder="Find a title, author or filename…" value="${esc(state.query||"")}"></label><div class="library-tool-actions"><button type="button" class="source-library-add" data-source-library-add aria-label="Add source" title="Add source">${shelfControlIcon("add")}</button><label class="library-sort" title="Sort sources">${shelfControlIcon("sort")}<select data-shelf-input="sort" aria-label="Sort sources">${options([["added","Recent first"],["title","Title"],["author","Author"]],state.sort||"added")}</select></label><button type="button" class="library-filter-toggle ${state.author?"active":""}" data-shelf-filters title="Filter authors" aria-label="Filter authors" aria-expanded="${Boolean(state.filtersOpen)}">${shelfControlIcon("filter")}</button><span class="source-library-layout" role="group" aria-label="Source layout"><button type="button" data-source-library-layout="grid" class="${layout==="grid"?"active":""}" aria-label="Cover grid" title="Cover grid" aria-pressed="${layout==="grid"}"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="5" height="6" rx="1"/><rect x="12" y="3" width="5" height="6" rx="1"/><rect x="3" y="12" width="5" height="5" rx="1"/><rect x="12" y="12" width="5" height="5" rx="1"/></svg></button><button type="button" data-source-library-layout="list" class="${layout==="list"?"active":""}" aria-label="Compact list" title="Compact list" aria-pressed="${layout==="list"}"><svg viewBox="0 0 20 20"><path d="M7 4h10M7 10h10M7 16h10M3 4h1M3 10h1M3 16h1"/></svg></button></span><button type="button" data-source-library-refresh title="Refresh sources" aria-label="Refresh sources"><svg class="library-control-icon" viewBox="0 0 20 20"><path d="M3 9a7 7 0 1 1 1 6M3 3v6h6"/></svg></button><details class="library-more" data-shelf-actions><summary aria-label="Source view and tools" title="Source view and tools"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.45"/><circle cx="10" cy="10" r="1.45"/><circle cx="16" cy="10" r="1.45"/></svg></summary><div class="library-more-panel">${sourceLibraryMore(state)}</div></details></div></div></div><div class="library-filters" ${state.filtersOpen?"":"hidden"}><label>Author<select data-shelf-input="author">${options([["","All authors"],...authors.map(author=>[author,author])],state.author||"")}</select></label></div></div>
+    <div class="library-tools"><label class="library-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m12.5 12.5 4 4"/></svg><input type="search" data-shelf-input="query" aria-label="Find a source" placeholder="Find a title, author or filename…" value="${esc(state.query||"")}"></label><div class="library-tool-actions"><button type="button" class="source-library-add" data-source-library-add aria-label="Add source" title="Add source">${shelfControlIcon("add")}</button><label class="library-sort" title="Sort sources">${shelfControlIcon("sort")}<select data-shelf-input="sort" aria-label="Sort sources">${options([...(state.sourceCollection?[["source-order","Contents order"]]:[]),["added","Recent first"],["title","Title"],["author","Author"]],state.sort||"added")}</select></label><button type="button" class="library-filter-toggle ${state.author?"active":""}" data-shelf-filters title="Filter authors" aria-label="Filter authors" aria-expanded="${Boolean(state.filtersOpen)}">${shelfControlIcon("filter")}</button><span class="source-library-layout" role="group" aria-label="Source layout"><button type="button" data-source-library-layout="grid" class="${layout==="grid"?"active":""}" aria-label="Cover grid" title="Cover grid" aria-pressed="${layout==="grid"}"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="5" height="6" rx="1"/><rect x="12" y="3" width="5" height="6" rx="1"/><rect x="3" y="12" width="5" height="5" rx="1"/><rect x="12" y="12" width="5" height="5" rx="1"/></svg></button><button type="button" data-source-library-layout="list" class="${layout==="list"?"active":""}" aria-label="Compact list" title="Compact list" aria-pressed="${layout==="list"}"><svg viewBox="0 0 20 20"><path d="M7 4h10M7 10h10M7 16h10M3 4h1M3 10h1M3 16h1"/></svg></button></span><button type="button" data-source-library-refresh title="Refresh sources" aria-label="Refresh sources"><svg class="library-control-icon" viewBox="0 0 20 20"><path d="M3 9a7 7 0 1 1 1 6M3 3v6h6"/></svg></button><details class="library-more" data-shelf-actions><summary aria-label="Source view and tools" title="Source view and tools"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.45"/><circle cx="10" cy="10" r="1.45"/><circle cx="16" cy="10" r="1.45"/></svg></summary><div class="library-more-panel">${sourceLibraryMore(state)}</div></details></div></div></div><div class="library-filters" ${state.filtersOpen?"":"hidden"}><label>Author<select data-shelf-input="author">${options([["","All authors"],...authors.map(author=>[author,author])],state.author||"")}</select></label></div></div>
     <div class="library-summary" data-shelf-summary role="status" aria-live="polite">${result.summary}</div><div class="library-grid" data-shelf-grid>${result.cards}</div></div>`
 }
 function sourceLibraryClick(runtime,event){
   if(!runtime.data?.source_library)return false
-  if(event.target.closest?.("[data-shelf-reset]")){runtime.shelf={...shelfDefaults(),sort:runtime.shelf.sort,sourceScope:runtime.shelf.sourceScope,sourceLayout:runtime.shelf.sourceLayout,sourceArtwork:runtime.shelf.sourceArtwork,filtersOpen:runtime.shelf.filtersOpen};runtime.paintShelf(true);runtime.root?.querySelector?.("[data-shelf-input='query']")?.focus();return true}
+  const collection=event.target.closest?.("[data-source-collection]")
+  if(collection){runtime.shelf={...runtime.shelf,sourceCollection:collection.dataset.sourceCollection,sourcePreviousSort:runtime.shelf.sort,sort:"source-order",query:"",author:""};runtime.paintShelf(true);runtime.root?.querySelector?.("[data-source-collection-back]")?.focus();return true}
+  if(event.target.closest?.("[data-source-collection-back]")){const previous=runtime.shelf.sourceCollection;runtime.shelf={...runtime.shelf,sourceCollection:"",sort:runtime.shelf.sourcePreviousSort||"added",query:"",author:""};runtime.paintShelf(true);runtime.root?.querySelector?.(`[data-source-collection="${CSS.escape(previous)}"]`)?.focus();return true}
+  if(event.target.closest?.("[data-shelf-reset]")){runtime.shelf={...shelfDefaults(),sort:runtime.shelf.sort,sourceScope:runtime.shelf.sourceScope,sourceCollection:runtime.shelf.sourceCollection,sourceLayout:runtime.shelf.sourceLayout,sourceArtwork:runtime.shelf.sourceArtwork,filtersOpen:runtime.shelf.filtersOpen};runtime.paintShelf(true);runtime.root?.querySelector?.("[data-shelf-input='query']")?.focus();return true}
   const scope=event.target.closest?.("[data-source-library-scope]"),layout=event.target.closest?.("[data-source-library-layout]")
   const art=event.target.closest?.("[data-source-library-art]")
   if(art){runtime.shelf.sourceArtwork=sourceLibraryArtChoice(art.dataset.sourceLibraryArt);try{studyDeskStorage(runtime.root,'localStorage')?.setItem(SOURCE_LIBRARY_ART_KEY,runtime.shelf.sourceArtwork)}catch(_){};runtime.paintShelf(true);return true}
-  if(scope||layout){if(scope)runtime.shelf.sourceScope=scope.dataset.sourceLibraryScope;if(layout)runtime.shelf.sourceLayout=layout.dataset.sourceLibraryLayout;runtime.paintShelf(true);return true}
+  if(scope||layout){if(scope){runtime.shelf.sourceScope=scope.dataset.sourceLibraryScope;runtime.shelf.sourceCollection="";if(runtime.shelf.sort==="source-order")runtime.shelf.sort=runtime.shelf.sourcePreviousSort||"added"}if(layout)runtime.shelf.sourceLayout=layout.dataset.sourceLibraryLayout;runtime.paintShelf(true);return true}
   if(event.target.closest?.("[data-source-library-add]")){
     const input=runtime.root?.ownerDocument?.querySelector?.('.st-key-care_source_global_drop input[type="file"]')
     if(input&&!input.disabled){runtime.root?.querySelectorAll?.("[data-shelf-actions][open]").forEach(menu=>{menu.open=false});input.click();return true}
@@ -8914,4 +11657,812 @@ function sourceLibraryClick(runtime,event){
   return false
 }
 
-export default function(component){return renderStudyDesk(component)}
+function mountLineageReader(runtime, {
+  data = runtime.data?.lineage_reader, work = runtime.data?.stack?.work?.id,
+  sourceId = runtime.data?.stack?.active_chapter?.raw_unit_id || "",
+  scope = runtime.eventScope || "", mapLink = Boolean(runtime.data?.lineage_available), sourcePin = true,
+  dispatch = event => runtime.api?.setTriggerValue("book_action",event),
+} = {}) {
+  const {root} = runtime;
+  if (!work || (!data?.kinds && !mapLink)) return () => {};
+  const doc = root.ownerDocument, win = doc.defaultView;
+  const controller = new AbortController();
+  const bind = (type, callback, options={}) => root.addEventListener(type,callback,{capture:true,signal:controller.signal,...options});
+  const send = (action, extra={}) => dispatch({
+    action:"lineage_" + action, work_id:work, nonce:win.crypto?.randomUUID?.() || (Date.now() + "-" + Math.random()), ...extra,
+  });
+  const localAxiom = detail => (detail?.eventScope || "") === scope && detail?.ref?.kind === "axiom" &&
+    detail.ref.work_id === work && detail.ref.lineage_eligible;
+  if (mapLink) {
+    win.addEventListener("care-reader-lineage-view", event => {
+      if (localAxiom(event.detail)) event.detail.mapAvailable = true;
+    },{signal:controller.signal});
+    win.addEventListener("care-reader-lineage-map", event => {
+      if (!localAxiom(event.detail)) return;
+      event.preventDefault();
+      send("map",{target:event.detail.ref.id});
+    },{signal:controller.signal});
+  }
+  const refresh = () => win.dispatchEvent(new win.CustomEvent("care-reader-lineage-refresh",{detail:{eventScope:scope}}));
+  if (!data?.kinds) {
+    refresh();
+    return () => controller.abort();
+  }
+  const icon = `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 6v3m0 0L5 13m5-4 5 4"/><circle cx="10" cy="4" r="2"/><circle cx="4" cy="15" r="2"/><circle cx="16" cy="15" r="2"/></svg>`;
+  const stored = data.draft;
+  if (!stored) runtime.lineageFields = null;
+  let fields = runtime.lineageFields, dock = null, host = null, current = null;
+  if (stored && fields?.nonce !== stored.nonce) {
+    fields = {nonce:stored.nonce,kind:stored.kind,breakKind:"",body:"",restatement:"",pins:[]};
+    runtime.lineageFields = fields;
+  }
+  const notice = message => {
+    const status = dock?.querySelector("[data-lineage-status]");
+    if (status) status.textContent = message;
+  };
+  const validate = () => {
+    if (!stored || !dock || !fields) return "";
+    const isChallenge = fields.kind === "challenge";
+    const needsPin = ["challenge","support","correction","alternative_reading"].includes(fields.kind);
+    const message = isChallenge && !fields.restatement.trim() ? "Restate the axiom first."
+      : (isChallenge || fields.kind === "correction") && !fields.breakKind ? "Choose what breaks."
+      : needsPin && !fields.pins.length ? "Pin at least one passage."
+      : fields.kind === "alternative_reading" && !fields.pins.some(pin => pin.kind === "Passage trace") ? "Pin a passage trace shared by both readings."
+      : !fields.body.trim() ? "Enter your note." : "";
+    dock.querySelector("[type=submit]").disabled = Boolean(message);
+    return message;
+  };
+  const paintPins = () => {
+    dock.querySelector("[data-lineage-pins]").innerHTML = fields.pins.map((pin,index) =>
+      `<div>¶ <code>${esc(pin.id)}</code> <q>${esc(pin.quote)}</q><button type="button" data-lineage-unpin="${index}" aria-label="Remove pin">×</button></div>`).join("");
+    notice(validate());
+  };
+  const drawDock = () => {
+    const form = dock.querySelector("form");
+    if (form?.dataset.kind === fields.kind) {
+      notice(data.result?.text || validate());
+      return;
+    }
+    const challenge = fields.kind === "challenge", fault = challenge || fields.kind === "correction";
+    const kind = data.kinds[fields.kind];
+    dock.dataset.tone = fault ? "dispute" : "note";
+    dock.innerHTML = `<header><button type="button" data-lineage-close aria-label="Back to axiom lineage">← Lineage</button><span>Private draft</span></header>
+      <form data-kind="${esc(fields.kind)}"><h3>${esc(kind)}</h3>
+        <blockquote aria-label="Recorded axiom wording"><p>${esc(stored.target.text)}</p></blockquote>
+        ${challenge ? `<label><b>1 &nbsp; Say it back first</b><small>Restate the axiom in your own words</small>
+          <textarea data-lineage-field="restatement" maxlength="6000" rows="3">${esc(fields.restatement)}</textarea></label>` : ""}
+        ${fault ? `<fieldset><legend><b>${challenge ? "2 &nbsp; " : ""}What breaks?</b></legend><div class="lineage-breaks">
+          ${Object.entries(data.breaks).map(([key,label]) => `<label><input type="radio" name="break" value="${key}" ${fields.breakKind === key ? "checked" : ""}><span>${esc(label)}</span></label>`).join("")}</div></fieldset>` : ""}
+        <div class="lineage-pin-section"><b>${challenge ? "3 &nbsp; " : ""}Pin it to the text</b><small>Select words in the source pane or below.</small>
+          <div data-lineage-pins></div>
+          ${stored.passages.length ? `<details><summary>Source evidence · ${stored.passages.length}</summary>${stored.passages.map(passage =>
+            `<article><code>¶ ${esc(passage.id)} · ${esc(passage.kind)}</code>
+              <p data-lineage-evidence="${esc(passage.id)}">${esc(passage.text.slice(0,180000))}</p>
+              <button type="button" data-lineage-pin>Pin selected words</button></article>`).join("")}</details>`
+            : "<p>No source passage is registered for this axiom.</p>"}</div>
+        <label><b>${challenge ? "4 &nbsp; Your objection" : "Your note"}</b><textarea data-lineage-field="body" maxlength="12000" rows="4">${esc(fields.body)}</textarea></label>
+        <footer><span data-lineage-status role="status"></span><button type="submit">File ${esc(kind.toLowerCase())}</button></footer>
+      </form>`;
+    paintPins();
+    if (data.result?.text) notice(data.result.text);
+  };
+  const floating = doc.createElement("button");
+  floating.type = "button";
+  floating.dataset.lineagePin = "";
+  floating.className = "lineage-pin-float";
+  floating.textContent = "¶ Pin to note";
+  floating.hidden = true;
+  if (stored && sourcePin) root.append(floating);
+  let selectedPin = null;
+  const pinSelection = treeRoot => {
+    const tree = (treeRoot || root).getRootNode();
+    const selection = tree.getSelection?.() || win.getSelection?.();
+    if (!selection?.rangeCount || selection.isCollapsed) return null;
+    const range = selection.getRangeAt(0);
+    const element = node => node.nodeType === 1 ? node : node.parentElement;
+    const selector = "[data-lineage-evidence],.passage-text";
+    const node = element(range.startContainer)?.closest(selector);
+    if (!node || node !== element(range.endContainer)?.closest(selector) || !(treeRoot || root).contains(node)) return null;
+    const prefix = range.cloneRange();
+    prefix.selectNodeContents(node);
+    prefix.setEnd(range.startContainer,range.startOffset);
+    const quote = range.toString();
+    if (!quote.trim() || [...quote].length > 1400) return null;
+    const id = node.dataset.lineageEvidence || node.closest("[data-select-passage]")?.dataset.selectPassage;
+    const rawId = node.closest("[data-select-passage]")?.dataset.sourceUnit;
+    const candidates = stored.passages.filter(p => p.id === id || p.id === rawId);
+    for (const passage of candidates) {
+      let start = passage.id === node.dataset.lineageEvidence ? prefix.toString().length : passage.text.indexOf(quote);
+      if (!node.dataset.lineageEvidence && start !== passage.text.lastIndexOf(quote)) continue;
+      if (start < 0 || passage.text.slice(start,start + quote.length) !== quote) continue;
+      const charStart = [...passage.text.slice(0,start)].length;
+      return {id:passage.id,start:charStart,end:charStart+[...quote].length,
+              quote,hash:passage.hash,kind:passage.kind,rect:range.getBoundingClientRect()};
+    }
+    return null;
+  };
+  bind("pointerup", event => {
+    if (!dock || event.target.closest("[data-lineage-pin]")) return;
+    selectedPin = pinSelection();
+    floating.hidden = !selectedPin;
+    if (!floating.hidden) {
+      const r = selectedPin.rect, bounds = root.getBoundingClientRect();
+      floating.style.left = Math.max(6,Math.min(r.left-bounds.left,bounds.width-150)) + "px";
+      floating.style.top = Math.max(5,r.top-bounds.top-34) + "px";
+    }
+  });
+  bind("pointerdown",event => {
+    if (event.target.matches("[data-lineage-pin]")) event.preventDefault();
+  });
+  const addPin = pin => {
+    if (!pin) {notice("Select exact words in one of the available source passages.");return;}
+    const {rect,...evidence} = pin;
+    if (fields.pins.length >= 12) {notice("Choose up to twelve pins.");return;}
+    if (!fields.pins.some(p => p.id === evidence.id && p.start === evidence.start && p.end === evidence.end)) fields.pins.push(evidence);
+    selectedPin = null;
+    floating.hidden = true;
+    paintPins();
+  };
+  bind("click", event => {
+    if (!event.target.closest(".lineage-pin-float")) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (dock && fields) addPin(selectedPin || pinSelection());
+  });
+
+  let panelListeners = null;
+  const attachPanel = panel => {
+    panelListeners?.abort();
+    panelListeners = new AbortController();
+    const on = (type,callback) => panel.addEventListener(type,callback,{signal:panelListeners.signal});
+    on("pointerdown",event => {
+      if (event.target.closest("[data-lineage-pin]")) event.preventDefault();
+    });
+    on("click",event => {
+      const target = event.target.closest("button");
+      if (!target) return;
+      if (target.dataset.lineageOpen) send("open",{target:current.id,kind:target.dataset.lineageOpen,source_id:sourceId});
+      else if (target.hasAttribute("data-lineage-close")) send("close");
+      else if (target.hasAttribute("data-lineage-map")) send("map",{target:current.id});
+      else if (target.dataset.lineageThread) send("thread",{note:target.dataset.lineageThread});
+      else if (fields && dock && target.hasAttribute("data-lineage-unpin")) {
+        fields.pins.splice(Number(target.dataset.lineageUnpin),1);
+        paintPins();
+      } else if (fields && dock && target.hasAttribute("data-lineage-pin")) addPin(pinSelection(panel));
+    });
+    on("change",event => {
+      if (event.target.matches("[data-lineage-note-kind]") && event.target.value in data.kinds) {
+        send("open",{target:current.id,kind:event.target.value,source_id:sourceId});
+      } else if (dock && event.target.name === "break") {
+        fields.breakKind=event.target.value;
+        notice(validate());
+      }
+    });
+    on("input",event => {
+      const key = event.target.dataset.lineageField;
+      if (dock && key) {fields[key]=event.target.value;notice(validate());}
+    });
+    on("keydown",event => {
+      if (dock?.contains(event.target) && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        dock.querySelector("form")?.requestSubmit();
+      }
+    });
+    on("submit",event => {
+      if (!dock?.contains(event.target) || !stored) return;
+      event.preventDefault();
+      if (validate()) return;
+      send("file",{target:stored.target.id,target_version:stored.target.version,target_hash:stored.target.hash,
+        kind:fields.kind,break_kind:fields.breakKind,restatement:fields.restatement,body:fields.body,pins:fields.pins});
+    });
+  };
+  win.addEventListener("care-reader-lineage-view", event => {
+    const detail = event.detail || {}, ref = detail.ref;
+    if (scope !== (detail.eventScope||"")) return;
+    const available = ref?.kind === "axiom" && ref.work_id === work && ref.lineage_eligible;
+    const panel = available && detail.host;
+    if (!panel) {
+      dock = null;
+      selectedPin = null;
+      floating.hidden = true;
+    }
+    if (!available) return;
+    event.preventDefault();
+    if (!panel) return;
+    if (host !== panel) attachPanel(panel);
+    host = panel;
+    current = ref;
+    const draft = stored?.target.id === ref.id ? stored : null;
+    const result = data.result?.target === ref.id ? data.result : null;
+    const mark = data.marks[ref.id];
+    const key = JSON.stringify([work,ref.id,ref.text,draft?.nonce,result,mark]);
+    if (panel.dataset.lineageKey !== key) {
+      panel.dataset.lineageKey = key;
+      const trace = [...root.querySelectorAll("[data-select-axiom]")]
+        .find(card => card.dataset.selectAxiom === ref.id)?.querySelector(".axiom-trace")?.textContent;
+      panel.innerHTML = draft
+        ? '<div data-lineage-compose></div>'
+        : `<div class="crv-lineage-summary"><header><span class="crv-lineage-glyph">${icon}</span><div><h3>Axiom lineage</h3><code>${esc(ref.id)}</code></div></header>
+          <blockquote>${esc(ref.text)}</blockquote>
+          <div class="crv-lineage-record"><span>Recorded evidence</span><span>${esc(trace || (mapLink ? "See the reading map" : "Available when drafting a note"))}</span></div>
+          ${mark?.count ? `<div class="crv-lineage-record"><span>${mark.count} ${mark.count === 1 ? "note" : "notes"}${mark.open ? ` · ${mark.open} open` : ""}</span>
+            <button type="button" data-lineage-thread="${esc(mark.id)}">Open thread ↗</button></div>` : ""}
+          ${result ? `<p class="crv-lineage-result" role="status">${esc(result.text)}</p>` : ""}
+          <div class="crv-lineage-actions">
+            <button type="button" data-lineage-open="challenge"><span aria-hidden="true">†</span> Challenge</button>
+            <select data-lineage-note-kind aria-label="Add another kind of note">
+              <option value="">Add a note…</option>
+              ${Object.entries(data.kinds).filter(([kind]) => kind !== "challenge").map(([kind,label]) => `<option value="${esc(kind)}">${esc(label)}</option>`).join("")}
+            </select>
+            ${mapLink ? '<button type="button" data-lineage-map>Open map ↗</button>' : ""}
+          </div></div>`;
+    }
+    dock = panel.querySelector("[data-lineage-compose]");
+    if (dock) {
+      const isNew = !dock.querySelector("form");
+      drawDock();
+      if (isNew) win.requestAnimationFrame(() => {
+        const field = panel.querySelector("textarea");
+        if (!panel.hidden && field && !field.closest("[hidden]")) field.focus({preventScroll:true});
+      });
+    }
+  },{signal:controller.signal});
+  refresh();
+  return () => {controller.abort();panelListeners?.abort();floating.remove();};
+}
+
+const COMPARE_DESKS=new WeakMap()
+const compareDepthKey=option=>option.layer==='MC'?mcLevelLabel(option):option.layer
+function compareReadingOptions(rows){
+  const counts={}
+  return arr(rows).map(row=>{
+    const depth=compareDepthKey(row)
+    if(depth)counts[depth]=(counts[depth]||0)+1
+    return {...row,id:String(row.id),title:row.label||row.title||row.id,slider_stop_label:depth?`${depth} ${counts[depth]}`:row.slider_stop_label}
+  })
+}
+function compareDepthSegments(options){
+  const transitions=options.flatMap((option,index)=>!index||compareDepthKey(option)!==compareDepthKey(options[index-1])?[index]:[])
+  const edge=index=>index===0?0:index===options.length?100:(index-.5)*100/(options.length-1)
+  return transitions.map((index,segment)=>{
+    const option=options[index],end=transitions[segment+1]??options.length
+    return {index,end,layer:option.layer,key:compareDepthKey(option),start:edge(index),finish:edge(end),color:layerColor(option.layer,option)}
+  })
+}
+function comparePaneModel(pane,layer){
+  const name=pane.label,reading=String(pane.reading),paneId=`compare:${reading}`,realUnit=pane.sheet
+  const options=compareReadingOptions(pane.track),segments=compareDepthSegments(options)
+  const segmentColors=new Map(segments.map(({key,color})=>[key,color]))
+  for(const option of options)option.stop_color=segmentColors.get(compareDepthKey(option))
+  const unmatched=pane.unmatched!==null&&pane.unmatched!==undefined
+  let index=options.findIndex(option=>option.layer===layer&&option.id===String(pane.selected))
+  if(index<0&&unmatched){
+    const segment=segments.find(segment=>segment.layer===layer)
+    if(segment)index=segment.index+sliderIndex(pane.unmatched*(segment.end-segment.index-1),segment.end-segment.index)
+  }
+  if(index<0)index=options.findIndex(option=>option.layer===layer)
+  if(index<0)index=0
+  const title=unmatched?"No matching chapter":`No ${readerLayerLabel(layer)} sheet`
+  const unit={id:`${paneId}:unavailable`,title,...realUnit,type:layer,sheet_versions:pane.versions,...(pane.sealed?{reader_code:''}:{})}
+  const readingId=String(unit.reader_option_id||unit.id),key=sheetLayerKey(unit)
+  const neighbors=options.filter(option=>option.layer===layer&&(layer!=="MC"||!mcLevel(unit)||mcLevel(option)===mcLevel(unit)))
+  if(!neighbors.some(option=>option.id===readingId))neighbors.push({id:readingId,title:unit.identity?.title||unit.title})
+  const stack={work:{id:unit.work_id||reading,title:pane.work_title||unit.work_title,author:unit.author},care_path:[unit],reader_slots:true,sheet_options:{[key]:neighbors}}
+  const labels=segments.length>1?`<div class="compare-depth-labels" role="group" aria-label="Book layers">${segments.map(segment=>{
+    const remembered=pane.saved_sheets?.[segment.layer]
+    const destination=options.findIndex((option,index)=>index>=segment.index&&index<segment.end&&option.id===remembered)
+    const label=readerLayerLabel(segment.layer,options[segment.index])
+    return `<button class="compare-depth-label" type="button" data-compare-layer-start="${destination<0?segment.index:destination}" style="--depth-start:${segment.start}%;--depth-colour:${segment.color}" aria-label="Go to ${esc(label)}" title="${esc(label)}">${esc(segment.key)}</button>`
+  }).join('')}</div>`:''
+  const slider=options.length?readingSlider(options,index,{layer:'COMPARE',label:`Book position for ${name}`,item:'sheet',docked:true,railDetails:labels,pickerTitle:name}):null
+  const brand=`<div class="compare-native-mark" role="img" aria-label="${esc(name)}" title="${esc(name)}">${pane.brand_html||esc(name)}</div>`
+  const bookmarks=pane.sealed||!realUnit?null:pane.bookmarked?[{care_unit_id:unit.id}]:[]
+  const comparison={...slider,title:name,pane:paneId,brand,attributes:` data-compare-reading="${esc(reading)}"`}
+  return {reading,unit,stack,options,segments,neighbors,index,sealed:pane.sealed,realUnit,header:pane.header_color,ink:pane.header_ink,
+    markup:selected=>carePane(unit,0,selected,null,stack,new Set(),{},bookmarks,false,null,null,comparison)}
+}
+function compareSourceModel(chapter){
+  const options=compareReadingOptions(arr(chapter.compare_options).map(row=>({...row,raw_unit_id:row.raw_unit_id||row.id})))
+  const stack={active_chapter:chapter,chapters:options,work:{id:chapter.work_id,title:chapter.work_title,author:chapter.author}}
+  return {reading:String(chapter.work_id||"source"),unit:chapter,stack,options,index:options.findIndex(option=>option.id===chapter.raw_unit_id),source:true,markup:selected=>sourcePane(stack,selected,null,arr(chapter.bookmarks))}
+}
+function installCompareSourceRouteMarks(root,marks){
+  const source=root.querySelector('[data-pane="source"] .source-copy'),doc=root.ownerDocument,view=doc.defaultView
+  if(!source||!Object.keys(marks||{}).length)return()=>{}
+  const rail=doc.createElement('div');rail.className='compare-source-route-marks';rail.hidden=true;source.append(rail)
+  const passages=[...source.querySelectorAll('[data-select-passage]')].map(card=>({
+    text:card.querySelector('.passage-text'),marks:marks[card.dataset.selectPassage],
+  })).filter(row=>row.text&&row.marks?.length)
+  let frame=0,painted=''
+  const paint=()=>{
+    frame=0
+    const visible=view.__careCompareRoutesVisible===true
+    const bounds=source.getBoundingClientRect(),scale=bounds.width/(source.offsetWidth||bounds.width||1)||1
+    const inset=parseFloat(view.getComputedStyle(source).paddingLeft)||0
+    const positions=[]
+    if(visible)for(const {text,marks:readers} of passages){
+      const range=doc.createRange();range.selectNodeContents(text)
+      const lines=Array.from(range.getClientRects()).filter(rect=>rect.height&&rect.width)
+      if(!lines.length)continue
+      const top=(Math.min(...lines.map(rect=>rect.top))-bounds.top)/scale-2
+      const bottom=(Math.max(...lines.map(rect=>rect.bottom))-bounds.top)/scale+2
+      const step=Math.min(4,18/readers.length),start=Math.max(1,inset-7-readers.length*step)
+      readers.forEach(({label,colour},index)=>positions.push([label,colour,start+index*step,Math.round(top),Math.max(10,Math.round(bottom-top))]))
+    }
+    const signature=JSON.stringify(positions)
+    if(signature===painted)return
+    painted=signature
+    const markers=positions.map(([label,colour,left,top,height])=>{
+      const marker=doc.createElement('span');marker.className='compare-source-route-mark';marker.title=label
+      marker.setAttribute('role','img');marker.setAttribute('aria-label',`${label} · Recorded route`)
+      Object.assign(marker.style,{left:`${left}px`,top:`${top}px`,height:`${height}px`,color:colour})
+      return marker
+    })
+    rail.replaceChildren(...markers);rail.hidden=!markers.length
+  }
+  const queue=()=>{if(!frame)frame=view.requestAnimationFrame(paint)}
+  const sync=()=>{source.toggleAttribute('data-compare-route-marks',view.__careCompareRoutesVisible===true&&passages.length>0);queue()}
+  const resize=new view.ResizeObserver(queue);resize.observe(source)
+  view.addEventListener('care-compare-route-visibility',sync)
+  sync()
+  return()=>{if(frame)view.cancelAnimationFrame(frame);resize.disconnect();view.removeEventListener('care-compare-route-visibility',sync);rail.remove();source.removeAttribute('data-compare-route-marks')}
+}
+function compareRouteDrawers(route,readings,bookTitle){
+  const focus=route.focus||{},stack={work:{title:bookTitle}},depth=route.layer||"WB"
+  const focused=route.focused_comparison===true
+  const sourceGroups=groupRouteItems(route.sources,item=>item.scope)
+  const readerByWork=new Map(arr(route.readers).map(reader=>[reader.work_id,reader])),sourceRails=new Map()
+  for(const edge of arr(route.edges))if(edge.source_layer==='SOURCE'&&readerByWork.has(edge.target_work)){
+    if(!sourceRails.has(edge.source_id))sourceRails.set(edge.source_id,new Set())
+    sourceRails.get(edge.source_id).add(edge.target_work)
+  }
+  const sourceCards=rows=>`<div class="route-source-passages">${rows.map(item=>{
+    const number=sourcePassageNumber(item),id=esc(item.id)
+    const works=[...(sourceRails.get(`${item.scope}|${item.id}`)||[])],rails=works.length?`<span class="compare-route-passage-rails">${works.map(work=>{const reader=readerByWork.get(work);return `<span role="img" aria-label="${esc(reader.label)} · Recorded route" style="--compare-route-rail:${esc(reader.accent||layerColor("SOURCE"))}"></span>`}).join("")}</span>`:""
+    return `<div class="passage-row route-axiom-row compare-route-passage" style="--compare-route-rail-space:${works.length*4}px"><article class="route-source-card" data-ref-id="${id}" data-select-passage="${id}" data-source-unit="${esc(item.unit_id)}" data-compare-route-scope="${esc(item.scope)}" role="button" tabindex="0" aria-label="Select passage${number?` ${esc(number)}`:""}" aria-pressed="false">${sourcePassageText(item)}</article><button type="button" class="axiom-routes passage-routes" data-open-passage-routes="${id}" aria-label="Open Routes for passage${number?` ${esc(number)}`:""}" hidden>Routes →</button>${rails}</div>`
+  }).join("")}</div>`
+  const sourceContent=sourceGroups.size===1&&focus.kind==='passage'?sourceCards(sourceGroups.values().next().value):
+    [...sourceGroups].map(([key,rows],index)=>routeReadingGroup(key,rows[0].chapter_title||"Source chapter",rows.length,sourceCards(rows),"",index===0)).join("")
+  const sourceLabel=focused?(arr(route.readers).some(reader=>reader.comparison_role==='counterpart')?"Shared source":"Source for the selected axiom"):"Exact route"
+  const source=groupedRouteDrawer({id:"source",layer:"SOURCE",color:layerColor("SOURCE"),label:sourceLabel,groups:sourceGroups,stack,reference:focus,
+    content:sourceContent||'<div class="route-empty">No resolved source passage on this route.</div>'})
+  const panes=arr(route.readers).map(reader=>{
+    const track=new Map(arr(readings.find(row=>row.reading===reader.work_id)?.track).map(row=>[row.id,row.label]))
+    const selected=reader.work_id===focus.work_id?focus.id:""
+    const chosen=reader.cards.find(card=>card.id===selected)
+    const linked=groupRouteItems(reader.cards.filter(card=>card!==chosen))
+    const groups=chosen?new Map([[`focus:${chosen.unit_id}`,[chosen]],...linked]):linked
+    const comparisonTitle=reader.comparison_role==='selected'?"Selected axiom":reader.comparison_role==='counterpart'?"Closest counterpart":""
+    const empty=focused&&reader.comparison_role==='unmatched'?"No close counterpart found in this reading.":`No recorded ${esc(depth)} route for this reference in this reading.`
+    const content=renderRouteGroups(groups,selected,stack,{
+      title:(item,title)=>(focused&&comparisonTitle)||track.get(item.unit_id)||`${readerLayerLabel(item.layer,item)} · ${item.title||title}`,
+      open:(rows,index)=>index===0||Boolean(chosen&&index===1),
+      hideTrace:focused,
+      hideCount:focused,
+    })||`<div class="route-empty">${empty}</div>`
+    const style=` data-compare-route-work="${esc(reader.work_id)}" data-compare-reading`
+    return groupedRouteDrawer({id:`compare:${reader.work_id}`,layer:depth,color:reader.accent||layerColor(depth),attributes:style,label:reader.label,groups,stack,
+      reference:selected&&!focused?focus:{},direction:focus.kind==='passage'?"outgoing":"incoming",content})
+  })
+  if(panes.length>1)return panes[0]+source+panes.slice(1).join("")
+  return source+panes.join("")
+}
+function installCompareAxiomBookmarks(runtime,component,locate){
+  const inventory=runtime.data?.compare_axiom_bookmarks||{}
+  runtime.axiomBookmarkTarget=card=>{
+    const id=card?.dataset.selectAxiom,location=id&&locate(card)
+    const marks=location&&inventory[location.scope]
+    if(!marks||!Object.hasOwn(marks,id))return null
+    return {...location,care_item_id:id,active:marks[id]}
+  }
+  return event=>{
+    const button=event.target?.closest?.('[data-compare-axiom-bookmark]')
+    if(!button)return false
+    event.preventDefault();event.stopPropagation()
+    const card=button.closest('.axiom-row')?.querySelector('[data-select-axiom]')
+    const target=card&&runtime.axiomBookmarkTarget(card)
+    if(target&&!button.disabled&&button.dataset.compareAxiomBookmark===`${target.scope}|${target.care_item_id}`){
+      button.focus({preventScroll:true})
+      component.setTriggerValue('action',{action:'axiom_bookmark',reading:target.work_id,sheet:target.unit_id,
+        id:target.care_item_id,active:!target.active,nonce:`${Date.now()}-${Math.random()}`})
+    }
+    return true
+  }
+}
+function restoreCompareAxiomBookmarkFocus(root,focusKey){
+  const button=focusKey&&root.querySelector(`[data-compare-axiom-bookmark="${CSS.escape(focusKey)}"]`)
+  button?.focus?.({preventScroll:true})
+  return Boolean(button)
+}
+function mountCompareLineage(root,component,state){
+  const readers=state.lineageReaders||(state.lineageReaders=new Map())
+  const lineage=component.data.compare_lineage||{}
+  for(const work of readers.keys())if(!Object.hasOwn(lineage,work))readers.delete(work)
+  const cleanups=Object.entries(lineage).map(([work,data])=>{
+    if(!readers.has(work))readers.set(work,{root})
+    return mountLineageReader(readers.get(work),{work,data,scope:"",mapLink:true,sourcePin:false,
+      dispatch:event=>component.setTriggerValue("action",event)})
+  })
+  return()=>cleanups.forEach(cleanup=>cleanup())
+}
+function renderCompareRouteDesk(component,root,state,route){
+  const doc=root.ownerDocument,view=doc.defaultView,readings=arr(component.data.compare_panes)
+  const prior=root.querySelector('[data-strip]'),lastRoute=root.hasAttribute('data-compare-routes')
+  const changed=state.routeNonce!==route.nonce||state.routeLayer!==route.layer
+  const bookmarkFocus=lastRoute&&!changed?root.getRootNode().activeElement?.dataset.compareAxiomBookmark:null
+  const stripLeft=lastRoute?prior?.scrollLeft||0:0
+  const positions=lastRoute&&!changed&&prior?new Map([...prior.querySelectorAll('[data-pane]')].map(pane=>[pane.dataset.pane,{
+    top:pane.querySelector('.window-body')?.scrollTop||0,
+    groups:new Map([...pane.querySelectorAll('[data-route-reading]')].map(group=>[group.dataset.routeReading,group.open])),
+  }])):new Map()
+  state.routeNonce=route.nonce;state.routeLayer=route.layer
+  const finishRender=beginStudyDeskRender(state)
+  const host=root.getRootNode().host
+  const fitHeight=()=>{if(host?.clientHeight)root.style.height=`${host.clientHeight}px`}
+  root.dataset.compareDesk='';root.dataset.compareRoutes=arr(route.readers).length===2?'paired':'open';root.dataset.workspaceMenus='';root.dataset.studioEmbed='false';root.dataset.skin='care'
+  const layers=['WB','MC','CL','CH'].map(layer=>`<button type="button" data-compare-route-layer="${layer}" aria-pressed="${layer===route.layer}" style="--compare-route-layer-colour:${layerColor(layer)}">${layer}</button>`).join('')
+  const key=arr(route.edges).some(edge=>edge.indirect||edge.overlap)?'<small class="compare-route-key">Dashed lines include intermediate layers or aligned passages</small>':''
+  root.innerHTML=`<div class="desk-toolbar desk-menu-toolbar"><div class="route-toolbar"><div class="compare-route-layers" role="group" aria-label="Route layer for both readings">${layers}</div>${key}${routeHistoryControls(route.history)}</div></div><div class="desk-strip" data-strip>${compareRouteDrawers(route,readings,readings[0]?.work_title||"")}</div>`
+  fitHeight()
+  const strip=root.querySelector('[data-strip]'),panes=[...strip.children]
+  const focus=id=>{for(const pane of panes)pane.classList.toggle('pane-focused',pane.dataset.pane===id)}
+  const accent=new Map(arr(route.readers).map(reader=>[reader.work_id,reader.accent]))
+  const scope=card=>card.dataset.compareRouteScope||`compare:${card.closest('[data-compare-route-work]')?.dataset.compareRouteWork}:${card.dataset.selectionUnit}`
+  const cardId=card=>`${scope(card)}|${card.dataset.refId}`
+  const refs=new Map([...arr(route.sources),...arr(route.readers).flatMap(reader=>reader.cards)].map(item=>[`${item.scope}|${item.id}`,item]))
+  const reference={kind:route.focus?.kind||"passage",route_edges:arr(route.edges)}
+  const runtime={root,data:{reference,compare_axiom_bookmarks:component.data.compare_axiom_bookmarks},routeCardId:cardId,visibleRouteEndpoints:true,routeThreadColor:(edge,side)=>edge[`${side}_layer`]==='SOURCE'?layerColor("SOURCE"):accent.get(edge[`${side}_work`]),
+    eventScope:'compare-routes',readerView:'sheets',isRouting:()=>true,trackZoomState:()=>({mode:'read'}),focus,paintFocus:()=>focus(runtime.focused)}
+  const bookmark=installCompareAxiomBookmarks(runtime,component,card=>refs.get(cardId(card)))
+  const cardSelector='[data-select-axiom],[data-select-passage]'
+  const routeSelector='[data-open-axiom-routes],[data-open-passage-routes]'
+  const selectedKey=route.focus?`${route.focus.scope}|${route.focus.id}`:""
+  let selected=changed?selectedKey:state.routeSelection||selectedKey,frame=0,requesting=false
+  const queue=()=>{if(!frame)frame=view.requestAnimationFrame(()=>{frame=0;drawRouteThreads(runtime)})}
+  runtime.queueThreads=queue
+  const layout=()=>{for(const pane of panes)fitPaneSize(pane);queue()}
+  const stopReading=installPaneReading(runtime,layout)
+  installPaneControls(root,state.routeControls||(state.routeControls={}),layout,"compare-routes")
+  const stopScrollbar=installPaneScrollbar(root,pane=>{if(pane)focus(pane.dataset.pane)})
+  const cards=[...root.querySelectorAll(cardSelector)]
+  const paint=()=>{
+    for(const card of cards){
+      const active=cardId(card)===selected
+      card.classList.toggle('selected',active);card.classList.toggle('axiom-selected',active);card.setAttribute('aria-pressed',String(active))
+      const button=card.parentElement.querySelector(routeSelector)
+      if(button)button.hidden=!active||selected===selectedKey
+    }
+  }
+  const select=card=>{
+    const ref=refs.get(cardId(card))
+    if(!ref)return false
+    selected=state.routeSelection=cardId(card);paint();focus(card.closest('[data-pane]').dataset.pane)
+    view.dispatchEvent(new view.CustomEvent('care-reference-select',{cancelable:true,detail:{kind:ref.kind,id:ref.id,scope:ref.scope,open:false}}))
+    return true
+  }
+  const send=payload=>{if(!requesting){requesting=true;component.setTriggerValue('action',payload)}}
+  const controller=new AbortController(),signal=controller.signal
+  root.addEventListener('click',event=>{
+    if(bookmark(event))return
+    const target=event.target
+    if(target.closest('[data-clear-reference]')){event.preventDefault();send({action:'route_close'});return}
+    const layer=target.closest('[data-compare-route-layer]')?.dataset.compareRouteLayer
+    if(layer){if(layer!==route.layer)send({action:'route_layer',layer});return}
+    const history=target.closest('[data-route-history]')
+    if(history&&!history.disabled){send({action:'route_history',step:Number(history.dataset.routeHistory)});return}
+    const routeButton=target.closest(routeSelector)
+    if(routeButton&&!routeButton.hidden){
+      const card=routeButton.parentElement.querySelector(cardSelector),ref=card&&refs.get(cardId(card))
+      if(ref)send({action:'route',reading:ref.work_id,sheet:ref.unit_id,kind:ref.kind,id:ref.id,scope:ref.scope,nonce:`${Date.now()}-${Math.random()}`})
+      return
+    }
+    const card=target.closest(cardSelector)
+    if(card&&!liveReadingSelection(root))select(card)
+  },{signal})
+  root.addEventListener('keydown',event=>{
+    if(!readingSelectionKeyAllowed(event))return
+    if(event.key==='Escape'){event.preventDefault();send({action:'route_close'});return}
+    const card=event.target.closest(cardSelector)
+    if(!card)return
+    if(['Enter',' '].includes(event.key)){if(select(card))event.preventDefault();return}
+    moveReadingSelection(event,card.closest('[data-pane]'),card,pane=>cards.filter(node=>pane.contains(node)&&!node.closest('details:not([open])')),select)
+  },{signal})
+  const hover=event=>{
+    const target=(event.type==='pointerout'||event.type==='focusout')?event.relatedTarget:event.target
+    const card=target?.closest?.(cardSelector)
+    const ref=card&&root.contains(card)?cardId(card):selectedKey
+    if(runtime.hoverReference!==ref){runtime.hoverReference=ref;queue()}
+  }
+  for(const type of ['pointerover','pointerout','focusin','focusout'])root.addEventListener(type,hover,{signal})
+  for(const type of ['scroll','toggle'])root.addEventListener(type,queue,{capture:true,signal})
+  for(const pane of panes){
+    const work=pane.dataset.compareRouteWork,reading=readings.find(item=>item.reading===work)
+    if(reading?.header_color&&view.CSS.supports('background',reading.header_color))pane.style.setProperty('--compare-native-header',reading.header_color)
+    if(reading?.header_ink&&view.CSS.supports('color',reading.header_ink))pane.style.setProperty('--compare-native-ink',reading.header_ink)
+    const saved=positions.get(pane.dataset.pane)
+    if(!saved)continue
+    for(const group of pane.querySelectorAll('[data-route-reading]'))if(saved.groups.has(group.dataset.routeReading))group.open=saved.groups.get(group.dataset.routeReading)
+    pane.querySelector('.window-body').scrollTop=saved.top
+  }
+  strip.scrollLeft=stripLeft
+  runtime.hoverReference=selectedKey
+  state.routeSelection=selected
+  decorateReadingActions(runtime)
+  paint()
+  setupVibrantView(runtime)
+  const resize=new view.ResizeObserver(()=>{fitHeight();layout()});resize.observe(strip)
+  if(host)resize.observe(host)
+  for(const pane of panes)resize.observe(pane.querySelector('.unit-drawer-face'))
+  if(!restoreCompareAxiomBookmarkFocus(root,bookmarkFocus))root.querySelector('.route-history-actions .route-close')?.focus({preventScroll:true})
+  queue()
+  const stopWritingSource=mountWritingSourceSlot(root)
+  const stopLineage=mountCompareLineage(root,component,state)
+  doc.dispatchEvent(new view.Event('care:reading-ready'))
+  return finishRender(()=>{stopWritingSource();stopLineage();controller.abort();resize.disconnect();if(frame)view.cancelAnimationFrame(frame);runtime.cleanupVibrantView?.();stopScrollbar();stopReading()})
+}
+function renderCompareDesk(component){
+  const data=component.data,root=component.parentElement.querySelector('[data-study-desk]')
+  if(!root)return
+  const doc=root.ownerDocument,view=doc.defaultView
+  const host=root.getRootNode().host
+  const fitHeight=()=>{if(host?.clientHeight)root.style.height=`${host.clientHeight}px`}
+  let state=COMPARE_DESKS.get(root)
+  if(!state){state={root,controls:{},pins:new Map(),selected:new Map(),sheets:new Map()};COMPARE_DESKS.set(root,state)}
+  const priorStrip=root.querySelector('[data-strip]'),scroll=priorStrip?.scrollLeft||0
+  const wasRouting=root.hasAttribute('data-compare-routes')
+  const previousFocus=root.getRootNode().activeElement
+  const bookmarkFocus=previousFocus?.dataset.compareAxiomBookmark
+  const focusedPane=previousFocus?.closest('[data-pane]')?.dataset.pane
+  const focusedSlider=previousFocus?.matches('[data-sheet-slider],[data-slider-step],[data-slider-stop],[data-compare-layer-start]')
+  const positionKey=(pane,body)=>JSON.stringify([pane.dataset.pane,body?.dataset.readingId,body?.dataset.compareFollowSheet||''])
+  const previous=wasRouting?state.normalPosition?.rails||new Map():new Map([...root.querySelectorAll('[data-pane]')].map(pane=>{
+    const body=pane.querySelector('.window-body')
+    if(body?.dataset.readingId)state.sheets.set(positionKey(pane,body),{top:body.scrollTop,sections:[...body.querySelectorAll('details')].map(section=>section.open)})
+    return [pane.dataset.pane,{rail:pane.querySelector('[data-slider-track]')?.scrollLeft,position:pane.querySelector('[data-sheet-slider]')?.getAttribute('value')}]
+  }))
+  if(data.compare_route_desk){
+    if(!wasRouting)state.normalPosition={scroll,rails:previous,focusedPane,focusedSlider}
+    return renderCompareRouteDesk(component,root,state,data.compare_route_desk)
+  }
+  const restored=wasRouting?state.normalPosition:null
+  if(wasRouting){root.removeAttribute('data-compare-routes');root.removeAttribute('data-workspace-menus');state.routeNonce=null;state.normalPosition=null}
+  const finishRender=beginStudyDeskRender(state)
+  const readings=arr(data.compare_panes)
+  const models=new Map(readings.map(pane=>[`compare:${pane.reading}`,comparePaneModel(pane,data.layer)]))
+  const activeReadings=new Set(readings.map(pane=>String(pane.reading)))
+  const versionChoices=arr(data.compare_version_choices).filter(option=>option.work_id&&option.available===true&&!activeReadings.has(String(option.work_id)))
+  if(data.compare_source?.raw_unit_id)models.set('source',compareSourceModel(data.compare_source))
+  const order=[...models.keys()];if(models.has('source'))order.unshift(order.pop())
+  const scope=model=>`compare:${model.unit.work_id}:${model.unit.id||model.unit.raw_unit_id}`
+  const arrival=data.compare_route_arrival
+  const arriving=arrival?.nonce&&arrival.nonce!==state.arrival
+  if(arriving){state.selected.clear();state.selected.set(arrival.scope,arrival.id);state.arrival=arrival.nonce}
+  root.dataset.compareDesk='';root.dataset.studioEmbed='false';root.dataset.careSliderArrows='true';root.dataset.skin='care'
+  root.innerHTML=`<div class="desk-toolbar desk-menu-toolbar"></div><div class="desk-strip" data-strip>${order.map(id=>{const model=models.get(id);return model.markup(state.selected.get(scope(model))||'')}).join('')}</div><span id="desk-selection-help" class="desk-selection-help">Select an axiom or passage to open it in the Axiom viewer.</span>`
+  fitHeight()
+  const strip=root.querySelector('[data-strip]'),panes=[...strip.children]
+  const modelFor=node=>models.get(node?.closest('[data-pane]')?.dataset.pane)
+  const focus=id=>{for(const pane of panes)pane.classList.toggle('pane-focused',pane.dataset.pane===id)}
+  const sourceModel=models.get('source')
+  const followSheet=sourceModel?.unit.compare_follow_sheet||''
+  const followsNewSheet=Boolean(followSheet&&followSheet!==state.sourceFollowSheet)
+  state.sourceFollowSheet=followSheet
+  const runtime={root,data:{...data,stack:sourceModel?.stack,clean_source_local_exports:true},panePinPreferences:state.pins,eventScope:'compare',readerView:'sheets',isRouting:()=>false,trackZoomState:()=>({mode:'read'}),focus,paintFocus:()=>focus(runtime.focused),onWheel:scrollReadingSlider}
+  const bookmarkAxiom=installCompareAxiomBookmarks(runtime,component,card=>{
+    const model=modelFor(card)
+    return model?.realUnit&&!model.sealed?{scope:scope(model),work_id:model.unit.work_id,unit_id:model.unit.id}:null
+  })
+  const layout=()=>{for(const pane of panes)fitPaneSize(pane);runtime.paintPanePins?.()}
+  const stopReading=installPaneReading(runtime,layout)
+  installPaneControls(root,state.controls,layout,"compare",pane=>runtime.togglePanePin?.(pane))
+  const stopPins=installStudyPanePins(runtime)
+  const stopScrollbar=installPaneScrollbar(root,pane=>{if(pane)focus(pane.dataset.pane)})
+  const preview=(input,position,{pan=false}={})=>{
+    const model=modelFor(input)
+    if(!model?.options.length)return
+    paintReadingSlider(input,sliderMagneticPosition(position,model.options.length),model.options,{scrubbing:true,fixedHeading:!model.source})
+    if(pan){keepSliderVisible(input,true);paintSliderStopWindow(input,model.options)}
+  }
+  let pending=''
+  const choose=(input,position,step=0)=>{
+    const model=modelFor(input);if(!model||input.disabled)return
+    const index=sliderIndex(position,model.options.length),option=model.options[index]
+    if(!option)return
+    preview(input,index,{pan:true})
+    const destination=JSON.stringify([model.reading,option.layer,option.id])
+    if(index===model.index&&!pending&&(model.realUnit||model.source)||pending===destination)return
+    pending=destination
+    if(model.source)component.setTriggerValue('action',{action:'source',reading:model.reading,sheet:option.id})
+    else component.setTriggerValue('seek',{reading:model.reading,layer:option.layer,sheet:option.id,step})
+  }
+  const cardSelector='[data-select-axiom],[data-select-passage]'
+  const routeSelector='[data-open-axiom-routes],[data-open-passage-routes]'
+  runtime.paintSelection=()=>{
+    for(const card of root.querySelectorAll(cardSelector)){
+      const model=modelFor(card),active=!!model&&!model.sealed&&state.selected.get(scope(model))===(card.dataset.selectPassage||card.dataset.selectAxiom)
+      card.classList.toggle('selected',active);card.classList.toggle('axiom-selected',active);card.setAttribute('aria-pressed',String(active))
+      const route=card.parentElement.querySelector(routeSelector)
+      if(route)route.hidden=!active
+    }
+    runtime.paintBeautifulMargins?.()
+  }
+  const selectCard=(card,routes=false)=>{
+    const pane=card.closest('[data-pane]'),model=models.get(pane?.dataset.pane)
+    if(!model||model.sealed||!(model.realUnit||model.source))return false
+    const passage=card.dataset.selectPassage,id=passage||card.dataset.selectAxiom,referenceScope=scope(model)
+    if(!id)return false
+    state.selected.clear();state.selected.set(referenceScope,id)
+    runtime.paintSelection();focus(pane.dataset.pane)
+    const detail={kind:passage?'passage':'axiom',id,scope:referenceScope,open:false}
+    if(routes){
+      view.dispatchEvent(new view.CustomEvent('care-compare-route-open'))
+      component.setTriggerValue('action',{kind:detail.kind,id,scope:referenceScope,action:'route',sheet:model.unit.id||model.unit.raw_unit_id,reading:model.reading,nonce:`${Date.now()}-${Math.random()}`})
+    }else view.dispatchEvent(new view.CustomEvent('care-reference-select',{cancelable:true,detail}))
+    return true
+  }
+  runtime.selectAxiom=selectCard
+  runtime.cleanSourceReturn=({sourceId,passageId,edition,mounted})=>{
+    if(!sourceModel||!sourceModel.options.some(option=>option.id===sourceId)||mounted&&!edition)return false
+    component.setTriggerValue('action',{action:'source',reading:sourceModel.reading,sheet:sourceId,passage:passageId||'',version:edition||'',nonce:`${Date.now()}-${Math.random()}`})
+    return true
+  }
+  runtime.sliderOptionsFor=input=>modelFor(input)?.options
+  runtime.sliderScope=input=>modelFor(input)?.reading
+  runtime.chooseSlider=choose
+  runtime.paintSlider=preview
+  runtime.translationUnit=anchor=>{const model=modelFor(anchor);return model?.source?sourceTranslationSheet(model.unit):model?.unit}
+  runtime.translationStack=anchor=>modelFor(anchor)?.stack
+  runtime.compareSheetActionsFor=anchor=>{
+    const model=modelFor(anchor)
+    return model&&!model.source?{canClose:readings.length>1,choices:model.sealed?null:versionChoices}:null
+  }
+  runtime.onClick=event=>{
+    if(bookmarkAxiom(event))return
+    const target=event.target
+    const control=target.closest?.('[data-compare-reading-action],[data-compare-add-versions] [data-open-sheet-build]')
+    if(control){
+      event.preventDefault()
+      const popup=runtime.sheetVersionPopover,model=modelFor(popup?.anchor)
+      if(!popup?.element.contains(control)||!model||model.source||control.disabled)return
+      const action=control.dataset.compareReadingAction
+      const payload={action,reading:model.reading,layer:model.unit.type,sheet:model.unit.id}
+      const picker=control.closest('[data-compare-add-versions]')
+      if(picker){
+        if(model.sealed)return
+        if(!action)control.setAttribute('aria-pressed',String(control.getAttribute('aria-pressed')!=='true'))
+        const builds=[...picker.querySelectorAll('[data-open-sheet-build][aria-pressed="true"]')]
+          .map(row=>row.dataset.openSheetBuild)
+          .filter(id=>versionChoices.some(choice=>String(choice.work_id)===id))
+        if(!action){
+          picker.querySelector('[data-compare-add-count]').textContent=builds.length?`${builds.length} selected`:''
+          picker.querySelector('[data-compare-reading-action="add_readings"]').disabled=!builds.length
+          return
+        }
+        if(action!=='add_readings'||!builds.length)return
+        payload.builds=builds
+      }else if(action!=='open_reading'&&(action!=='close_reading'||readings.length<2))return
+      runtime.closeSheetVersionMenu()
+      component.setTriggerValue('action',payload)
+      return
+    }
+    if(target.closest?.('[data-compare-return-reading]')){
+      const model=modelFor(runtime.sheetVersionPopover?.anchor)
+      if(model){runtime.closeSheetVersionMenu();component.setTriggerValue('action',{action:'return_to_reading',reading:model.reading,layer:model.unit.type||'SOURCE',sheet:model.unit.id||model.unit.raw_unit_id})}
+      return
+    }
+    const model=modelFor(target),pane=target.closest?.('[data-pane]')
+    if(!model)return
+    focus(pane.dataset.pane)
+    const route=target.closest(routeSelector)
+    if(route&&!route.hidden){const card=route.parentElement.querySelector(cardSelector);if(card)selectCard(card,true);return}
+    const position=target.closest('[data-slider-step],[data-slider-stop],[data-drawer-unit],[data-compare-layer-start]'),input=pane.querySelector('[data-sheet-slider]')
+    if(position&&input&&!input.disabled){
+      const {sliderStep,sliderStop,drawerUnit,compareLayerStart}=position.dataset
+      const neighbor=drawerUnit!==undefined?model.neighbors?.[Number(drawerUnit)]:null
+      const stop=sliderStop??compareLayerStart
+      const step=Number(sliderStep||0)
+      const index=step?sliderIndex(input.value,model.options.length)+step:stop!==undefined?Number(stop):model.options.findIndex(option=>option.id===neighbor?.id&&option.layer===model.unit.type)
+      if(index>=0){input.focus({preventScroll:true});choose(input,index,step)}
+      return
+    }
+    const sections=target.closest('[data-sheet-sections]')
+    if(sections){pane.querySelectorAll('.care-section').forEach(section=>{section.open=sections.dataset.sheetSections==='expand'});return}
+    const bookmark=target.closest('[data-bookmark-toggle]')
+    if(bookmark&&model.source){
+      component.setTriggerValue('action',{action:'source_bookmark',reading:model.reading,sheet:model.unit.raw_unit_id,passage:bookmark.dataset.bookmarkPassage||'',active:bookmark.getAttribute('aria-pressed')!=='true'});return
+    }
+    if(bookmark&&model.realUnit&&!model.sealed){
+      component.setTriggerValue('action',{action:'bookmark',reading:model.reading,layer:model.unit.type,sheet:model.unit.id,active:bookmark.getAttribute('aria-pressed')!=='true'});return
+    }
+    const card=target.closest(cardSelector)
+    if(card&&!liveReadingSelection(root))selectCard(card)
+  }
+  runtime.onKey=event=>{
+    if(!readingSelectionKeyAllowed(event))return
+    const sliderControl=event.target.closest?.('[data-sheet-slider],[data-slider-step],[data-slider-stop]')
+    if(sliderControl&&['PageDown','PageUp','Home','End'].includes(event.key)){
+      const input=sliderControl.matches('[data-sheet-slider]')?sliderControl:sliderControl.closest('[data-slider-control]')?.querySelector('[data-sheet-slider]')
+      if(input&&!input.disabled){
+        const position=({Home:0,End:Number(input.max),PageDown:Number(input.value)-10,PageUp:Number(input.value)+10})[event.key]
+        event.preventDefault();input.focus({preventScroll:true});choose(input,position);return
+      }
+    }
+    const card=event.target.closest?.(cardSelector)
+    if(!card)return
+    if(['Enter',' '].includes(event.key)){if(selectCard(card))event.preventDefault();return}
+    moveReadingSelection(event,card.closest('[data-pane]'),card,pane=>[...pane.querySelectorAll(cardSelector)].filter(node=>!node.closest('details:not([open])')),selectCard)
+  }
+  const sliderArrows=setupSliderArrows(runtime);sliderArrows.attach()
+  setupReadingSliderGesture(runtime)
+  setupSliderJumpMenu(runtime);runtime.attachSliderJumpMenu()
+  setupSheetVersionMenu(runtime);runtime.attachSheetVersionMenu()
+  decorateReadingActions(runtime)
+  setupBeautifulText(runtime)
+  setupTitleView(runtime)
+  setupVibrantView(runtime)
+  const stopCleanSource=installCleanSourcePane(runtime)
+  const stopSourceMarks=installCompareSourceRouteMarks(root,data.compare_source_marks)
+  const listeners=new AbortController(),signal=listeners.signal
+  root.addEventListener('click',runtime.onClick,{signal});root.addEventListener('keydown',runtime.onKey,{signal})
+  root.addEventListener('wheel',runtime.onWheel,{capture:true,passive:false,signal})
+  root.addEventListener('change',event=>{
+    const input=event.target
+    if(input.matches('[data-sheet-slider]')&&runtime.sliderGesture!==input){choose(input,input.value);return}
+    if(!input.matches('[data-sheet-version]'))return
+    const model=modelFor(runtime.sheetVersionPopover?.anchor)
+    if(!model||!(model.realUnit||model.source)||model.sealed)return
+    const version=input.value
+    runtime.closeSheetVersionMenu({restoreFocus:true})
+    component.setTriggerValue('action',{action:model.source?'source_version':'version',reading:model.reading,layer:model.unit.type,sheet:model.unit.id||model.unit.raw_unit_id,version})
+  },{signal})
+  root.addEventListener('pointerdown',runtime.onSliderStart,{signal})
+  doc.addEventListener('pointerup',runtime.onSliderEnd,{signal});doc.addEventListener('pointercancel',runtime.onSliderEnd,{signal})
+  root.addEventListener('input',event=>{if(event.target.matches('[data-sheet-slider]'))preview(event.target,event.target.value)},{signal})
+  root.addEventListener('scroll',event=>{
+    if(!event.target.matches?.('[data-slider-track]'))return
+    const input=event.target.querySelector('[data-sheet-slider]'),model=modelFor(input)
+    if(input&&model)paintSliderStopWindow(input,model.options)
+  },{capture:true,signal})
+  for(const pane of panes){
+    const model=models.get(pane.dataset.pane),saved=previous.get(pane.dataset.pane),body=pane.querySelector('.window-body')
+    if(model.header&&view.CSS.supports('background',model.header))pane.style.setProperty('--compare-native-header',model.header)
+    if(model.ink&&view.CSS.supports('color',model.ink))pane.style.setProperty('--compare-native-ink',model.ink)
+    if(model.source&&body)body.dataset.compareFollowSheet=followSheet
+    const sheet=model.source&&followsNewSheet?null:state.sheets.get(positionKey(pane,body))
+    if(sheet){
+      ;[...body.querySelectorAll('details')].forEach((section,index)=>{if(index<sheet.sections.length)section.open=sheet.sections[index]})
+      body.scrollTop=sheet.top
+    }
+    const input=pane.querySelector('[data-sheet-slider]'),track=input?.closest('[data-slider-track]')
+    if(!input||!track)continue
+    if(model.segments?.length>1){
+      const stops=model.segments.map(({color,start,finish})=>`${color} ${start}% ${finish}%`).join(',')
+      input.closest('[data-slider-control]').style.setProperty('--compare-depth-segments',`linear-gradient(to right,${stops})`)
+    }
+    if(saved?.position===input.getAttribute('value'))track.scrollLeft=saved.rail||0
+    else keepSliderVisible(input,true)
+    paintSliderStopWindow(input,model.options)
+  }
+  strip.scrollLeft=restored?.scroll??scroll
+  const restoredFocus=restored?.focusedPane||focusedPane
+  if(restoredFocus)focus(restoredFocus)
+  if(restored?.focusedSlider||focusedSlider)panes.find(pane=>pane.dataset.pane===restoredFocus)?.querySelector('[data-sheet-slider]')?.focus({preventScroll:true})
+  if(arriving){
+    const pane=panes.find(node=>scope(models.get(node.dataset.pane))===arrival.scope)
+    const card=pane&&[...pane.querySelectorAll(cardSelector)].find(node=>(node.dataset.selectPassage||node.dataset.selectAxiom)===arrival.id)
+    if(card){
+      card.closest('details')?.setAttribute('open','')
+      focus(pane.dataset.pane)
+      card.scrollIntoView({block:'center',inline:'nearest'})
+      card.focus({preventScroll:true})
+    }
+  }
+  if(!arriving)restoreCompareAxiomBookmarkFocus(root,bookmarkFocus)
+  const resize=new ResizeObserver(()=>{fitHeight();layout()});resize.observe(strip)
+  if(host)resize.observe(host)
+  const stopWritingSource=mountWritingSourceSlot(root)
+  const stopLineage=mountCompareLineage(root,component,state)
+  doc.dispatchEvent(new view.Event('care:reading-ready'))
+  return finishRender(()=>{stopWritingSource();stopLineage();listeners.abort();resize.disconnect();sliderArrows.cleanup();runtime.cleanupSliderJumpMenu();runtime.cleanupSheetVersionMenu();runtime.cleanupTitleView?.();runtime.cleanupVibrantView?.();stopSourceMarks();runtime.cleanupBeautifulText?.();stopCleanSource();stopScrollbar();stopPins();stopReading()})
+}
+export default function(component){return component.data?.mode==="compare"?renderCompareDesk(component):renderStudyDesk(component)}

@@ -153,8 +153,9 @@ test('The real native renderer supplies the source paper, chapter picker and wor
     assert.ok(input, `Actual ${layer} slider is present`);
     assert.match(input, /max="1"/);
     assert.doesNotMatch(input, /disabled/);
-    assert.match(markup, /reader-full-title/);
-    assert.match(markup, /reader-simple-title/);
+    assert.match(markup, layer === "SOURCE" ? /data-source-chapter-count/ : /data-drawer-tabs/);
+    assert.match(markup, /data-drawer-count[^>]+aria-label="1 of 2"/);
+    assert.match(markup, /data-slider-preview-title/);
   }
 });
 

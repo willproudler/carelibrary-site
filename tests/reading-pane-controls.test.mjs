@@ -6,12 +6,84 @@ const asset = name => readFileSync(new URL('../native/' + name + '.mjs', import.
 const desk = asset('study-desk');
 const field = asset('study-field');
 
-test('Wide and Full visibly change the active pane even when both readings do not fit side by side', () => {
+test('pointer scrubbing holds the rail still and commits once for both native readers', () => {
+  function between(source, start, end) {
+    const index = source.indexOf(start);
+    assert.ok(index >= 0);
+    return source.slice(index, source.indexOf(end, index));
+  }
+  for (const source of [desk, field]) {
+    const options = [{id:'chapter-0'}, {id:'chapter-1'}, {id:'chapter-2'}];
+    const input = {value:'0', dataset:{sheetSlider:'CH'}};
+    const track = {scrubbing:false,
+      setAttribute() { this.scrubbing = true; },
+      removeAttribute() { this.scrubbing = false; },
+    };
+    input.closest = selector => selector === '[data-slider-track]' ? track : input;
+    const commits = [], paints = [];
+    const runtime = {
+      isRouting:() => false,
+      data:{stack:{care_path:[{id:'chapter-0', type:'CH'}]}},
+      api:{setTriggerValue:(kind, id) => commits.push([kind,id])},
+    };
+    const handlers = [
+      between(source, 'runtime.paintSlider=', 'runtime.paintSliderWindow='),
+      between(source, 'runtime.chooseSlider=', 'runtime.stepSlider='),
+      between(source, 'function setupReadingSliderGesture(', 'function scrollReadingSlider('),
+      between(source, '  setupReadingSliderGesture(runtime,', 'runtime.onSliderClick='),
+    ].join('\n');
+    const dependencies = {
+      runtime,
+      studioEmbed:false,
+      sliderOptions:() => options,
+      sliderIndex:Number,
+      sliderMagneticPosition:Number,
+      arr:value => value || [],
+      sheetLayerKey:unit => unit.type,
+      studyNavigationChoose:() => false,
+      studyNavigationSchedule:() => {},
+      studyNavigationPrefetch:() => {},
+      paintReadingSlider:(node, position, _, settings) => {
+        node.value = String(position);
+        paints.push(settings);
+      },
+      root:{setAttribute() {}},
+    };
+    new Function(...Object.keys(dependencies), handlers)(...Object.values(dependencies));
+    const event = (type, pointerId = 3, pointerType = 'mouse') => ({type, pointerId, pointerType, target:input});
+
+    runtime.onSliderStart(event('pointerdown'));
+    input.value = '1';
+    runtime.onSliderInput(event('input'));
+    runtime.onSliderChange(event('change'));
+    runtime.onSliderChange(event('pointerup'));
+    runtime.onSliderEnd(event('pointerup', 8));
+    assert.equal(paints.at(-1).pan, false);
+    assert.deepEqual(commits, []);
+    runtime.onSliderEnd(event('pointerup'));
+    runtime.onSliderChange(event('change'));
+    assert.deepEqual(commits, [['open_sheet','chapter-1']]);
+    assert.equal(paints.at(-1).pan, true);
+
+    runtime.onSliderStart(event('pointerdown', 3, 'touch'));
+    assert.equal(track.scrubbing, true);
+    input.value = '2';
+    runtime.onSliderInput(event('input'));
+    assert.equal(paints.at(-1).pan, false);
+    runtime.onSliderEnd(event('pointercancel', 3, 'touch'));
+    assert.equal(track.scrubbing, false);
+    assert.equal(input.value, '1');
+    assert.equal(paints.at(-1).pan, false);
+    assert.deepEqual(commits, [['open_sheet','chapter-1']]);
+  }
+});
+
+test('axiom sheets use two widths while other panes retain the existing size cycle', () => {
   for (const [source, count] of [[desk, 1], [field, 2]]) {
-    const implementations = [...source.matchAll(/const paneSizeStates=new WeakMap\(\)\nfunction fitPaneSize\(pane\)\{[\s\S]*?\n\}/g)];
+    const implementations = [...source.matchAll(/const paneSizeStates=new WeakMap\(\)\n[\s\S]*?function fitPaneSize\(pane\)\{[\s\S]*?\n\}/g)];
     assert.equal(implementations.length, count);
     for (const [implementation] of implementations) {
-      const fit = new Function(implementation + '\nreturn fitPaneSize;')();
+      const {fitPaneSize: fit, nextPaneSize: next} = new Function(implementation + '\nreturn {fitPaneSize,nextPaneSize};')();
       const widths = new Map();
       const neighbour = {offsetWidth:560, dataset:{}, matches:()=>true, classList:{contains:()=>false}};
       const strip = {clientWidth:1120, matches:()=>true};
@@ -36,6 +108,18 @@ test('Wide and Full visibly change the active pane even when both readings do no
       strip.clientWidth = 1488;
       fit(pane);
       assert.equal(width(), 888, 'A roomy track keeps the neighbouring reading completely in view');
+      assert.equal(next(pane, 'wide'), 'full');
+
+      pane.matches = selector => selector === '[data-strip]' || selector.includes('[data-layer="CH"]');
+      pane.dataset.paneStandardWidth = '381';
+      fit(pane);
+      assert.equal(width(), 472, 'Axiom sheets grow by one restrained step');
+      assert.equal(next(pane, 'standard'), 'wide');
+      assert.equal(next(pane, 'wide'), 'standard');
+      strip.clientWidth = 390;
+      pane.dataset.paneStandardWidth = '248';
+      fit(pane);
+      assert.equal(width(), 308, 'Mobile axiom sheets retain the same two choices');
     }
   }
 });
@@ -48,10 +132,11 @@ test('fixed-width corpus sheets hide the width control only in their fixed-width
 
 test('reading pane arrows select across panes and never move the chapter slider', () => {
   const helpers = desk.slice(desk.indexOf('const readingKeyControl='), desk.indexOf('function readingPaneSlider('));
+  const pins = desk.slice(desk.indexOf('function pinnedTrackPane('), desk.indexOf('function isTrackPanePinned('));
   const sliderKey = desk.slice(desk.indexOf('  runtime.onSliderKey='), desk.indexOf('  runtime.onSliderWheel='));
   const runtime = {};
-  const move = new Function('runtime', helpers + sliderKey + '\nreturn moveReadingSelection;')(runtime);
-  const card = (top, bottom) => ({getAttribute:()=>null, getBoundingClientRect:()=>({top,bottom}), scrollIntoView(){this.scrolled=true;}});
+  const move = new Function('runtime', helpers + pins + sliderKey + '\nreturn moveReadingSelection;')(runtime);
+  const card = (top, bottom) => ({getAttribute:()=>null, closest:()=>null, getBoundingClientRect:()=>({top,bottom}), scrollIntoView(){this.scrolled=true;}});
   const pane = (cards, folded=false) => ({cards, classList:{contains:name=>name==='folded'&&folded}, matches:()=>true,
     querySelector:()=>null, getBoundingClientRect:()=>({top:100,bottom:500})});
   const current = card(240, 300), visible = card(245, 290);

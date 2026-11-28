@@ -6,11 +6,14 @@
   </button>
   <aside class="crv-panel" id="care-reference-panel" hidden>
     <header class="crv-header">
+      <div class="crv-header-main">
       <div class="crv-reference-heading">
-      <div class="crv-eyebrow">CARE REFERENCE VIEWER</div>
+        <div class="crv-eyebrow">CARE REFERENCE VIEWER</div>
         <div class="crv-reference-row">
           <div class="crv-reference-id">Select an axiom or passage</div>
-          <button class="crv-copy-id" type="button" aria-label="Copy reference ID" hidden>Copy ID</button>
+          <button class="crv-copy-id" type="button" aria-label="Copy reference ID" title="Copy reference ID" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+          </button>
           <button class="crv-copy-id" type="button" data-copy-reading="mac_link" hidden>Copy Mac link</button>
           <button class="crv-copy-id" type="button" data-copy-reading="mac_route_link" hidden>Copy Mac route</button>
           <button class="crv-copy-id" type="button" data-copy-reading="web_link" title="Opens this reference if it is published in CARE Library Beta" hidden>Copy beta link</button>
@@ -30,6 +33,59 @@
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 7 17 17M17 7 7 17" /></svg>
         </button>
       </div>
+      </div>
+      <div class="crv-reference-commands" role="group" aria-label="Reading actions" hidden>
+        <a class="crv-open-sheet" href="/" aria-label="Open in Library" title="Open in Library" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6a7 7 0 0 0-5-2H3v14h4a7 7 0 0 1 5 2 7 7 0 0 1 5-2h4V4h-4a7 7 0 0 0-5 2v14"/></svg>
+          <span>Open Library</span>
+        </a>
+        <a class="crv-open" href="/" aria-label="Open full axiom" title="Open full axiom" hidden>
+          <svg class="crv-open-route-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="18" cy="19" r="2"/><path d="M8 12c5 0 4-7 8-7M8 12c5 0 4 7 8 7"/></svg>
+          <svg class="crv-open-library-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6a7 7 0 0 0-5-2H3v14h4a7 7 0 0 1 5 2 7 7 0 0 1 5-2h4V4h-4a7 7 0 0 0-5 2v14"/></svg>
+          <span>Open Library</span>
+        </a>
+        <details class="crv-pane-pins" hidden>
+          <summary class="crv-pane-pin-trigger" aria-label="Pin reading panes" title="Pin reading panes">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4H9l1 7-3 3v2h10v-2l-3-3 1-7Zm-3 12v5"/></svg>
+            <svg class="crv-pin-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
+          </summary>
+          <div class="crv-pane-pin-list" role="group" aria-label="Reading panes"></div>
+        </details>
+        <button class="crv-clean-source" type="button" aria-label="Read clean text" title="Read clean text" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm3 5h6m-6 3h6m-6 3h4"/></svg>
+        </button>
+        <button class="crv-open-lineage" type="button" aria-label="Open in CARE Lineage" title="Open in CARE Lineage" hidden>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 6v3m0 0L5 13m5-4 5 4"/><circle cx="10" cy="4" r="2"/><circle cx="4" cy="15" r="2"/><circle cx="16" cy="15" r="2"/></svg>
+        </button>
+        <button class="crv-write" type="button" aria-label="Write beside this axiom" title="Write beside this axiom" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5H5v14h14v-7m-8 4 1-4 6-6 3 3-6 6-4 1Z"/></svg>
+        </button>
+        <button class="crv-send" type="button" aria-label="Send axiom" title="Send axiom" aria-haspopup="dialog" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 4-7 16-3-7-7-3 17-6Zm-10 9 6-5"/></svg>
+        </button>
+        <button class="crv-copy-text" type="button" aria-label="Copy text" title="Copy text">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2m3-4h6m-6 4h6"/></svg>
+        </button>
+        <details class="crv-reference-options">
+          <summary aria-label="Reference options" title="Reference options">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+          </summary>
+          <div class="crv-reference-options-body">
+            <div class="crv-meta"></div>
+            <div class="crv-citation" tabindex="0"></div>
+            <div class="crv-copy-actions" role="group" aria-label="Copy citation form">
+              <button class="crv-copy-citation" type="button" title="Use for the first citation">Full reference</button>
+              <button class="crv-copy-short-citation" type="button" title="Use for a later, non-consecutive citation">Short note</button>
+              <button class="crv-copy-ibid-citation" type="button" title="Use when the immediately preceding note cites the same work">Ibid. + CARE ID</button>
+            </div>
+            <div class="crv-copy-actions">
+              <button class="crv-original" type="button" hidden>Show original</button>
+              <button class="crv-clear" type="button">Clear selection</button>
+            </div>
+            <div class="crv-shortcuts">Arrow keys move spatially in lineage · J/K move in order · Enter preview/open · T tools · Esc back/close</div>
+          </div>
+        </details>
+      </div>
     </header>
     <div class="crv-empty">
       <h3>Axiom viewer</h3>
@@ -41,33 +97,40 @@
         <button class="crv-read-tab active" type="button" role="tab" aria-selected="true">Read</button>
         <button class="crv-tools-tab" type="button" role="tab" aria-selected="false">Tools</button>
         <button class="crv-edition-tab" type="button" role="tab" aria-selected="false" hidden>Edition</button>
+        <button class="crv-lineage-tab" id="crv-lineage-tab" type="button" role="tab" aria-selected="false" aria-controls="crv-lineage" hidden>Lineage</button>
         <button class="crv-draft-uses-tab" id="crv-draft-uses-tab" type="button" role="tab" aria-selected="false" aria-controls="crv-draft-uses" hidden>Draft uses <span class="crv-draft-uses-count" hidden></span></button>
+        <button class="crv-routes-tab" id="crv-routes-tab" type="button" role="tab" aria-selected="false" aria-controls="crv-routes" hidden>Routes</button>
+        <button class="crv-compare-tab" id="crv-compare-tab" type="button" role="tab" aria-selected="false" aria-controls="crv-compare" hidden>Comparison</button>
       </div>
+      <div class="crv-status" role="status"></div>
       <div class="crv-read-surface">
         <h3 class="crv-title"></h3>
-        <div class="crv-meta"></div>
-        <div class="crv-copy-heading"><span>Exact wording</span><button class="crv-copy-text" type="button">Copy text</button></div>
         <div class="crv-text" tabindex="0"></div>
-        <div class="crv-copy-heading crv-citation-heading">
-          <span>Copy-ready reference</span>
-          <div class="crv-copy-actions" role="group" aria-label="Copy citation form">
-            <button class="crv-copy-citation" type="button" title="Use for the first citation">Full reference</button>
-            <button class="crv-copy-short-citation" type="button" title="Use for a later, non-consecutive citation">Short note</button>
-            <button class="crv-copy-ibid-citation" type="button" title="Use when the immediately preceding note cites the same work">Ibid. + CARE ID</button>
-          </div>
-        </div>
-        <div class="crv-citation" tabindex="0"></div>
-        <div class="crv-reading-actions">
-          <button class="crv-clean-source" type="button" hidden>Read clean text</button>
-          <button class="crv-write" type="button" hidden>Write beside this axiom</button>
-          <button class="crv-send" type="button" aria-haspopup="dialog" hidden>Send axiom…</button>
-        </div>
-        <div class="crv-actions">
-          <a class="crv-open" href="/">Open full axiom</a>
-          <a class="crv-open-sheet" href="/">Open CARE sheet</a>
-          <button class="crv-clear" type="button">Clear</button>
-        </div>
+        <details class="crv-recorded-traces" hidden>
+          <summary>Recorded traces</summary>
+          <ul></ul>
+        </details>
+        <!-- desktop conversation -->
       </div>
+      <section class="crv-lineage-surface" id="crv-lineage" role="tabpanel" aria-labelledby="crv-lineage-tab" hidden></section>
+      <section class="crv-routes-surface" id="crv-routes" role="tabpanel" aria-labelledby="crv-routes-tab" hidden></section>
+      <section class="crv-compare-surface" id="crv-compare" role="tabpanel" aria-labelledby="crv-compare-tab" hidden>
+        <div class="crv-compare-layers" role="group" aria-label="Reading layer">
+          <button type="button" data-compare-control="layer" data-compare-value="WB" aria-pressed="false" title="Whole book">WB</button>
+          <button type="button" data-compare-control="layer" data-compare-value="MC" aria-pressed="false" title="Book architecture">MC</button>
+          <button type="button" data-compare-control="layer" data-compare-value="CL" aria-pressed="false" title="Cluster">CL</button>
+          <button type="button" data-compare-control="layer" data-compare-value="CH" aria-pressed="false" title="Chapter">CH</button>
+        </div>
+        <div class="crv-compare-options" role="group" aria-label="Comparison options">
+          <button type="button" data-compare-control="book" aria-haspopup="dialog">Book</button>
+          <button type="button" data-compare-control="readers" aria-haspopup="dialog">Readers</button>
+          <button type="button" data-compare-control="source" aria-pressed="false">Source</button>
+          <button type="button" data-compare-control="sheets" aria-haspopup="dialog">Sheets</button>
+          <button type="button" data-compare-control="views" aria-haspopup="dialog">Views</button>
+          <button type="button" data-compare-control="writing" hidden>Write beside</button>
+          <button type="button" data-compare-control="source" data-compare-value="chapter" aria-haspopup="dialog" hidden>Source chapter</button>
+        </div>
+      </section>
       <section class="crv-draft-uses-surface" id="crv-draft-uses" role="tabpanel" aria-labelledby="crv-draft-uses-tab" hidden>
         <div class="crv-text crv-draft-axiom" aria-label="Exact axiom wording" tabindex="0"></div>
         <div class="crv-draft-uses-heading">
@@ -99,7 +162,8 @@
       </section>
       <div class="crv-tools-surface" hidden>
         <div class="crv-tool-home">
-          <h3>What would you like to do?</h3>
+          <h3>Axiom tools</h3>
+          <div class="crv-reading-link-tools" aria-label="Copy reading links" hidden></div>
           <div class="crv-tool-grid">
             <button class="crv-tool-rate" type="button"><span class="crv-tool-icon">★</span><span>Rate</span><small class="crv-rating-summary">Not rated</small></button>
             <button class="crv-tool-favourite" type="button"><span class="crv-tool-icon">◆</span><span>Favourite</span><small class="crv-favourite-summary">Save</small></button>
@@ -110,7 +174,17 @@
             <a class="crv-tool-download-route" href="/" download hidden><span class="crv-tool-icon">↓</span><span>Download route</span><small>Axioms, passages and source connections</small></a>
             <button class="crv-tool-reveal-sheet" type="button" hidden><span class="crv-tool-icon">⌕</span><span>Show in Finder</span><small>Reveal the current file</small></button>
             <button class="crv-tool-sheet" type="button" hidden><span class="crv-tool-icon">▤</span><span>CARE sheet</span><small>Reading and sheet actions</small></button>
+            <button class="crv-tool-versions" type="button" hidden><span class="crv-tool-icon">◫</span><span>Versions &amp; language</span><small>Choose the reading shown</small></button>
             <button class="crv-tool-history" type="button"><span class="crv-tool-icon">↶</span><span>Recent</span><small>Last places</small></button>
+          </div>
+          <button class="crv-tool-rerun" type="button" hidden><span aria-hidden="true">↻</span><span>Rerun this book</span><span aria-hidden="true">→</span></button>
+        </div>
+        <div class="crv-tool-screen crv-versions-screen" hidden>
+          <button class="crv-tool-back" type="button">← All tools</button>
+          <h3>Versions &amp; language</h3>
+          <div class="crv-version-choices">
+            <label class="crv-version-build-label" hidden>CARE build <select class="crv-version-build"></select></label>
+            <label class="crv-version-language-label" hidden>Read in <select class="crv-version-language"></select></label>
           </div>
         </div>
         <div class="crv-tool-screen crv-rate-screen" hidden>
@@ -163,8 +237,6 @@
         </div>
         <div class="crv-edition-status" role="status"></div>
       </div>
-      <div class="crv-shortcuts">Arrow keys move spatially in lineage · J/K move in order · Enter preview/open · T tools · Esc back/close</div>
-      <div class="crv-status" role="status"></div>
     </div>
   </aside>
 </div>

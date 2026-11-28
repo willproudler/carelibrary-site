@@ -106,3 +106,14 @@ This protects the hosted beta going forward. Previously published readings remai
 The source collection is already reviewed and versioned in this repository. `PUBLICATION_NOTES.md` and `data/export-audit.json` retain provenance. Original passages and saved AI-assisted interpretations remain distinct; a recorded reference is not proof of interpretive correctness.
 
 Future exports must target this current repository and preserve `index.html` as Discover, `library.html` as the reader, and their session-aware boot modules. The production build updates cache references for both entry points, so no private workspace exporter is needed for this migration. Do not re-export stale local copies over the latest live catalogue.
+
+### Update the shared Mac reader
+
+Start a release checkout from the current Beta `main`. Run the desktop asset exporter with the desktop source and its Python environment.
+
+```sh
+/path/to/care_machine/.venv/bin/python tools/export_native_reader.py /path/to/care_machine
+git diff --exit-code -- data server render.yaml
+```
+
+The exporter uses the Mac renderer for the shelf, reading panes, Laterals, Corpora, and the axiom viewer. The Beta adapters continue to supply published editions and handle browser navigation. Run the production build and regression checks above in a disposable copy of the candidate. Check a book and a direct source link in a desktop and mobile browser before releasing the branch.

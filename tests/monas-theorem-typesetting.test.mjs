@@ -77,7 +77,7 @@ test('retained chapter rails use the mounted theorem in both public readers',()=
     const exercise=new Function(`
       const options=[{id:'CH_I',title:'Theorem I.'},{id:'CH_III',title:'Theorem III.'}];
       const sliderHeadingOriginals=new WeakMap(),sliderTitle=option=>option.title;
-      const paneSimpleTitle=sliderTitle,sliderStopLabel=sliderTitle;
+      const paneCompactHeading=sliderTitle,sliderStopLabel=sliderTitle;
       const sliderOptions=()=>options,sliderMemoryKey=()=>'CH';
       ${snippet('function paintSliderHeading(', 'function keepSliderVisible(')}
       let heading,body;
@@ -93,7 +93,7 @@ test('retained chapter rails use the mounted theorem in both public readers',()=
         target.value=String(index);
         paintSliderHeading(input,options[index],index);
       }};
-      ${snippet('  runtime.refreshSliders=(scope=root)=>','  runtime.attachPaneKeyFocus=()=>')}
+      ${snippet('  runtime.refreshSliders=(scope=root,preserveOffsets=false)=>','  runtime.attachPaneKeyFocus=()=>')}
       mount('CH_III','Theorem III. · Saved reading');
       runtime.refreshSliders();
       const retained=[input.value,heading.textContent];
