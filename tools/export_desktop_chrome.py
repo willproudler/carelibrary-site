@@ -56,7 +56,7 @@ def export_workspace_strip(workspace):
         (".workspace-book", f"{rail} :where(.open-tab)"),
         (".workspace-title", f"{rail} :where(.open-tab) a"),
         (".workspace-kind", f"{rail} .reading-kind"),
-        ('.workspace-book:is([data-kind="draft"],[data-kind="reader"]) .workspace-kind',
+        ('.workspace-book:is([data-kind="draft"],[data-kind="reader"],[data-kind="studio_book"]) .workspace-kind',
          f'{rail} .open-tab:is([data-kind="studio"],[data-kind="reader"]) .reading-kind'),
         (".workspace-project-badge", f"{rail} [data-tab-role]"),
         (".workspace-close", f"{rail} [data-close-book]"),
@@ -297,8 +297,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, epilog="Install fonttools[woff] to regenerate icon outlines.")
     parser.add_argument("workspace", type=Path)
     parser.add_argument("--material-font", type=Path)
+    parser.add_argument("--css-only", action="store_true", help="Reuse the existing web icon sprite.")
     args = parser.parse_args()
     beta = Path(__file__).resolve().parents[1]
     css = export_css(args.workspace)
-    export_icons(args.workspace, beta / "assets/ui-icons/workbench.svg", args.material_font)
+    if not args.css_only:
+        export_icons(args.workspace, beta / "assets/ui-icons/workbench.svg", args.material_font)
     (beta / "native/desktop-chrome.css").write_text(css, encoding="utf-8")

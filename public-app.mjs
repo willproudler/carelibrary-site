@@ -12,12 +12,12 @@ function publicReaderCardCache(limit=1536){
 import {readingStorageKey} from './auth.mjs';
 import {chooseBookOpening,bindBookOpeningPreference} from './book-opening.mjs';
 import {loadText} from './resource-loader.mjs?v=20261018';
-import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=32f384dde278b05a';
-import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=32f384dde278b05a';
-import mountReader from './native/study-desk.mjs?v=32f384dde278b05a';
+import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=1bb7afc95a3015bb';
+import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=1bb7afc95a3015bb';
+import mountReader from './native/study-desk.mjs?v=1bb7afc95a3015bb';
 
-import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=32f384dde278b05a';
-import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=32f384dde278b05a';
+import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=1bb7afc95a3015bb';
+import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=1bb7afc95a3015bb';
 import {reconcileReadings,closeReading,standaloneBookState,READING_STYLES} from './reading-workspace.mjs';
 import {createTabMenus,createWorkspaceHistory,createBookAddressing,cleanSourceHref,paneSourceEdition,manuscriptHash,updateLibraryMenu,installFixedWorkbenchPreferences,NUMOGRAM_READING_STYLE,numogramDemonTarget,readSearchPageRoute,searchPageRouteParams,bookRouteUnitState,createSearchPageReady} from './web-workspace.mjs?v=20261121-source-reader';
 import {copyStudioLibraryReference,copyStudioSource,createStudioWorkspace} from './studio-workspace.mjs';
@@ -32,7 +32,8 @@ import {openFeaturePreview} from './native/feature-previews.mjs';
 installFixedWorkbenchPreferences(window,document);
 
 const $ = selector => document.querySelector(selector);
-const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=32f384dde278b05a');
+const desktopRooms = new Set(['preparation','lineage','compare','run-room']);
+const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=1bb7afc95a3015bb');
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Public mode uses the original browser collection; accounts have separate saves.
 const storageKey = key => readingStorageKey(key,document.documentElement.dataset);
@@ -124,8 +125,8 @@ export async function start(loader, css, scope){
  const studyStyle=shadow.querySelector('[data-study-style]');
  const savedHost=$('[data-saved-library]');
  const studioHost=$('#studio-workspace'),setsHost=$('#study-sets-view');
- const preparationHost=$('#preparation-view'),preparationStage=preparationHost.querySelector('.preparation-preview-stage');
- let preparationPreview;
+ const desktopRoomHost=$('#desktop-room');
+ let desktopRoomCleanup;
  const numoHost=document.createElement('section');
  numoHost.hidden=true;
  numoHost.setAttribute('aria-label','CARE Numogram');
@@ -161,14 +162,14 @@ export async function start(loader, css, scope){
  const viewerHost=document.createElement('div');viewerHost.hidden=true;document.body.append(viewerHost);const viewerShadow=viewerHost;
  let mountViewer,mountField,viewerPromise,fieldPromise,fieldStyle;
  async function ensureViewer(){
-  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=32f384dde278b05a'),loadText('./native/reference-viewer.css?v=32f384dde278b05a'),loadText('./native/reference-viewer.html?v=32f384dde278b05a')]).then(([module,viewerCSS,viewerHTML])=>{
+  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=1bb7afc95a3015bb'),loadText('./native/reference-viewer.css?v=1bb7afc95a3015bb'),loadText('./native/reference-viewer.html?v=1bb7afc95a3015bb')]).then(([module,viewerCSS,viewerHTML])=>{
    mountViewer=module.default;
    viewerHost.innerHTML=`<style>.care-reference-component{--st-text-color:#ece8df;--st-background-color:#0e1117;--st-secondary-background-color:#171c23;--st-font:system-ui,sans-serif;--st-code-font:ui-monospace,monospace}${viewerCSS}\n.crv-tool-rate,.crv-tool-quality,.crv-tool-collect,.crv-tool-sheet,.crv-tool-reveal-sheet{display:none!important}.crv-text p:first-child{margin-top:0}.crv-text p:last-child{margin-bottom:0}</style>${viewerHTML}`;
   }).catch(error=>{viewerPromise=null;throw error;});
   return viewerPromise;
  }
  async function ensureField(){
-  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=32f384dde278b05a'),loadText('./native/study-field.css?v=32f384dde278b05a')]).then(([module,fieldCSS])=>{
+  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=1bb7afc95a3015bb'),loadText('./native/study-field.css?v=1bb7afc95a3015bb')]).then(([module,fieldCSS])=>{
    mountField=module.default;fieldStyle=document.createElement('style');fieldStyle.media='not all';
    // Keep the bottom save control still when pointer entry reveals trace links.
    fieldStyle.textContent=fieldCSS+`\n.field-desk .field-item[data-open-item] .item-links{display:flex;visibility:hidden}.field-desk .field-item[data-open-item]:hover .item-links,.field-desk .field-item[data-open-item]:focus-within .item-links{visibility:visible}`;
@@ -339,7 +340,7 @@ export async function start(loader, css, scope){
   if(tabSplit?.kind==='numo'&&$('#numo-companion').hidden)closeTabSplit(false);
  }).observe($('#numo-companion'),{attributeFilter:['hidden']});
  const writeBeside=$('[data-write-beside]');
- const roomTitles={laterals:'Laterals',corpuses:'Corpora',dialogues:'Dialogues',numogram:'Numogram',studio:'Studio',reader:'Studio',preparation:'Studio'};
+ const roomTitles={laterals:'Laterals',corpuses:'Corpora',dialogues:'Dialogues',numogram:'Numogram',studio:'Studio',reader:'Studio',preparation:'Import',lineage:'Lineage',compare:'Compare','run-room':'Run Room'};
  const shelfRooms={lateral:'laterals',corpus:'corpuses',dialogue:'dialogues'};
  function paintRoomChrome(){
   const room=view==='library'?shelfRooms[host.dataset.careShelfTheme]:
@@ -747,8 +748,13 @@ export async function start(loader, css, scope){
   const visiting=view==='workspace'&&!state.connectionId?state.workId:'';
   if(!visiting)lastVisitedBook='';
   tabs();
-  host.hidden=view==='saved'||isManuscript()||view==='study-sets'||view==='numogram'||view==='preparation';
-  preparationHost.hidden=view!=='preparation';
+  host.hidden=view==='saved'||isManuscript()||view==='study-sets'||view==='numogram'||desktopRooms.has(view);
+  desktopRoomHost.hidden=!desktopRooms.has(view);
+  if(desktopRoomHost.hidden&&desktopRoomCleanup){
+   desktopRoomCleanup();
+   desktopRoomCleanup=null;
+   desktopRoomHost.replaceChildren();
+  }
   savedHost.hidden=view!=='saved';
   if(view==='workspace'&&studio.besideOpen)studio.syncBesideRoute();
   else if(!isManuscript()&&studio.besideOpen)studio.hide();
@@ -779,7 +785,7 @@ export async function start(loader, css, scope){
    syncTabMenus('field:'+activeField.id);paintFieldViewer(activeField);saveState();return;
   }
   const payload=view==='workspace'?adapter.workspace(state):{mode:'library',books,fields,library_scope:view==='laterals'?'lateral':view==='corpuses'?'corpus':'',shelf_request:view,workspace_managed:true,book_opening_modes:!embedded,web_study_sets:!libraryCompanion,web_study_set_actions:!libraryCompanion&&Boolean(account)};
-  if(view==='workspace')Object.assign(payload,{cleanSourceDocument,cleanSourceReturn});
+  if(view==='workspace')Object.assign(payload,{cleanSourceDocument,cleanSourceReturn,lineage_available:!embedded&&!state.connectionId});
   if(citationCompanion||libraryCompanion)Object.assign(payload,{studio_embed:true,studio_axiom_draft_counts:{},copy_studio_source:citationCompanion?copyStudioPacket:null});
   else if(view==='workspace'&&studio.canWriteBeside)Object.assign(payload,{
    write_beside_available:true,writing_clipboard_request:studio.besideRequest,copy_studio_source:studio.besideRequest?copyStudioPacket:null,
@@ -940,6 +946,7 @@ export async function start(loader, css, scope){
    if(kind==='book_action'){
     const w=adapter.workFor(value.work_id);
     if(value.action==='book_info'&&w)showBookInfo(w);
+    if(value.action==='open_lineage'&&w&&!embedded)openReadingRoute('#'+new URLSearchParams({view:'lineage',book:w.slug,unit:value.unit_id||''}));
     if(value.action==='write_beside_section'&&w&&!libraryCompanion&&studio.canWriteBeside)await studio.showBeside(lastDraftId);
     return;
    }
@@ -1040,13 +1047,25 @@ export async function start(loader, css, scope){
     return;
    }
    if(isManuscript())studio.hide();
-   if(nextView==='preparation'){
-    view='preparation';paint();
-    $('#preparation-preview-title').focus({preventScroll:true});
+   if(desktopRooms.has(nextView)&&!embedded){
+    view=nextView;paint();setLoadStatus('Opening '+roomTitles[view]+'…');
+    const defaultBook=nextView==='compare'
+     ? data.works.find(row=>row.units.some(unit=>unit.translations?.length))
+     : adapter.workFor(state.workId);
+    const book=nextView==='run-room'?null:work||defaultBook||data.works[0];
+    const [{prepareDesktopRoom}]=await Promise.all([
+     import('./native/public-desktop-rooms.mjs'),book&&loader.ensureWork(book.id),
+    ]);
+    if(request!==routeRequest)return;
+    refreshAdapter();
+    const roomOptions={work:book&&adapter.workFor(book.id),books:data.works,adapter,go:openReadingRoute,initial:p.get('unit')};
+    const room=await prepareDesktopRoom(desktopRoomHost,view,roomOptions);
+    if(request!==routeRequest)return;
+    desktopRoomCleanup?.();
+    desktopRoomHost.replaceChildren(room.nav,room.stage);
+    desktopRoomCleanup=room.start();
+    setLoadStatus();
     searchPageReady({view});
-    if(!preparationPreview)preparationPreview=loadText('./native/preparation-desk.html')
-     .then(markup=>{preparationStage.innerHTML=markup;})
-     .catch(()=>{preparationPreview=null;});
     return;
    }
    if(nextView==='numogram'){

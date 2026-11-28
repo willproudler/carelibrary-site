@@ -18,6 +18,12 @@
       <button type="button" data-action="studio" class="open-studio" title="Open full draft in CARE Studio" aria-label="Open full draft in CARE Studio" hidden>
         <svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4h6v6m0-6-7 7m7 1v4H4V4h4"/></svg>
       </button>
+      <button type="button" data-action="place-writing" title="Move Write beside to the source pane" aria-label="Move Write beside to the source pane" aria-pressed="false" hidden>
+        <svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M3 4h14v12H3zM8 4v12m6.5-6h-4m1.5-1.5L10.5 10l1.5 1.5"/></svg>
+      </button>
+      <button type="button" data-action="minimize-writing" title="Minimize Write beside" aria-label="Minimize Write beside" hidden>
+        <svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M5 10h10"/></svg>
+      </button>
       <button type="button" data-action="close" class="close-notes" title="Close Write beside" aria-label="Close Write beside" hidden>
         <svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></svg>
       </button>
@@ -63,6 +69,11 @@
         <button type="button" data-action="copy" title="Copy selected text or the draft body" hidden>Copy text</button>
         <button type="button" data-action="paste" title="Paste at the cursor" hidden>Paste</button>
         <button type="button" data-action="save" title="Save now" hidden>Save</button>
+        <button type="button" data-action="recovery-history" title="Version history" aria-haspopup="dialog" hidden>
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v5h5M3.6 8.8a9 9 0 1 1-.1 6.1M12 7v5l3.3 2"/></svg>
+          <span>Writing ledger</span>
+        </button>
+        <button type="button" data-action="browser-recovery-copy" hidden>Browser recovery copy</button>
       </div>
     </div>
   </header>
@@ -70,6 +81,7 @@
     <form>
       <h2 id="care-clipboard-title" data-clipboard-title>Paste text</h2>
       <p id="care-clipboard-hint" data-clipboard-hint>Press ⌘V here, then choose Insert text.</p>
+      <label hidden>Version <select data-browser-recovery-versions></select></label>
       <textarea data-clipboard-field aria-label="Text to paste" rows="7"></textarea>
       <div class="clipboard-actions">
         <button type="button" data-action="clipboard-close" data-clipboard-cancel>Cancel</button>
@@ -133,6 +145,7 @@
   </div>
   <div class="workspace" data-workspace hidden>
     <div class="writing-surface">
+      <button type="button" class="peer-review-notice" data-peer-review-notice aria-controls="care-writing-peer-review" hidden></button>
       <div class="format-rail">
         <div class="toolbar" id="care-writing-tools" data-formatting role="group" aria-label="Text formatting" hidden>
           <div class="format-tools">
@@ -222,7 +235,7 @@
                   <span>Footnote</span>
                 </button>
               </div>
-              <div class="format-group history" data-format-min="22" aria-label="Undo and redo" role="group">
+              <div class="format-group history" data-format-min="22" aria-label="Editing history" role="group">
                 <button type="button" data-action="select-all-text" title="Select the whole draft (⌘A)" aria-label="Select all text">
                   <svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4M7 8h6m-6 4h6"/></svg>
                   <span>Select all</span>
@@ -253,6 +266,18 @@
               </summary>
               <div class="format-more-options" data-format-more-options>
                 <div class="format-overflow" data-format-overflow></div>
+                <label class="format-line-spacing">
+                  <span>Line spacing</span>
+                  <select data-line-spacing aria-label="Line spacing" title="Line spacing for the selected paragraphs">
+                    <option value="auto">Auto · Book</option>
+                    <option value="" disabled hidden>Mixed spacing</option>
+                    <option value="1">1.0 · Single</option>
+                    <option value="1.15">1.15</option>
+                    <option value="1.3">1.3</option>
+                    <option value="1.5">1.5</option>
+                    <option value="2">2.0 · Double</option>
+                  </select>
+                </label>
               </div>
             </details>
           </div>
@@ -339,6 +364,7 @@
       <footer class="page-footer">
         <span data-count>0 words</span>
         <span data-status role="status" aria-live="polite">Private draft</span>
+        <span data-recovery-warning role="status" aria-live="polite" hidden>Recovery copies are unavailable. Copy your text before leaving.</span>
         <div class="footer-actions">
           <button type="button" data-action="reload" hidden>Reload saved</button>
         </div>
@@ -354,16 +380,21 @@
     </div>
     <aside class="library-dock" id="care-writing-library-dock" data-library-dock aria-labelledby="care-writing-library-title" hidden>
       <header class="library-dock-head">
-        <span class="library-dock-mark" aria-hidden="true">
-          <svg class="icon" viewBox="0 0 20 20"><path d="M10 18V6m0 0C8 3.8 5.4 3 2.5 3.8v11c2.9-.8 5.5 0 7.5 2.2m0-11C12 3.8 14.6 3 17.5 3.8v11c-2.9-.8-5.5 0-7.5 2.2"/></svg>
-        </span>
+        <div class="library-pane-history" role="group" aria-label="Library pane history">
+          <button type="button" data-pane-history="back" aria-label="Back in Library pane" title="Back in Library pane" disabled>
+            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m11.5 5-5 5 5 5"/></svg>
+          </button>
+          <button type="button" data-pane-history="forward" aria-label="Forward in Library pane" title="Forward in Library pane" disabled>
+            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m8.5 5 5 5-5 5"/></svg>
+          </button>
+        </div>
         <div class="library-dock-heading">
           <span class="eyebrow" data-library-label>Library beside draft</span>
           <h2 id="care-writing-library-title" data-library-title>CARE Library</h2>
         </div>
         <div class="library-dock-controls" role="group" aria-label="Library pane controls">
-          <button type="button" data-action="library-shelf" title="Browse Library shelf beside draft" aria-label="Browse Library shelf beside draft">
-            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 4.5h13v11h-13zM7 4.5v11m3.25-11v11m2.5-9.25 1.5 6.5"/></svg>
+          <button type="button" data-action="library-shelf" title="Open CARE Library" aria-label="Open CARE Library">
+            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="4.5" r="2.3"/><path d="M10 17.5v-7m0 0C8 8.7 5.5 7.8 2.5 7.8v7.3c3 0 5.5.9 7.5 2.4m0-7c2-1.8 4.5-2.7 7.5-2.7v7.3c-3 0-5.5.9-7.5 2.4"/></svg>
           </button>
           <button type="button" data-action="library-width" title="Expand Library to fill Studio" aria-label="Full Studio reading view" aria-pressed="false">
             <svg class="icon" viewBox="0 0 20 20" aria-hidden="true">
@@ -413,6 +444,10 @@
           <span><strong>Open NUMO</strong><small>Explore beside your draft</small></span>
           <svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M4 10h12m-5-5 5 5-5 5"/></svg>
         </button>
+        <div class="librarian-recents" id="studio-recent-choices" data-librarian-recents role="menu" aria-label="Recent Library items" tabindex="-1" hidden>
+          <strong aria-hidden="true">Recent Library</strong>
+          <div data-recent-list role="none"></div>
+        </div>
       </div>
       <button type="button" class="librarian-peer-review" data-peer-review-menu aria-controls="care-writing-peer-review" hidden>
         <svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M3 4.5h14v9.25H8.5L5 16.5v-2.75H3V4.5Z M6.5 8h7m-7 2.75h4"/></svg>

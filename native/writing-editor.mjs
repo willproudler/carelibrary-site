@@ -187,28 +187,281 @@ function rebaseTextOffset(before, after, offset) {
 
 return {DraftMergeConflict, mergeDraft, rebaseTextOffset};
 })();
+function createManuscriptPaneFrame(doc, manuscript, onLoad) {
+  const frame = doc.createElement("iframe");
+  frame.title = manuscript.title || "Manuscript";
+  frame.setAttribute("sandbox", "allow-same-origin allow-popups allow-popups-to-escape-sandbox");
+  frame.addEventListener("load", () => {
+    const content = frame.contentDocument;
+    if (!content) return;
+    onLoad?.(content);
+    if (manuscript.start) {
+      const section = Array.from(content.querySelectorAll("[data-manuscript-section]"))
+        .find(node => node.dataset.manuscriptSection === manuscript.start);
+      if (section && content.scrollingElement) content.scrollingElement.scrollTop = section.offsetTop;
+    }
+  }, {once: true});
+  frame.srcdoc = manuscript.html;
+  return frame;
+}
+
+// Each open Library pane owns its trail, including visits inside its embedded reader.
+function createLibraryPaneHistory(container, restore) {
+  const back = container?.querySelector?.('[data-pane-history="back"]');
+  const forward = container?.querySelector?.('[data-pane-history="forward"]');
+  const fields = [
+    "view", "work", "chapter", "unit", "ref", "routes", "archived", "study_set", "connection",
+    "connection_ref", "connection_pane", "field", "member", "pane", "focus_axiom", "focus_passage", "inspect_kind",
+    "inspect_id", "inspect_surface", "inspect_scope", "source_original", "q", "cite", "id",
+    "import", "import_stage", "process", "care_studio_numogram",
+  ];
+  const entries = [];
+  let index = -1;
+  let detach;
+  let replayShelf;
+  let connectedShelf;
+
+  function key(entry) {
+    if (!entry.route) return JSON.stringify([entry.manuscript ? "manuscript" : "run", entry.request]);
+    return JSON.stringify([...fields.map(field => entry.route[field] || ""), entry.fragment || entry.route.fragment || ""]);
+  }
+  function paint() {
+    if (back) back.disabled = index < 1;
+    if (forward) forward.disabled = index < 0 || index === entries.length - 1;
+  }
+  function matches(entry) {
+    return index >= 0 && key(entries[index]) === key(entry);
+  }
+  function visit(entry, {replace = false} = {}) {
+    if (replace && index >= 0) {
+      entries[index] = entry;
+      return;
+    }
+    if (matches(entry)) {
+      const old = entries[index].shelfView;
+      const next = entry.shelfView;
+      if (!old || !next || (old.kind === next.kind && old.scope === next.scope && old.identity === next.identity)) {
+        entries[index] = old && !next ? {...entry, shelfView: old} : entry;
+        return;
+      }
+    }
+    replayShelf = null;
+    entries.splice(index + 1, entries.length, entry);
+    if (entries.length > 40) entries.shift();
+    index = entries.length - 1;
+    paint();
+  }
+  function move(delta) {
+    if (Math.abs(delta) !== 1) return false;
+    const current = entries[index];
+    if (current?.shelfView) connectedShelf?.checkpoint();
+    const next = index + delta;
+    if (next < 0 || next >= entries.length) return false;
+    const target = entries[next];
+    if (current?.shelfView && target.shelfView && matches(target) && connectedShelf?.restore(target.shelfView)) {
+      index = next;
+      replayShelf = null;
+      paint();
+      return true;
+    }
+    disconnect();
+    index = next;
+    replayShelf = entries[index].shelfView;
+    paint();
+    restore(entries[index]);
+    return true;
+  }
+  function disconnect() {
+    detach?.();
+    detach = null;
+  }
+  function clear() {
+    disconnect();
+    replayShelf = null;
+    entries.length = 0;
+    index = -1;
+    paint();
+  }
+  function watch(frame, base, request, onRoute) {
+    disconnect();
+    let active = true;
+    let lastHref = "";
+    let undo = [];
+    function currentHref() {
+      try { return frame.contentWindow.location.href; }
+      catch { return ""; }
+    }
+    function sample() {
+      if (!active) return;
+      let url;
+      try { url = new URL(currentHref()); }
+      catch { return; }
+      if (url.origin !== base.origin || url.pathname !== base.pathname || url.href === lastHref ||
+          url.searchParams.get("care_studio_embed") !== "1" ||
+          url.searchParams.get("care_studio_request") !== request) return;
+      lastHref = url.href;
+      const route = {};
+      for (const field of fields) {
+        const value = url.searchParams.get(field);
+        if (value && value.length <= 2048) route[field] = value;
+      }
+      if (Object.keys(route).length) onRoute(route, url.hash);
+    }
+    function unbind() {
+      connectedShelf = null;
+      for (const remove of undo) {
+        try { remove(); } catch { /* A cross-origin navigation may have replaced the document. */ }
+      }
+      undo = [];
+    }
+    function bind() {
+      if (!active) return;
+      unbind();
+      let child, history, doc;
+      try {
+        child = frame.contentWindow;
+        if (!child || new URL(currentHref()).origin !== base.origin) return;
+        history = child.history;
+        doc = frame.contentDocument;
+      } catch { return; }
+      // Streamlit changes the active reading via replaceState, which emits no popstate.
+      // Scope the wrappers to this child document and release them on replacement.
+      for (const name of ["pushState", "replaceState"]) {
+        const original = history?.[name];
+        if (typeof original !== "function") continue;
+        const wrapped = function (...args) {
+          const result = original.apply(this, args);
+          sample();
+          return result;
+        };
+        history[name] = wrapped;
+        undo.push(() => { if (history[name] === wrapped) history[name] = original; });
+      }
+      for (const event of ["popstate", "hashchange"]) {
+        child.addEventListener?.(event, sample);
+        undo.push(() => child.removeEventListener?.(event, sample));
+      }
+      sample();
+      if (!doc?.dispatchEvent || !child.CustomEvent) return;
+      let restoreQueued = false;
+      let restoring = false;
+      connectedShelf = {
+        checkpoint() { doc.dispatchEvent(new child.CustomEvent("care-pane-shelf-ready")); },
+        restore(view) {
+          if (!active || !lastHref || currentHref() !== lastHref) return false;
+          restoring = true;
+          try {
+            const event = new child.CustomEvent("care-pane-shelf-restore", {cancelable: true, detail: {view}});
+            return !doc.dispatchEvent(event);
+          } finally { restoring = false; }
+        },
+      };
+      function shelfChanged(event) {
+        const shelf = event.detail;
+        const current = entries[index];
+        if (!active || restoring || !lastHref || currentHref() !== lastHref || !["library", "assistant"].includes(current?.route?.view) ||
+            shelf?.version !== 1 || !["library_shelf", "source_shelf"].includes(shelf.kind) ||
+            typeof shelf.scope !== "string" || typeof shelf.identity !== "string" || !shelf.shelf) return;
+        // Keep the shelf's data without retaining objects from a discarded iframe.
+        const snapshot = {...shelf, shelf: {...shelf.shelf}};
+        if (!replayShelf) {
+          visit({...current, shelfView: snapshot});
+          return;
+        }
+        if (restoreQueued) return;
+        restoreQueued = true;
+        const target = replayShelf;
+        // A freshly rendered shelf may publish before it finishes wiring its restore listener.
+        queueMicrotask(() => {
+          restoreQueued = false;
+          if (!active || frame.contentDocument !== doc || target !== replayShelf) return;
+          replayShelf = null;
+          if (!connectedShelf?.restore(target)) entries[index] = {...entries[index], shelfView: snapshot};
+        });
+      }
+      doc.addEventListener("care-pane-shelf-view", shelfChanged);
+      undo.push(() => doc.removeEventListener("care-pane-shelf-view", shelfChanged));
+      connectedShelf.checkpoint();
+    }
+    frame.addEventListener("load", bind);
+    detach = () => {
+      active = false;
+      frame.removeEventListener?.("load", bind);
+      unbind();
+    };
+    bind();
+  }
+  back?.addEventListener?.("click", () => move(-1));
+  forward?.addEventListener?.("click", () => move(1));
+  paint();
+  return {visit, move, watch, disconnect, clear, current: () => entries[index], matches};
+}
+
 // Measure the sheets separately and lay the single native editor over them.
 // Breaks change the spacing in that editor, while its text and blocks stay put.
 const a4Break = "[data-a4-break]";
 const a4PageStart = "[data-a4-page-start]";
 const a4Gap = "--writing-a4-gap";
+const a4Mount = Symbol.for("care.writing.a4.mount");
 
 function installWritingA4(runtime) {
   const well = runtime.paper.closest(".page-well");
   const source = runtime.paper.closest(".page");
-  const stage = element("div", undefined, "writing-a4-stage");
-  const pages = element("div", undefined, "writing-a4-pages");
+  const parent = source.parentElement;
+  const existing = parent.parentElement === well && parent.classList.contains("writing-a4-stage");
+  const stage = existing ? parent : element("div", undefined, "writing-a4-stage");
+  if (!existing) {
+    let anchor = source;
+    while (anchor.parentElement !== well) anchor = anchor.parentElement;
+    well.insertBefore(stage, anchor);
+    stage.append(source);
+  } else {
+    // A component remount can keep the previously wrapped editor DOM.
+    stage[a4Mount]?.abort();
+    stripWritingA4Layout(runtime.paper);
+    stage.classList.remove("writing-a4-live");
+  }
+  const pages = stage.querySelector(":scope > .writing-a4-pages") ||
+    element("div", undefined, "writing-a4-pages");
   pages.hidden = true;
   pages.setAttribute("role", "region");
   pages.setAttribute("aria-label", "A4 pages");
-  well.insertBefore(stage, source);
-  stage.append(source, pages);
+  if (pages.parentElement !== stage) stage.append(pages);
   runtime.footnotes.dataset.a4Original = "";
   const state = runtime.a4 = {
     well, stage, pages, active: false, width: 0, frame: 0, caretFrame: 0, typingTimer: 0,
     signature: null, document: "", followCaret: false,
   };
-  const {signal} = runtime.controller;
+  const mount = new AbortController();
+  const {signal} = mount;
+  stage[a4Mount] = mount;
+  runtime.controller.signal.addEventListener("abort", () => mount.abort(), {once: true, signal});
+  if (typeof MutationObserver === "function") {
+    // The sheets are measured copies. If a repaint detaches the editable
+    // layer, put its original nodes (including unsaved edits) back above them.
+    const paper = runtime.paper;
+    const observer = new MutationObserver(() => {
+      if (signal.aborted || !state.active || !stage.isConnected || stage.hidden || pages.parentElement !== stage) return;
+      let restored = false;
+      if (!source.parentNode && !stage.querySelector(":scope > .page")) {
+        stage.insertBefore(source, pages);
+        restored = true;
+      }
+      if (source.parentElement === stage && !paper.parentNode && !source.querySelector(":scope > [data-paper]")) {
+        source.prepend(paper);
+        restored = true;
+      }
+      if (restored) {
+        state.signature = null;
+        refreshWritingA4(runtime);
+      }
+    });
+    // Only structural changes matter here. Typing inside the paper does not
+    // wake this observer, and deliberately clearing a draft stays cleared.
+    observer.observe(stage, {childList: true});
+    observer.observe(source, {childList: true});
+    signal.addEventListener("abort", () => observer.disconnect(), {once: true});
+  }
   for (const event of ["wheel", "pointerdown"]) {
     well.addEventListener(event, () => { state.followCaret = false; }, {passive: true, signal});
   }
@@ -229,11 +482,11 @@ function installWritingA4(runtime) {
     refreshWritingA4(runtime);
   });
   signal.addEventListener("abort", () => {
+    if (stage[a4Mount] === mount) delete stage[a4Mount];
     cancelAnimationFrame(state.frame);
     cancelAnimationFrame(state.caretFrame);
     clearTimeout(state.typingTimer);
   }, {once: true});
-
 }
 
 function clearWritingA4Start(block) {
@@ -250,7 +503,8 @@ function stripWritingA4Layout(root) {
 function refreshWritingA4(runtime, immediate = false, followCaret = false, typing = false) {
   const state = runtime.a4;
   if (!state || runtime.composing) return;
-  if (state.document !== runtime.docId) {
+  const documentChanged = state.document !== runtime.docId;
+  if (documentChanged) {
     if (state.caretFrame) cancelAnimationFrame(state.caretFrame);
     state.caretFrame = 0;
     state.document = runtime.docId;
@@ -259,10 +513,15 @@ function refreshWritingA4(runtime, immediate = false, followCaret = false, typin
     state.pages.replaceChildren();
     state.well.scrollTop = 0;
   }
-  if (state.frame) cancelAnimationFrame(state.frame);
-  state.frame = 0;
-  clearTimeout(state.typingTimer);
-  state.typingTimer = 0;
+  // A stream of keystrokes must not postpone page layout indefinitely. Keep
+  // its first scheduled paint; explicit layout changes still supersede it.
+  const keepTypingPaint = typing && !immediate && !documentChanged && state.active && (state.typingTimer || state.frame);
+  if (!keepTypingPaint) {
+    if (state.frame) cancelAnimationFrame(state.frame);
+    state.frame = 0;
+    clearTimeout(state.typingTimer);
+    state.typingTimer = 0;
+  }
   const wasActive = state.active;
   state.active = Boolean(!runtime.compact && !runtime.continuous && runtime.docId);
   state.pages.hidden = !state.active;
@@ -277,7 +536,11 @@ function refreshWritingA4(runtime, immediate = false, followCaret = false, typin
     });
   }
   if (!state.active) {
-    if (wasActive) stripWritingA4Layout(runtime.paper);
+    if (wasActive) {
+      const restore = writingA4Selection(runtime);
+      stripWritingA4Layout(runtime.paper);
+      restore?.();
+    }
     state.signature = null;
     if (state.followCaret !== "insert") state.followCaret = false;
     return;
@@ -289,12 +552,14 @@ function refreshWritingA4(runtime, immediate = false, followCaret = false, typin
     });
   };
   if (immediate) paintWritingA4(runtime);
-  // The native editor remains visible while a burst of typing settles.
-  // Commands and changes to page geometry still take the normal layout path.
-  else if (typing) state.typingTimer = setTimeout(() => {
-    state.typingTimer = 0;
-    paintNextFrame();
-  }, 180);
+  // Coalesce typing without starving page turns during a continuous sentence.
+  // The separate caret frame keeps each inserted line visible in between.
+  else if (typing) {
+    if (!keepTypingPaint) state.typingTimer = setTimeout(() => {
+      state.typingTimer = 0;
+      paintNextFrame();
+    }, 180);
+  }
   else paintNextFrame();
 }
 
@@ -593,55 +858,85 @@ function writingA4InsertGap(range) {
   return gap;
 }
 
+function writingA4Selection(runtime) {
+  if (typeof writingSelectionRange !== "function" || typeof writingHistoryBookmark !== "function") return null;
+  let paper = runtime.paper;
+  const active = paper.getRootNode?.().activeElement;
+  if (active && active !== paper && paper.contains(active) &&
+      active.matches?.('[contenteditable="true"], [contenteditable="plaintext-only"]')) paper = active;
+  if (!paper.matches?.(":focus")) return null;
+  const editing = paper === runtime.paper ? runtime : Object.assign(Object.create(runtime), {paper});
+  const range = writingSelectionRange(paper);
+  const bookmark = range && writingHistoryBookmark(editing, range);
+  if (!bookmark) return null;
+  return () => {
+    if (!paper.matches(":focus")) return;
+    // Splitting a text node can leave the same prose offset on the wrong side
+    // of a noneditable page spacer. Restore even when the offset is unchanged:
+    // native caret affinity and a reversed selection also belong to the user.
+    restoreWritingHistoryBookmark(editing, bookmark);
+    const restored = writingSelectionRange(paper);
+    if (restored) {
+      editing.range = restored.cloneRange();
+      editing.rangeReversed = bookmark.reversed;
+    }
+  };
+}
+
 function alignWritingA4(runtime, turns) {
   const {paper} = runtime;
-  const scale = runtime.a4.scale || 1;
-  const margins = new Set();
-  const breaks = new Set();
-  const placements = turns.map(({part, paper: nextPage}) => {
-    const {block, start} = part;
-    if (start.node === block && start.offset === 0) {
-      margins.add(block);
-      return {margin: block, nextPage, block, start};
+  const restore = writingA4Selection(runtime);
+  try {
+    const scale = runtime.a4.scale || 1;
+    const margins = new Set();
+    const breaks = new Set();
+    const placements = turns.map(({part, paper: nextPage}) => {
+      const {block, start} = part;
+      if (start.node === block && start.offset === 0) {
+        margins.add(block);
+        return {margin: block, nextPage, block, start};
+      }
+      const existing = writingA4ExistingGap(start);
+      if (existing) breaks.add(existing);
+      const range = document.createRange();
+      range.setStart(start.node, start.offset);
+      range.collapse(true);
+      return {gap: existing, range, nextPage, block, start};
+    });
+    for (const gap of paper.querySelectorAll(a4Break)) if (!breaks.has(gap)) gap.remove();
+    for (const block of paper.querySelectorAll(a4PageStart)) if (!margins.has(block)) clearWritingA4Start(block);
+    // Work backwards so splitting a text node leaves earlier caret offsets valid.
+    for (const placement of [...placements].reverse()) {
+      if (!placement.margin && !placement.gap) placement.gap = writingA4InsertGap(placement.range);
     }
-    const existing = writingA4ExistingGap(start);
-    if (existing) breaks.add(existing);
-    const range = document.createRange();
-    range.setStart(start.node, start.offset);
-    range.collapse(true);
-    return {gap: existing, range, nextPage, block, start};
-  });
-  for (const gap of paper.querySelectorAll(a4Break)) if (!breaks.has(gap)) gap.remove();
-  for (const block of paper.querySelectorAll(a4PageStart)) if (!margins.has(block)) clearWritingA4Start(block);
-  // Work backwards so splitting a text node leaves earlier caret offsets valid.
-  for (const placement of [...placements].reverse()) {
-    if (!placement.margin && !placement.gap) placement.gap = writingA4InsertGap(placement.range);
+    // Each turn's displacement includes the previous turns, so size in order.
+    const tops = placements.map(({nextPage}) => nextPage.getBoundingClientRect().top);
+    for (const [index, {margin, gap, nextPage, block, start}] of placements.entries()) {
+      if (margin) {
+        const current = parseFloat(getComputedStyle(margin).marginBlockStart) || 0;
+        const offset = (tops[index] - margin.getBoundingClientRect().top) / scale;
+        margin.dataset.a4PageStart = "";
+        margin.style.setProperty(a4Gap, `${Math.max(0, current + offset)}px`);
+      } else {
+        const bounds = gap.getBoundingClientRect();
+        const offset = (bounds.height + tops[index] - bounds.bottom) / scale;
+        gap.style.setProperty(a4Gap, `${Math.max(0, offset)}px`);
+      }
+      // A continued nested paragraph can have different margins in its clone.
+      // Match the actual text line after placing the page's box.
+      const actual = writingA4BoundaryLine(block, start.text, true);
+      const target = writingA4BoundaryLine(nextPage, 0, true);
+      if (actual && target) {
+        const node = margin || gap;
+        const current = margin ? parseFloat(getComputedStyle(margin).marginBlockStart) || 0
+          : gap.getBoundingClientRect().height / scale;
+        node.style.setProperty(a4Gap, `${Math.max(0, current + (target.top - actual.top) / scale)}px`);
+      }
+    }
+    runtime.a4.layoutNodes = placements.map(({gap, margin}) => gap || margin);
+  } finally {
+    restore?.();
   }
-  // Each turn's displacement includes the previous turns, so size in order.
-  const tops = placements.map(({nextPage}) => nextPage.getBoundingClientRect().top);
-  for (const [index, {margin, gap, nextPage, block, start}] of placements.entries()) {
-    if (margin) {
-      const current = parseFloat(getComputedStyle(margin).marginBlockStart) || 0;
-      const offset = (tops[index] - margin.getBoundingClientRect().top) / scale;
-      margin.dataset.a4PageStart = "";
-      margin.style.setProperty(a4Gap, `${Math.max(0, current + offset)}px`);
-    } else {
-      const bounds = gap.getBoundingClientRect();
-      const offset = (bounds.height + tops[index] - bounds.bottom) / scale;
-      gap.style.setProperty(a4Gap, `${Math.max(0, offset)}px`);
-    }
-    // A continued nested paragraph can have different margins in its clone.
-    // Match the actual text line after placing the page's box.
-    const actual = writingA4BoundaryLine(block, start.text, true);
-    const target = writingA4BoundaryLine(nextPage, 0, true);
-    if (actual && target) {
-      const node = margin || gap;
-      const current = margin ? parseFloat(getComputedStyle(margin).marginBlockStart) || 0
-        : gap.getBoundingClientRect().height / scale;
-      node.style.setProperty(a4Gap, `${Math.max(0, current + (target.top - actual.top) / scale)}px`);
-    }
-  }
-  runtime.a4.layoutNodes = placements.map(({gap, margin}) => gap || margin);
 }
 
 function writingA4CaretRect(range, afterInsertion) {
@@ -658,6 +953,12 @@ function writingA4CaretRect(range, afterInsertion) {
   const forward = inText ? startOffset === 0 : Boolean(after);
   while (node?.matches?.(a4Break) || (node?.nodeType === Node.TEXT_NODE && !node.length)) {
     node = forward ? node.nextSibling : node.previousSibling;
+  }
+  // A caret at an element boundary can point into nested authored formatting.
+  // Find its adjacent glyph without measuring an entire multi-line paragraph.
+  while (node?.nodeType === Node.ELEMENT_NODE && node.localName !== "br") {
+    const children = [...node.childNodes].filter(child => !child.matches?.(a4Break));
+    node = forward ? children[0] : children[children.length - 1];
   }
   if (node?.localName === "br") {
     const line = node.getBoundingClientRect();
@@ -688,6 +989,13 @@ function followWritingA4Caret(runtime, consume = true) {
   const bottomClearance = request === "insert" ? Math.max(margin, (viewport.bottom - top) * .32) : margin;
   if (caret.bottom > viewport.bottom - bottomClearance) state.well.scrollTop += caret.bottom - viewport.bottom + bottomClearance;
   else if (caret.top < top + margin) state.well.scrollTop += caret.top - top - margin;
+  if (Number.isFinite(caret.left) && Number.isFinite(caret.right) && Number.isFinite(viewport.left) && Number.isFinite(viewport.right)) {
+    const width = state.well.clientWidth;
+    const right = Number.isFinite(width) && width > 0 ? Math.min(viewport.right, viewport.left + width) : viewport.right;
+    const clearance = Math.min(margin, Math.max(0, right - viewport.left) / 4);
+    if (caret.right > right - clearance) state.well.scrollLeft += caret.right - right + clearance;
+    else if (caret.left < viewport.left + clearance) state.well.scrollLeft += caret.left - viewport.left - clearance;
+  }
 }
 
 function paintWritingA4(runtime) {
@@ -835,26 +1143,10 @@ function paintWritingA4(runtime) {
       finish();
     }
     const restoreFootnote = writingA4FootnoteFocus(pages, state.well);
-    const selection = state.followCaret === "insert" && writingSelectionRange(runtime.paper);
-    const caret = selection?.collapsed &&
-      writingHistoryPoint(runtime.paper, selection.startContainer, selection.startOffset);
     runtime.replacingFootnoteFields = true;
     try {
       pages.replaceChildren(assembled);
       alignWritingA4(runtime, turns);
-      if (caret?.blockId && runtime.paper.matches(":focus")) {
-        const range = writingSelectionRange(runtime.paper);
-        const live = range?.collapsed && writingHistoryPoint(runtime.paper, range.startContainer, range.startOffset);
-        if (live?.blockId !== caret.blockId || live?.position !== caret.position) {
-          const point = writingHistoryBoundary(runtime, caret);
-          if (point) {
-            const restored = document.createRange();
-            restored.setStart(...point);
-            restored.collapse(true);
-            restoreSelection(runtime, restored);
-          }
-        }
-      }
       state.signature = signature;
       const current = priorIndex == null ? null : pages.children[Math.min(priorIndex, pages.children.length - 1)];
       if (current && priorOffset !== false && priorOffset !== undefined) {
@@ -960,7 +1252,8 @@ function bookPaginationSignature(runtime, context) {
   };
   return JSON.stringify([book.id, book.layout, runtime.footnotes?.dataset.mode,
     [...binder.bookPages.keys()],
-    ["title", "author", "contents"].map(key => binder.bookFields?.[key]?.textContent || ""),
+    ["title", "subtitle", "author", "contents"].map(key => binder.bookFields?.[key]?.textContent || ""),
+    Boolean(!binder.bookFields?.subtitle?.textContent && binder.bookFields?.subtitle?.matches?.(":focus")),
     book.sections.map(section => {
       const body = binder.bookBodies.get(section.id), title = binder.bookTitles.get(section.id);
       const editor = typeof binderBookCitationEditor === "function" && binderBookCitationEditor(runtime, section.id);
@@ -999,6 +1292,7 @@ function bookPaginationUnits(runtime, sheet) {
 
 function bookPaginationGroupSignature(sheet, units, generation) {
   const clean = bookPaginationClean(sheet);
+  clearBookPaginationFurniture(clean);
   for (const field of clean.querySelectorAll("[data-book-page-ref]")) {
     field.textContent = ""; field.removeAttribute("aria-label");
   }
@@ -1034,7 +1328,16 @@ function clearBookPaginationFurniture(sheet) {
   }
   for (const child of sheet.children) {
     child.style.removeProperty("position"); child.style.removeProperty("z-index");
+    if (child.style.length === 0) child.removeAttribute("style");
   }
+}
+
+function clearBookPaginationSheet(sheet) {
+  sheet.querySelector(":scope > [data-book-pagination-pages]")?.remove();
+  sheet.classList.remove("book-paginated-sheet");
+  delete sheet.dataset.bookPageCount;
+  clearBookPaginationFurniture(sheet);
+  stripWritingA4Layout(sheet);
 }
 
 function bookPaginationProbe(runtime, sheet, units) {
@@ -1148,37 +1451,87 @@ function observeBookPagination(runtime, state) {
     attributes: true, attributeFilter: ["style", "class", "hidden", "data-mode"]});
 }
 
+function keepBookPaginationPosition(runtime, roots) {
+  const well = runtime.a4.well, scrollTop = well.scrollTop;
+  const viewport = well.getBoundingClientRect();
+  const top = viewport.top + (typeof writingViewportInset === "function" ? writingViewportInset(well) : 0);
+  const visible = node => {
+    const rect = node.getBoundingClientRect();
+    return rect.bottom > top + 1 && rect.top < viewport.bottom && rect.bottom > rect.top;
+  };
+  const sheet = scrollTop > 1 && roots.find(visible);
+  const source = sheet && [...sheet.querySelectorAll(
+    "[data-book-heading], [data-book-section] > :not([data-a4-break])",
+  )].find(visible);
+  const anchor = source || sheet;
+  const text = source && source.getBoundingClientRect().top < top && typeof writingModeTextAnchor === "function" &&
+    writingModeTextAnchor(source, top);
+  const position = () => {
+    const line = text && writingModeTextRect(source, text.offset);
+    return line ? line.top + line.height * text.ratio : anchor.getBoundingClientRect().top;
+  };
+  const before = anchor && position();
+  return () => {
+    const target = anchor?.isConnected ? well.scrollTop + position() - before : scrollTop;
+    if (Math.abs(well.scrollTop - target) > .5) well.scrollTop = target;
+  };
+}
+
 function clearBookPagination(runtime, state) {
   state.observer?.disconnect();
   try {
     for (const sheet of runtime.binder.readingText.querySelectorAll(".book-paginated-sheet")) {
-      sheet.querySelector(":scope > [data-book-pagination-pages]")?.remove();
-      sheet.classList.remove("book-paginated-sheet"); sheet.style.removeProperty("--book-pagination-height");
-      clearBookPaginationFurniture(sheet);
-      stripWritingA4Layout(sheet);
+      const restoreSelection = typeof writingA4Selection === "function" &&
+        writingA4Selection(Object.assign(Object.create(runtime), {paper: sheet}));
+      try { clearBookPaginationSheet(sheet); }
+      finally { if (restoreSelection) restoreSelection(); }
     }
     runtime.binder.reading.classList.remove("book-pagination-live");
-    state.signature = null; state.sections = new Map(); state.blocks = new Map(); state.headings = new Map();
+    state.bookId = null; state.signature = null; state.sections = new Map(); state.blocks = new Map(); state.headings = new Map();
     state.cache?.clear();
     bookPaginationValues(runtime, state);
   } finally { observeBookPagination(runtime, state); }
+}
+
+function followBookPaginationCaret(runtime, state, consume = true) {
+  if (!state.followCaret || runtime.binder?.bookComposing || runtime.composing ||
+      typeof followWritingA4Caret !== "function") return;
+  const body = typeof binderBookEditingTarget === "function" && binderBookEditingTarget(runtime);
+  const request = state.followCaret;
+  const expected = state.followBody;
+  if (consume) { state.followCaret = false; state.followBody = null; }
+  if (!body || body !== expected) return;
+  // The standalone draft is hidden while a Book is open. Follow the real
+  // chapter's local caret without making the whole Book a scrolling target.
+  const editing = Object.assign(Object.create(runtime), {paper: body,
+    a4: {well: runtime.a4.well, followCaret: request}});
+  followWritingA4Caret(editing);
 }
 
 function paintBookPagination(runtime, state) {
   const context = bookPaginationContext(runtime);
   if (!context || runtime.binder.bookComposing || runtime.composing) return;
   const {binder, book} = context;
-  // Missing chapter text has no measurable pagination. Loading placeholders
-  // must never become invented page counts for the rest of the manuscript.
-  if (book.sections.some(section => !section.available || !binder.bookBodies.get(section.id)?.bookLoaded)) {
+  if (runtime.continuous) {
+    clearBookPagination(runtime, state);
+    followBookPaginationCaret(runtime, state);
+    return;
+  }
+  // Keep the last measured layout while a new chapter is loading. Clearing it
+  // would temporarily collapse long chapters above the current viewport.
+  if (book.sections.some(section => !section.available)) {
     clearBookPagination(runtime, state); return;
+  }
+  if (book.sections.some(section => !binder.bookBodies.get(section.id)?.bookLoaded)) {
+    if (state.bookId !== book.id || !state.cache?.size) clearBookPagination(runtime, state);
+    return;
   }
   binder.reading.classList.add("book-pagination-live");
   const signature = bookPaginationSignature(runtime, context);
-  if (signature === state.signature) { bookPaginationValues(runtime, state); return; }
+  if (signature === state.signature) { bookPaginationValues(runtime, state); followBookPaginationCaret(runtime, state); return; }
   const roots = [...binder.readingText.children].filter(sheet => sheet.matches(".binder-book-sheet"));
   if (!roots.length || roots.some(sheet => sheet.getBoundingClientRect().width <= 0)) return;
-  const oldTop = runtime.a4.well.scrollTop;
+  const restorePosition = keepBookPaginationPosition(runtime, roots);
   state.observer?.disconnect();
   const groups = [], cache = new Map();
   try {
@@ -1189,13 +1542,15 @@ function paintBookPagination(runtime, state) {
       if (prior?.key === key && prior.group.pages.parentElement === sheet) {
         groups.push(prior.group); cache.set(sheet, prior); continue;
       }
-      sheet.querySelector(":scope > [data-book-pagination-pages]")?.remove();
-      sheet.classList.remove("book-paginated-sheet"); sheet.style.removeProperty("--book-pagination-height");
-      clearBookPaginationFurniture(sheet);
-      stripWritingA4Layout(sheet);
-      const units = bookPaginationUnits(runtime, sheet);
-      const probe = bookPaginationProbe(runtime, sheet, units);
+      // Capture before stripping old turns: removing a gap can already move a
+      // native selection in the chapter that owns it.
+      const restoreSelection = typeof writingA4Selection === "function" &&
+        writingA4Selection(Object.assign(Object.create(runtime), {paper: sheet}));
+      let probe;
       try {
+        clearBookPaginationSheet(sheet);
+        const units = bookPaginationUnits(runtime, sheet);
+        probe = bookPaginationProbe(runtime, sheet, units);
         paintWritingA4(probe.proxy);
         bookPaginationRestoreFootnoteIdentities(probe.pages);
         const count = probe.pages.children.length;
@@ -1218,7 +1573,10 @@ function paintBookPagination(runtime, state) {
         }
         const group = {id: identity, kind: section?.kind || identity, count, pages: probe.pages, map};
         groups.push(group); cache.set(sheet, {key, group});
-      } finally { probe.stage.remove(); }
+      } finally {
+        try { if (restoreSelection) restoreSelection(); }
+        finally { probe?.stage.remove(); }
+      }
     }
     state.sections = new Map(); state.blocks = new Map(); state.headings = new Map();
     const folios = bookPaginationFolios(groups);
@@ -1240,8 +1598,8 @@ function paintBookPagination(runtime, state) {
         if (folio.textContent !== text) folio.textContent = text;
       });
     }
-    state.cache = cache; state.signature = signature; state.error = null; bookPaginationValues(runtime, state);
-    runtime.a4.well.scrollTop = oldTop;
+    state.bookId = book.id; state.cache = cache; state.signature = signature; state.error = null;
+    bookPaginationValues(runtime, state);
   } catch (error) {
     // A geometry failure leaves the native sources and their ordinary
     // footnotes readable. Do not retain partly measured page labels.
@@ -1249,17 +1607,20 @@ function paintBookPagination(runtime, state) {
     if (typeof status === "function") status(runtime, "CARE could not lay out the Book pages. Your chapter text is still here.", true);
   } finally {
     observeBookPagination(runtime, state);
+    restorePosition();
     if (typeof revealBinderBookFootnote === "function") revealBinderBookFootnote(runtime);
+    followBookPaginationCaret(runtime, state);
   }
 }
 
-function refreshBookPagination(runtime) {
+function refreshBookPagination(runtime, immediate = false) {
   const context = bookPaginationContext(runtime);
   if (!context || typeof requestAnimationFrame !== "function" || typeof paintWritingA4 !== "function") return;
   const binder = context.binder;
   let state = binder.bookPagination;
   if (!state) {
-    state = binder.bookPagination = {frame: 0, timer: 0, signature: null, sections: new Map(), blocks: new Map(), headings: new Map()};
+    state = binder.bookPagination = {frame: 0, timer: 0, caretFrame: 0, followCaret: false,
+      signature: null, sections: new Map(), blocks: new Map(), headings: new Map()};
     const signal = runtime.controller?.signal;
     if (typeof MutationObserver === "function") {
       state.observer = new MutationObserver(records => {
@@ -1277,12 +1638,41 @@ function refreshBookPagination(runtime) {
     const openFootnote = event => typeof handleBinderBookFootnoteEvent === "function" && handleBinderBookFootnoteEvent(runtime, event);
     binder.readingText.addEventListener("click", openFootnote, {capture: true, signal});
     binder.readingText.addEventListener("keydown", openFootnote, {capture: true, signal});
+    const requestCaret = event => {
+      if (event.isComposing || binder.bookComposing || runtime.composing) return;
+      const body = typeof binderBookEditingTarget === "function" && binderBookEditingTarget(runtime);
+      if (!body || (event.target !== body && !body.contains(event.target))) return;
+      state.followBody = body;
+      state.followCaret = event.type === "compositionend" || event.inputType?.startsWith("insert") ? "insert" : true;
+      if (!state.caretFrame) state.caretFrame = requestAnimationFrame(() => {
+        state.caretFrame = 0;
+        followBookPaginationCaret(runtime, state, false);
+      });
+      refreshBookPagination(runtime);
+    };
+    binder.readingText.addEventListener("input", requestCaret, {signal});
+    binder.readingText.addEventListener("compositionend", requestCaret, {signal});
+    const cancelCaret = () => { state.followCaret = false; state.followBody = null; };
+    for (const event of ["wheel", "pointerdown"]) runtime.a4.well.addEventListener(event, cancelCaret, {passive: true, signal});
+    binder.readingText.addEventListener("keydown", event => {
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"].includes(event.key)) cancelCaret();
+    }, {signal});
     signal?.addEventListener("abort", () => {
-      cancelAnimationFrame(state.frame); clearTimeout(state.timer); state.observer?.disconnect(); state.resize?.disconnect();
+      cancelAnimationFrame(state.frame); cancelAnimationFrame(state.caretFrame); clearTimeout(state.timer);
+      state.observer?.disconnect(); state.resize?.disconnect();
     }, {once: true});
   }
-  if (state.frame) cancelAnimationFrame(state.frame);
-  clearTimeout(state.timer);
+  if (immediate) {
+    if (state.frame) cancelAnimationFrame(state.frame);
+    state.frame = 0;
+    clearTimeout(state.timer);
+    state.timer = 0;
+    paintBookPagination(runtime, state);
+    return;
+  }
+  // Keep the first pending deadline. Resetting it for every input/mutation
+  // postpones page turns indefinitely while the writer continues typing.
+  if (state.timer || state.frame) return;
   state.timer = setTimeout(() => {
     state.timer = 0;
     state.frame = requestAnimationFrame(() => { state.frame = 0; paintBookPagination(runtime, state); });
@@ -1638,6 +2028,21 @@ function writingHistoryKey(runtime, event) {
 
 const writingFindBoundary = "p,div,h1,h2,h3,h4,h5,h6,blockquote,pre,li,td,th,br,hr";
 const writingFindWidget = "[contenteditable=false],[data-a4-break],[data-writing-footnote]";
+const writingFindBookField = "[data-book-section], [data-book-section-title], .binder-book-title, .binder-book-subtitle, .binder-book-author, .binder-book-contents-title, .binder-book-contents > [data-book-heading]";
+
+function writingFindSource(runtime) {
+  const book = runtime.binder;
+  if (book?.reading && !book.reading.hidden) {
+    return book.bookOverviewId ? {id: book.bookOverviewId, paper: book.readingText, book} : null;
+  }
+  return runtime.docId ? {id: runtime.docId, paper: runtime.paper, book: null} : null;
+}
+
+function writingFindSourceIsCurrent(runtime) {
+  const source = runtime.find.source;
+  const current = writingFindSource(runtime);
+  return Boolean(source && current && source.id === current.id && source.paper === current.paper && source.book === current.book);
+}
 
 function writingFindSegments(paper) {
   const segments = [];
@@ -1717,7 +2122,7 @@ function paintWritingFindMatch(runtime, reveal = false) {
   const match = state.matches[state.index];
   const rects = [];
   for (const slice of match || []) {
-    if (!runtime.paper.contains(slice.node) || slice.end > slice.node.length) continue;
+    if (!state.source.paper.contains(slice.node) || slice.end > slice.node.length) continue;
     const range = writingFindRange([slice]);
     rects.push(...range.getClientRects());
   }
@@ -1750,20 +2155,50 @@ function paintWritingFindMatch(runtime, reveal = false) {
 }
 
 function writingFindCanReplace(runtime) {
-  return runtime.paper.contentEditable === "true" && !runtime.clipboardDialog.open &&
+  return !runtime.find.source?.book && runtime.paper.contentEditable === "true" && !runtime.clipboardDialog.open &&
     !runtime.composing && !runtime.composingFootnote;
 }
 
 function writingFindStatus(runtime) {
   const state = runtime.find;
   return {query: state.query.value, count: state.matches.length, index: state.matches.length ? state.index : -1,
-    caseSensitive: state.exactCase, canReplace: writingFindCanReplace(runtime)};
+    caseSensitive: state.exactCase, canReplace: writingFindCanReplace(runtime),
+    ...(state.source?.book ? {placeholder: "Find in Book"} : {})};
+}
+
+function nearbyWritingBookMatch(runtime) {
+  const state = runtime.find, well = runtime.a4.well;
+  const viewport = well.getBoundingClientRect();
+  const top = viewport.top + writingViewportInset(well);
+  const blockBounds = new Map();
+  const visible = state.matches.findIndex(([slice]) => {
+    const block = slice.node.parentElement?.closest("[data-block-id]") || slice.node.parentElement;
+    if (!block) return false;
+    if (!blockBounds.has(block)) blockBounds.set(block, block.getBoundingClientRect());
+    const bounds = blockBounds.get(block);
+    if (bounds.bottom <= top || bounds.top >= viewport.bottom) return false;
+    return [...writingFindRange([slice]).getClientRects()].some(rect => rect.bottom > top && rect.top < viewport.bottom);
+  });
+  if (visible >= 0) return visible;
+  return Math.max(0, state.matches.findIndex(([slice]) => state.initialField?.contains(slice.node)));
 }
 
 function refreshWritingFind(runtime, index = runtime.find.index, reveal = false, wrap = false) {
   const state = runtime.find;
-  state.matches = writingFindMatches(runtime.paper, state.query.value, state.exactCase);
+  if (!writingFindSourceIsCurrent(runtime)) return false;
+  const {paper, book} = state.source;
+  const find = field => writingFindMatches(field, state.query.value, state.exactCase);
+  // Search the authored fields once, in manuscript order. The Contents
+  // repeats chapter titles and the page furniture contains measurement copies.
+  if (book) {
+    const fields = ["title", "subtitle", "author", "contents"].map(key => book.bookFields?.[key]);
+    for (const [id, body] of book.bookBodies) {
+      fields.push(book.bookTitles.get(id), body.bookLoaded ? body : null);
+    }
+    state.matches = fields.filter(field => field && paper.contains(field)).flatMap(find);
+  } else state.matches = find(paper);
   const count = state.matches.length;
+  if (index === null) index = book ? nearbyWritingBookMatch(runtime) : 0;
   state.index = count && wrap ? ((index % count) + count) % count : Math.min(Math.max(0, index), Math.max(0, count - 1));
   state.count.textContent = count ? `${state.index + 1} of ${count}` : state.query.value ? "No matches" : "";
   state.previous.disabled = state.next.disabled = count < 2;
@@ -1775,57 +2210,85 @@ function refreshWritingFind(runtime, index = runtime.find.index, reveal = false,
 function closeWritingFind(runtime, returnToDraft = true) {
   const state = runtime.find;
   if (!state?.mode) return;
-  if (returnToDraft) refreshWritingFind(runtime);
+  const restore = returnToDraft && writingFindSourceIsCurrent(runtime);
+  if (restore) refreshWritingFind(runtime);
   const match = state.matches[state.index];
   state.mode = null;
   state.panel.hidden = true;
   state.overlay.replaceChildren();
   state.observer.disconnect();
-  if (returnToDraft && runtime.docId === state.documentId && runtime.paper.contentEditable === "true") {
+  if (restore) {
     const range = writingFindRange(match) || state.initialRange;
-    if (rangeInPaper(runtime.paper, range)) restoreSelection(runtime, range);
-    else restoreSelection(runtime);
-    rememberSelection(runtime);
+    if (state.source.book) {
+      const field = range?.startContainer.parentElement?.closest(writingFindBookField) || state.initialField;
+      if (field && ["true", "plaintext-only"].includes(field.contentEditable)) {
+        if (rangeInPaper(field, range)) restoreSelection(Object.assign(Object.create(runtime), {paper: field}), range);
+        else field.focus({preventScroll: true});
+      }
+    } else if (runtime.paper.contentEditable === "true") {
+      if (rangeInPaper(runtime.paper, range)) restoreSelection(runtime, range);
+      else restoreSelection(runtime);
+      rememberSelection(runtime);
+    }
   }
   state.matches = [];
+  state.source = null;
+  state.initialField = null;
   state.initialRange = null;
   state.recheck = false;
 }
 
 function startWritingFind(runtime, mode, reuseQuery = false) {
   const state = runtime.find;
-  if (!state || !runtime.docId || runtime.clipboardDialog.open) return false;
-  if (state.documentId !== runtime.docId || (state.mode && state.mode !== mode)) closeWritingFind(runtime, false);
+  const source = writingFindSource(runtime);
+  if (!state || !source || runtime.clipboardDialog.open) return false;
+  if (state.mode && (!writingFindSourceIsCurrent(runtime) || state.mode !== mode)) closeWritingFind(runtime, false);
   if (state.mode) return writingFindStatus(runtime);
-  rememberSelection(runtime);
-  state.documentId = runtime.docId;
-  state.initialRange = runtime.range?.cloneRange();
+  state.source = source;
+  if (source.book) {
+    const active = source.paper.getRootNode().activeElement;
+    state.initialField = source.paper.contains(active) ? active.closest?.(writingFindBookField) : null;
+    state.initialRange = writingSelectionRange(state.initialField || source.paper)?.cloneRange();
+    state.replaceRow.hidden = true;
+    state.expand.setAttribute("aria-expanded", "false");
+  } else {
+    rememberSelection(runtime);
+    state.initialRange = runtime.range?.cloneRange();
+  }
   const selection = state.initialRange?.toString();
   if (!reuseQuery && selection && selection.length <= 500 && !selection.includes("\n")) state.query.value = selection;
   state.mode = mode;
   state.panel.hidden = mode !== "local";
   state.notice.textContent = "";
-  state.observer.observe(runtime.paper, {subtree: true, characterData: true, childList: true,
+  const label = source.book ? "Find in Book" : "Find in draft";
+  state.query.placeholder = label;
+  state.query.setAttribute?.("aria-label", label);
+  state.panel.setAttribute?.("aria-label", source.book ? label : "Find and replace in draft");
+  if (state.expand) state.expand.hidden = Boolean(source.book);
+  state.observer.observe(source.paper, {subtree: true, characterData: true, childList: true,
     attributes: true, attributeFilter: ["contenteditable"]});
-  return refreshWritingFind(runtime, 0, true);
+  if (runtime.binder?.reading) state.observer.observe(runtime.binder.reading, {attributes: true, attributeFilter: ["hidden"]});
+  return refreshWritingFind(runtime, null, true);
 }
 
 function openWritingFind(runtime, showReplace = false, reuseQuery = false) {
   const state = runtime.find;
-  if (showReplace && state) {
+  if (startWritingFind(runtime, "local", reuseQuery) === false) return false;
+  if (showReplace && !state.source.book) {
     state.replaceRow.hidden = false;
     state.expand.setAttribute("aria-expanded", "true");
   }
-  if (startWritingFind(runtime, "local", reuseQuery) === false) return false;
   state.query.focus({preventScroll: true});
   state.query.select();
   return true;
 }
 
 function requestWritingFind(runtime, options = {}) {
+  const source = writingFindSource(runtime);
+  if (!source) return false;
   const doc = runtime.paper.ownerDocument;
   return !doc.dispatchEvent(new doc.defaultView.CustomEvent("care-find-request", {cancelable: true,
-    detail: {path: [runtime.paper], ...options}}));
+    detail: {path: [source.paper], ...options}}));
 }
 
 function writingFindShortcut(runtime, event) {
@@ -1833,12 +2296,15 @@ function writingFindShortcut(runtime, event) {
   const controlFind = key === "f" && event.ctrlKey && !event.metaKey && !event.shiftKey &&
     !event.getModifierState?.("AltGraph");
   if (event.defaultPrevented || (!controlFind && !writingPrimaryShortcut(event)) || event.altKey || event.isComposing ||
-      runtime.composing || runtime.composingFootnote || !runtime.docId || runtime.clipboardDialog.open) return false;
+      runtime.composing || runtime.composingFootnote || runtime.binder?.bookComposing || runtime.clipboardDialog.open) return false;
+  const source = writingFindSource(runtime);
+  if (!source) return false;
   const target = writingShortcutTarget(runtime, event);
   if (!target) return false;
   const field = target.closest("input, textarea, select, [contenteditable=true], [contenteditable=plaintext-only]");
-  if (field && field !== runtime.paper && !runtime.paper.contains(field) && field !== runtime.title &&
-      !runtime.find.panel.contains(target)) return false;
+  const fieldInSource = source.book ? source.paper.contains(field) && field?.matches?.(writingFindBookField) :
+    field === runtime.paper || runtime.paper.contains(field) || field === runtime.title;
+  if (field && !fieldInSource && !runtime.find.panel.contains(target)) return false;
   const replace = key === "h" && (event.metaKey ? event.shiftKey : !event.shiftKey);
   if (key === "f" || replace) {
     const showReplace = replace || Boolean(event.shiftKey);
@@ -1857,7 +2323,7 @@ function writingFindShortcut(runtime, event) {
 
 function runWritingReplace(runtime, all, value = runtime.find.replacement.value) {
   const state = runtime.find;
-  if (!state.mode || !writingFindCanReplace(runtime) || state.documentId !== runtime.docId) return 0;
+  if (!state.mode || !writingFindCanReplace(runtime) || !writingFindSourceIsCurrent(runtime)) return 0;
   refreshWritingFind(runtime);
   if (!state.matches.length) return 0;
   const edits = all ? [...state.matches].reverse() : [state.matches[state.index]];
@@ -1877,14 +2343,14 @@ function runWritingReplace(runtime, all, value = runtime.find.replacement.value)
 
 function writingFindToolbar(runtime, listeners) {
   const state = runtime.find;
-  const active = () => state.mode === "toolbar" && state.documentId === runtime.docId && runtime.root.isConnected;
+  const active = () => state.mode === "toolbar" && writingFindSourceIsCurrent(runtime) && runtime.root.isConnected;
   return {
-    label: "Find in draft",
+    get label() { return writingFindSource(runtime)?.book ? "Find in Book" : "Find in draft"; },
     start: () => startWritingFind(runtime, "toolbar"),
     setQuery(query) {
       if (!active()) return false;
       state.query.value = query;
-      return refreshWritingFind(runtime, 0, true);
+      return refreshWritingFind(runtime, null, true);
     },
     step(direction) {
       if (!active()) return false;
@@ -1894,7 +2360,7 @@ function writingFindToolbar(runtime, listeners) {
       if (!active()) return false;
       state.exactCase = Boolean(value);
       state.exactCaseButton.setAttribute("aria-pressed", String(state.exactCase));
-      return refreshWritingFind(runtime, 0, true);
+      return refreshWritingFind(runtime, null, true);
     },
     replace(value, all) {
       if (!active()) return false;
@@ -1956,7 +2422,7 @@ function installWritingFind(runtime) {
     state.exactCase = !state.exactCase;
     exactCase.setAttribute("aria-pressed", String(state.exactCase));
     state.notice.textContent = "";
-    refreshWritingFind(runtime, 0, true);
+    refreshWritingFind(runtime, null, true);
   });
   exactCase.setAttribute("aria-pressed", "false");
   const previous = button("↑", "Previous match (Shift+Enter)", () => step(-1));
@@ -1989,7 +2455,7 @@ function installWritingFind(runtime) {
     frame = requestAnimationFrame(() => {
       frame = 0;
       if (!state.mode) return;
-      if (state.documentId !== runtime.docId || !runtime.root.isConnected) return invalidate();
+      if (!writingFindSourceIsCurrent(runtime) || !runtime.root.isConnected) return invalidate();
       const recheck = state.recheck;
       state.recheck = false;
       if (recheck) {
@@ -2005,20 +2471,20 @@ function installWritingFind(runtime) {
   };
   const toolbar = runtime.compact ? null : writingFindToolbar(runtime, listeners);
   runtime.paper.ownerDocument.addEventListener("care-find-targets", event => {
-    if (!runtime.root.isConnected || !runtime.docId || runtime.clipboardDialog.open ||
-        runtime.composing || runtime.composingFootnote || !Array.isArray(event.detail?.targets)) return;
+    if (!runtime.root.isConnected || !writingFindSource(runtime) || runtime.clipboardDialog.open ||
+        runtime.composing || runtime.composingFootnote || runtime.binder?.bookComposing || !Array.isArray(event.detail?.targets)) return;
     event.detail.targets.push({root: runtime.root, kind: "studio", main: !runtime.compact,
       open: ({replace} = {}) => openWritingFind(runtime, replace), toolbar});
   }, {signal});
   query.addEventListener("input", () => {
     notice.textContent = "";
-    refreshWritingFind(runtime, 0, true);
+    refreshWritingFind(runtime, null, true);
   }, {signal});
   runtime.a4.well.addEventListener("scroll", () => schedule(), {passive: true, signal});
   const resize = typeof ResizeObserver === "function" ? new ResizeObserver(() => schedule()) : null;
   resize?.observe(runtime.a4.well);
   window.addEventListener("keydown", event => {
-    if (!runtime.root.isConnected || !runtime.docId || event.isComposing || event.defaultPrevented) return;
+    if (!runtime.root.isConnected || !writingFindSource(runtime) || event.isComposing || event.defaultPrevented) return;
     if (runtime.clipboardDialog.open || document.querySelector('[role="dialog"]')) return;
     if (writingFindShortcut(runtime, event)) return;
     if (!writingShortcutTarget(runtime, event)) return;
@@ -2048,15 +2514,16 @@ function installWritingFind(runtime) {
 // selection through page margins and footnotes. Paint only authored text
 // rectangles while retaining the browser's actual editable selection.
 const writingSelectionWidget = "[contenteditable=false],[data-a4-break],[data-writing-footnote]";
+const writingBookSelectionWidgets = `${writingSelectionWidget},[data-book-pagination-pages],[data-book-pagination-probe],button,[aria-hidden="true"]`;
 
-function writingSelectionRects(paper, selection, viewport) {
+function writingSelectionRects(paper, selection, viewport, widgets = writingSelectionWidget) {
   const doc = paper.ownerDocument;
   const walker = doc.createTreeWalker(paper, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       if (!selection.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
       if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
-      if (node.matches(writingSelectionWidget)) return NodeFilter.FILTER_REJECT;
-      if (node.parentNode === paper) {
+      if (node.matches(widgets)) return NodeFilter.FILTER_REJECT;
+      if (node.parentNode === paper || node.parentElement?.matches?.("[data-book-section]")) {
         const bounds = node.getBoundingClientRect();
         if (bounds.bottom <= viewport.top || bounds.top >= viewport.bottom) return NodeFilter.FILTER_REJECT;
       }
@@ -2093,23 +2560,38 @@ function installWritingSelection(runtime) {
   overlay.setAttribute("aria-hidden", "true");
   stage.append(overlay);
   let frame = 0;
-  let painted = false;
+  let painted = null;
 
   function clear() {
     if (!painted) return;
-    painted = false;
-    paper.classList.remove("writing-text-selection");
+    painted.classList.remove("writing-text-selection");
+    painted = null;
     overlay.replaceChildren();
   }
 
   function paint() {
-    if (!paper.isConnected || !a4.active) return clear();
-    const selection = writingSelectionRange(paper);
+    const binder = runtime.binder;
+    const book = binder?.bookOverviewId && !binder.reading.hidden;
+    const source = book ? binder.readingText : paper;
+    const host = book ? binder.reading : stage;
+    if (!source.isConnected || (book ? !host.classList.contains("book-pagination-live") : !a4.active || stage.hidden)) return clear();
+    const focused = book && (root.activeElement || doc.activeElement);
+    if (focused?.closest?.("[data-footnote-note]")) return clear();
+    const field = focused?.closest?.('[contenteditable="true"], [contenteditable="plaintext-only"]');
+    let target = field && source.contains(field) ? field : source;
+    let selection = writingSelectionRange(target);
+    if (!selection && target !== source) {
+      target = source;
+      selection = writingSelectionRange(source);
+    }
     if (!selection || selection.collapsed) return clear();
-    const rects = writingSelectionRects(paper, selection, well.getBoundingClientRect());
+    const styled = book ? host : paper;
+    if (painted && painted !== styled) clear();
+    const rects = writingSelectionRects(target, selection, well.getBoundingClientRect(),
+      book ? writingBookSelectionWidgets : writingSelectionWidget);
     // A selection can extend through a viewport containing only page space.
-    // Continue suppressing the native fill if the text has already painted.
-    if (!rects.length && !painted) return;
+    if (!rects.length && !painted && (!book || target === source)) return;
+    if (overlay.parentNode !== host) host.append(overlay);
     const origin = overlay.getBoundingClientRect();
     const scale = a4.scale || 1;
     const highlights = rects.map(rect => {
@@ -2122,12 +2604,12 @@ function installWritingSelection(runtime) {
     });
     overlay.replaceChildren(...highlights);
     if (painted) return;
-    painted = true;
-    paper.classList.add("writing-text-selection");
+    painted = styled;
+    styled.classList.add("writing-text-selection");
   }
 
   function schedule() {
-    if (frame || (!a4.active && !painted)) return;
+    if (frame || (!a4.active && !painted && !runtime.binder?.bookOverviewId)) return;
     frame = view.requestAnimationFrame(() => {
       frame = 0;
       paint();
@@ -2137,19 +2619,19 @@ function installWritingSelection(runtime) {
 
   doc.addEventListener("selectionchange", schedule, {signal});
   if (root !== doc) root.addEventListener("selectionchange", schedule, {signal});
-  paper.addEventListener("pointermove", event => {
+  well.addEventListener("pointermove", event => {
     if (event.buttons & 1) schedule();
   }, {passive: true, signal});
-  paper.addEventListener("pointerup", schedule, {signal});
-  paper.addEventListener("keyup", schedule, {signal});
+  well.addEventListener("pointerup", schedule, {signal});
+  well.addEventListener("keyup", schedule, {signal});
   well.addEventListener("scroll", () => { if (painted) schedule(); }, {passive: true, signal});
   const resize = typeof ResizeObserver === "function" ? new ResizeObserver(() => { if (painted) schedule(); }) : null;
   resize?.observe(well);
   const mutation = new MutationObserver(records => {
     if (painted && records.some(record => !overlay.contains(record.target))) schedule();
   });
-  mutation.observe(stage, {childList: true, subtree: true, characterData: true, attributes: true,
-    attributeFilter: ["style", "class"]});
+  mutation.observe(well, {childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: ["style", "class", "hidden"]});
   signal.addEventListener("abort", () => {
     delete runtime.scheduleWritingSelection;
     resize?.disconnect();
@@ -2588,8 +3070,27 @@ function captureBinderBookCitations(runtime, section, body) {
     ...(restored?.size ? {restored_footnotes: [...restored]} : {})};
 }
 
-// Select All in an assembled manuscript belongs to the focused chapter.
-// Its title and body are separate editing hosts, so keep the exact bounded
+// The keyboard command stays inside the focused editing host. WebKit can
+// collapse a range that crosses from a plain-text title into the rich body.
+function selectBinderBookEditable(runtime, target) {
+  const binder = runtime.binder;
+  const field = target?.closest?.("[contenteditable]");
+  if (!field?.isConnected || binder.locked || binder.bookComposing ||
+      !["true", "plaintext-only"].includes(field.contentEditable) ||
+      !binder.readingText.contains(field) || field.matches?.("[data-footnote-note]")) return false;
+  const range = selectWritingEditableContents(runtime, field);
+  if (!range) return false;
+  clearBinderBookChapterSelection(runtime);
+  binder.chapterSelectionTombstone = null;
+  binder.bookClipboardField = field;
+  binder.bookClipboardRange = range.cloneRange();
+  binder.activeBookBody = field.dataset.bookSection ? field : null;
+  binder.bookRange = binder.activeBookBody ? range.cloneRange() : null;
+  binder.bookRangeReversed = false;
+  return true;
+}
+
+// The explicit toolbar action can include both fields. Keep its exact bounded
 // chapter intent for native Copy/Cut rather than falling back to the Book.
 function binderBookChapterContext(runtime, target = null) {
   const binder = runtime.binder;
@@ -2778,7 +3279,7 @@ async function pasteBinderBookChapterSelection(runtime, providedText = null) {
     status(runtime, "Select the chapter again before replacing its title and text.", true); return true;
   }
   try {
-    const text = providedText == null ? await navigator.clipboard.readText() : providedText;
+    const text = providedText == null ? await readWritingPlainClipboard(runtime) : providedText;
     if (typeof text === "string" && text && !replaceBinderBookChapterSelection(runtime, selected, text)) {
       status(runtime, "The chapter changed. Select the text again before pasting.", true);
     }
@@ -2837,6 +3338,8 @@ function installBinderBookChapterSelection(runtime) {
   doc.addEventListener("selectionchange", () => { if (runtime.binder?.chapterSelection) currentBinderBookChapterSelection(runtime); }, {signal});
   doc.addEventListener("input", event => {
     clear();
+    const field = runtime.binder?.bookClipboardField;
+    if (field?.contains(event.composedPath?.()[0] || event.target)) writingExplicitSelections.delete(field);
     if (event.target?.closest?.("[data-book-section], [data-book-section-title]") && runtime.binder) runtime.binder.chapterHistory = null;
   }, {capture: true, signal});
   doc.addEventListener("beforeinput", event => {
@@ -2952,6 +3455,40 @@ function binderBookQuotedText(text) {
   return pairs.some(([first, last]) => value.length > 1 && value.startsWith(first) && value.endsWith(last)) ? value : `“${value}”`;
 }
 
+function insertWritingSourceQuote(editor, range, text) {
+  const {paper} = editor, doc = paper.ownerDocument;
+  range.deleteContents();
+  range.collapse(true);
+  const node = range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement;
+  const paragraph = node?.closest("p, h1, h2, h3, h4, h5, h6, pre");
+  const split = paragraph && paper.contains(paragraph) && paragraph !== paper;
+  const quote = doc.createElement("blockquote"), emphasis = doc.createElement("em");
+  quote.dataset.writingQuotation = "source";
+  const quotation = doc.createTextNode(binderBookQuotedText(text));
+  emphasis.append(quotation); quote.append(emphasis);
+  const continuation = doc.createElement("p");
+  if (split) {
+    const tail = doc.createRange();
+    tail.selectNodeContents(paragraph);
+    tail.setStart(range.startContainer, range.startOffset);
+    continuation.append(tail.extractContents());
+    continuation.style.cssText = paragraph.style.cssText;
+    continuation.style.removeProperty("--writing-a4-gap");
+    paragraph.after(quote, continuation);
+    if (!paragraph.textContent && !paragraph.querySelector("[data-writing-footnote], br")) paragraph.remove();
+  } else {
+    const fragment = doc.createDocumentFragment();
+    fragment.append(quote, continuation);
+    range.insertNode(fragment);
+  }
+  if (!continuation.childNodes.length) continuation.append(doc.createElement("br"));
+  const quotedRange = doc.createRange();
+  quotedRange.selectNodeContents(quotation);
+  const nextRange = doc.createRange();
+  nextRange.selectNodeContents(continuation); nextRange.collapse(true);
+  return {quotation, quotedRange, nextRange, continuation};
+}
+
 function binderBookQuoteSnapshot(runtime, context) {
   const clone = context.body.cloneNode(true);
   if (typeof stripWritingA4Layout === "function") stripWritingA4Layout(clone);
@@ -3003,23 +3540,22 @@ function pasteBinderBookSourceQuote(runtime, body, event) {
     binder.activeBookBody = body;
     const editor = binderBookCitationEditor(runtime, context.section.id) || Object.assign(Object.create(runtime), {paper: body});
     const range = restoreSelection(editor, selected.cloneRange()).cloneRange();
-    let anchor;
+    let anchor, inserted;
     if (source.mode === "passage-quote") {
-      const quotation = body.ownerDocument.createTextNode(binderBookQuotedText(source.quote));
-      range.deleteContents(); range.insertNode(quotation);
+      inserted = insertWritingSourceQuote(editor, range, source.quote);
       normalizeBlocks(body);
-      range.selectNodeContents(quotation);
-      anchor = passageSelection(editor, range, studioReferenceSelectionLimit);
+      anchor = passageSelection(editor, inserted.quotedRange, studioReferenceSelectionLimit);
     } else anchor = passageSelection(editor, range, studioReferenceSelectionLimit) || citationPoint(editor, range);
     if (!anchor) throw new Error("Place the cursor in a paragraph to paste this quotation.");
-    range.collapse(false); restoreSelection(editor, range);
-    binder.bookRange = range.cloneRange();
+    const caret = inserted?.nextRange || range;
+    caret.collapse(Boolean(inserted)); restoreSelection(editor, caret);
+    binder.bookRange = caret.cloneRange();
     markBinderBookChanged(runtime, body);
     clearTimeout(binder.bookSaveTimer); binder.bookSaveTimer = 0;
     const snapshot = captureBinderBook(runtime);
     if (!snapshot) throw new Error("This Book could not save the quotation.");
     binder.bookQuoteEdit = {bookId: context.book.id, sectionId: context.section.id, documentId: context.section.document_id,
-      before, pendingBefore, range: range.cloneRange(), snapshot};
+      before, pendingBefore, range: caret.cloneRange(), continuationBlockId: inserted?.continuation.dataset.blockId, snapshot};
     binder.bookQuoteHistory = null; binder.chapterHistory = null;
     binder.bookSent = snapshot;
     runtime.queued = null;
@@ -3063,7 +3599,10 @@ function finishBinderBookQuotePaste(runtime) {
     before: edit.before, after, applied: true};
   binder.bookQuoteEdit = null;
   const marker = [...context.body.querySelectorAll("[data-writing-footnote]")].find(node => node.dataset.writingFootnote === edit.referenceId);
-  const range = marker ? footnoteBoundary(marker, true) : edit.range;
+  const continuation = edit.continuationBlockId && [...context.body.children]
+    .find(block => block.dataset.blockId === edit.continuationBlockId);
+  const range = continuation ? context.body.ownerDocument.createRange() : marker ? footnoteBoundary(marker, true) : edit.range;
+  if (continuation) { range.selectNodeContents(continuation); range.collapse(true); }
   if (rangeInPaper(context.body, range)) {
     restoreSelection(editor, range); binder.bookRange = range.cloneRange();
   }
@@ -3119,14 +3658,17 @@ function paintBinderBookDrag(runtime) {
     }
     const number = section.kind === "chapter" ? book.sections.filter(part => part.kind === "chapter")
       .findIndex(part => part.id === section.id) + 1 : "";
-    button.setAttribute("aria-label", number ? `Chapter ${number}: ${section.title}` : section.title);
+    const preview = button.dataset.binderTitlePreview;
+    const title = preview ?? section.title;
+    const accessibleTitle = number ? `Chapter ${number}: ${title}` : title;
+    button.setAttribute("aria-label", preview === "" ? (number ? `Open empty chapter ${number}` : "Open empty draft") : accessibleTitle);
     const existing = button.querySelector(".binder-book-number");
     if (!existing) {
       const gutter = element("span", number ? String(number) : "", "binder-book-number");
       gutter.setAttribute("aria-hidden", "true");
-      button.replaceChildren(gutter, element("span", section.title, "binder-book-section-name"));
+      button.replaceChildren(gutter, element("span", title, "binder-book-section-name"));
     } else { existing.textContent = number ? String(number) : "";
-      button.querySelector(".binder-book-section-name").textContent = section.title; }
+      button.querySelector(".binder-book-section-name").textContent = title; }
   }
 }
 
@@ -3382,7 +3924,8 @@ function installBinderBookDrag(runtime) {
     if (source?.kind === "shared" && event.dataTransfer) event.dataTransfer.effectAllowed = "copyMove";
   }, {signal});
   panel.addEventListener("dragover", event => {
-    if (source) autoscroll(event);
+    if (source && binder.tree.contains(event.target)) autoscroll(event);
+    else stopScroll();
     const intent = !binder.locked && binderBookDropIntent(runtime, event.target, event.clientY, source);
     highlight(intent);
     if (intent || bookArea(event.target) || ["section", "book"].includes(source?.kind)) event.stopPropagation();
@@ -3402,7 +3945,7 @@ function installBinderBookDrag(runtime) {
   }, {capture: true, signal});
   panel.addEventListener("dragleave", event => {
     if (highlighted && !highlighted.contains(event.relatedTarget)) highlight(null);
-    if (!panel.contains(event.relatedTarget)) stopScroll();
+    if (!binder.tree.contains(event.relatedTarget)) stopScroll();
   }, {capture: true, signal});
   panel.addEventListener("dragend", clear, {capture: true, signal});
   signal.addEventListener("abort", stopScroll, {once: true});
@@ -3478,7 +4021,7 @@ function writingBinderContents(documents, folders, books = []) {
     if (document.first_draft) firstDrafts.push(document);
     else group(documentsByFolder, foldersById.has(document.folder_id) ? document.folder_id : null, document);
   }
-  return {byId, foldersById, foldersByParent, documentsByFolder, sharedFolders, booksById, booksByFolder, bookFolders, firstDrafts, firstDraftFolders};
+  return {byId, foldersById, foldersByParent, documentsByFolder, sharedFolders, booksById, booksByFolder, bookDocuments, bookFolders, firstDrafts, firstDraftFolders};
 }
 
 function installWritingBinder(runtime) {
@@ -3547,6 +4090,7 @@ function installWritingBinder(runtime) {
   placementForm.append(placementLabel, placementFolder, placementSubmit, placementCancel);
   const trash = element("details", undefined, "binder-trash");
   const trashSummary = element("summary");
+  trash.dataset.binderTrashDrop = "";
   trashSummary.dataset.binderTrashDrop = "";
   const trashCount = element("span", undefined, "binder-trash-count");
   trashSummary.append(binderIcon("trash"), element("span", "Trash"), trashCount);
@@ -3556,8 +4100,8 @@ function installWritingBinder(runtime) {
   archive.hidden = true;
   const archiveSummary = element("summary");
   const archiveCount = element("span", undefined, "binder-archive-count");
+  archive.dataset.binderFirstDraftsDrop = "";
   archiveSummary.dataset.binderFirstDraftsDrop = "";
-  archiveSummary.title = "Drop a draft here to keep it in First drafts";
   archiveSummary.append(binderIcon("archive"), element("span", "First drafts"), archiveCount);
   const archiveList = element("div", undefined, "binder-archive-list");
   archive.append(archiveSummary, archiveList);
@@ -3614,7 +4158,7 @@ function installWritingBinder(runtime) {
   runtime.a4.well.append(reading);
   const binder = runtime.binder = {
     panel, create, files, newFolder, newBook, search, tree, rootDrop, menu, folderForm, folderName, folderSubmit, folderLocation,
-    trash, trashCount, trashList, archive, archiveSummary, archiveCount, archiveList,
+    trash, trashSummary, trashCount, trashList, archive, archiveSummary, archiveCount, archiveList,
     firstDrafts, firstDraftsSummary, firstDraftsCount, firstDraftsList,
     placementForm, placementLabel, placementFolder, placementSubmit, placementTrigger: null, placementTarget: "",
     notice, exportArea, selection, count, read, compile, groupSelection,
@@ -3623,6 +4167,8 @@ function installWritingBinder(runtime) {
     order: [], foldersOpen: new Map(), booksOpen: new Map(), partsOpen: new Map(), contents: writingBinderContents([], []), locked: false,
   };
   const signal = runtime.controller.signal;
+  installBinderDestination(runtime, "trash-selection", trashSummary);
+  installBinderDestination(runtime, "first-drafts-selection", archiveSummary);
   binder.launcher?.addEventListener("click", () => toggleWritingBinder(runtime), {signal});
   paintWritingBinderLauncher(binder);
   const cancelDismissal = () => cancelWritingBinderDismissal(runtime);
@@ -3673,7 +4219,7 @@ function installWritingBinder(runtime) {
     if (event.button === 0 && event.target.closest("button")) event.preventDefault();
   }, {signal});
   tree.addEventListener("scroll", () => {
-    if (menu.hidden) return;
+    if (menu.hidden || !tree.contains(binder.menuTrigger)) return;
     const anchor = binder.menuTrigger.getBoundingClientRect();
     const viewport = tree.getBoundingClientRect();
     if (anchor.bottom <= viewport.top || anchor.top >= viewport.bottom) closeBinderItemMenu(binder);
@@ -3760,8 +4306,8 @@ function openWritingBinder(runtime, focus = true) {
     paintWritingBinderLauncher(runtime.binder);
     renderWritingBinderTree(runtime);
     renderWritingBinderTrash(runtime);
-    renderWritingBinderArchive(runtime);
     renderWritingBinderSelection(runtime);
+    paintWritingBinderCurrent(runtime, {forceReveal: true});
   }
   paintWritingNavigator(runtime);
   if (focus) runtime.binder.search.focus({preventScroll: true});
@@ -3890,8 +4436,50 @@ function openBinderPlacementForm(runtime, id, trigger = null) {
 }
 
 function trashBinderItem(runtime, kind, id) {
-  runtime.binder.trash.open = true;
   binderAction(runtime, "trash", binderItemFields(runtime.binder, kind, id));
+}
+
+function moveBinderSelection(runtime, operation, identities) {
+  const {binder} = runtime;
+  if (binder.locked || !identities.length) return;
+  if (operation === "first-drafts-selection") binder.firstDrafts.open = true;
+  binderAction(runtime, operation, {
+    document_ids: [...identities], document_revisions: binderDocumentRevisions(binder, identities),
+  });
+}
+
+function binderDestinationLabel(operation, count) {
+  const drafts = count === 1 ? "selected draft" : `${count} selected drafts`;
+  return `Move ${drafts} to ${operation === "trash-selection" ? "Trash" : "First drafts"}`;
+}
+
+function installBinderDestination(runtime, operation, trigger) {
+  const {binder, controller: {signal}} = runtime;
+  const destination = trigger.parentElement;
+  const openMenu = event => {
+    if (binder.locked || !binder.order.length) return;
+    event.preventDefault();
+    const action = makeButton(binderDestinationLabel(operation, binder.order.length), () => {
+      closeBinderItemMenu(binder, true);
+      moveBinderSelection(runtime, operation, binder.order);
+    });
+    if (operation === "trash-selection") action.className = "binder-menu-trash";
+    const view = makeButton(`${destination.open ? "Hide" : "Show"} ${operation === "trash-selection" ? "Trash" : "First drafts"}`, () => {
+      closeBinderItemMenu(binder, true);
+      destination.open = !destination.open;
+    });
+    showBinderItemMenu(binder, trigger, action.textContent, [action, view]);
+  };
+  trigger.addEventListener("click", event => {
+    if (binder.locked || !binder.order.length) return;
+    event.preventDefault();
+    closeBinderItemMenu(binder);
+    moveBinderSelection(runtime, operation, binder.order);
+  }, {signal});
+  trigger.addEventListener("contextmenu", openMenu, {signal});
+  trigger.addEventListener("keydown", event => {
+    if (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey) openMenu(event);
+  }, {signal});
 }
 
 function closeBinderItemMenu(binder, focus = false) {
@@ -3899,7 +4487,7 @@ function closeBinderItemMenu(binder, focus = false) {
   const trigger = binder.menuTrigger;
   binder.menuTrigger = null;
   binder.menu.hidden = true;
-  trigger.setAttribute("aria-expanded", "false");
+  if (trigger.tagName !== "SUMMARY") trigger.setAttribute("aria-expanded", "false");
   if (focus) trigger.focus({preventScroll: true});
 }
 
@@ -3910,19 +4498,31 @@ function positionBinderItemMenu({menu, panel}, anchor) {
   menu.style.top = Math.max(0, below + menu.offsetHeight <= bounds.height ? below : above) + "px";
 }
 
+function showBinderItemMenu(binder, trigger, label, buttons) {
+  const {menu} = binder;
+  closeBinderItemMenu(binder);
+  binder.menuTrigger = trigger;
+  if (trigger.tagName !== "SUMMARY") trigger.setAttribute("aria-expanded", "true");
+  menu.setAttribute("aria-label", label);
+  menu.replaceChildren(...buttons);
+  menu.hidden = false;
+  positionBinderItemMenu(binder, trigger.getBoundingClientRect());
+  buttons[0].focus({preventScroll: true});
+}
+
 function binderItemMenuButton(runtime, kind, id, name) {
   const {binder} = runtime;
   const label = `Manage ${kind === "folder" ? "folder " : ""}${name}`;
   const trigger = makeButton("…", () => {
     if (binder.locked) return;
     if (binder.menuTrigger === trigger) return closeBinderItemMenu(binder, true);
-    closeBinderItemMenu(binder);
     const action = (text, handler) => makeButton(text, () => {
       closeBinderItemMenu(binder, true);
       handler();
     });
     const buttons = [];
     const draft = kind === "document" ? binder.contents.byId.get(id) : null;
+    const group = binder.order.length > 1 && binder.order.includes(id) ? [...binder.order] : null;
     if (draft?.first_draft) {
       buttons.push(action("Move to Drafts", () => placeBinderDraft(runtime, id)));
       buttons.push(action("Move to folder…", () => openBinderPlacementForm(runtime, id, trigger)));
@@ -3965,28 +4565,23 @@ function binderItemMenuButton(runtime, kind, id, name) {
       }
       if (kind === "document") {
         buttons.push(action("Move to folder…", () => openBinderPlacementForm(runtime, id, trigger)));
-        buttons.push(action("Send to First drafts", () => placeBinderDraft(runtime, id, null, true)));
+        buttons.push(action(group ? binderDestinationLabel("first-drafts-selection", group.length) : "Send to First drafts", () => {
+          if (group) moveBinderSelection(runtime, "first-drafts-selection", group);
+          else placeBinderDraft(runtime, id, null, true);
+        }));
       }
       buttons.push(action("Rename…", () => openBinderRenameForm(binder, kind, id, name, trigger)));
       if (kind !== "folder" || !(binder.contents.sharedFolders.has(id) || binder.contents.bookFolders.has(id) || binder.contents.firstDraftFolders?.has(id))) {
-        const trashLabel = kind === "document" && binder.order.includes(id) && binder.order.length > 1
-          ? "Move this draft to Trash" : "Move to Trash";
+        const trashLabel = group ? binderDestinationLabel("trash-selection", group.length) : "Move to Trash";
         const trash = action(trashLabel, () => {
-          trashBinderItem(runtime, kind, id);
-          binder.trash.querySelector("summary").focus({preventScroll: true});
+          if (group) moveBinderSelection(runtime, "trash-selection", group);
+          else trashBinderItem(runtime, kind, id);
         });
         trash.className = "binder-menu-trash";
         buttons.push(trash);
       }
     }
-    const {menu} = binder;
-    binder.menuTrigger = trigger;
-    trigger.setAttribute("aria-expanded", "true");
-    menu.setAttribute("aria-label", label);
-    menu.replaceChildren(...buttons);
-    menu.hidden = false;
-    positionBinderItemMenu(binder, trigger.getBoundingClientRect());
-    buttons[0].focus({preventScroll: true});
+    showBinderItemMenu(binder, trigger, label, buttons);
   });
   trigger.className = "binder-item-actions";
   trigger.dataset.binderFileAction = "";
@@ -4001,20 +4596,18 @@ function binderItemMenuButton(runtime, kind, id, name) {
 function binderDropTarget(binder, node) {
   const drop = node?.closest?.("[data-binder-drop-folder], [data-binder-trash-drop], [data-binder-first-drafts-drop]");
   if (!drop || !binder.panel.contains(drop) || binder.locked || !binder.drag) return null;
-  if (drop.hasAttribute("data-binder-first-drafts-drop")) {
-    const {kind, id, documentIds} = binder.drag;
-    return kind === "document" && !binder.contents.byId.get(id)?.first_draft && !(documentIds?.length > 1) ? drop : null;
-  }
-  if (drop.hasAttribute("data-binder-trash-drop")) {
-    const {kind, id, documentIds} = binder.drag;
-    const draft = kind === "document" && binder.contents.byId.get(id);
-    if (draft?.shared || draft?.first_draft || documentIds?.length > 1 || (kind === "folder" &&
-        (binder.contents.sharedFolders.has(id) || binder.contents.bookFolders.has(id) || binder.contents.firstDraftFolders?.has(id)))) return null;
-    return drop;
-  }
-
   const {foldersById, byId} = binder.contents;
   const {kind, id, documentIds} = binder.drag;
+  const draft = kind === "document" && byId.get(id);
+  if (drop.hasAttribute("data-binder-first-drafts-drop")) {
+    return draft && !draft.first_draft && !binder.firstDrafts.hidden ? binder.firstDraftsSummary : null;
+  }
+  if (drop.hasAttribute("data-binder-trash-drop")) {
+    if (kind === "document" && (!draft || draft.shared || draft.first_draft) || kind === "folder" &&
+        (binder.contents.sharedFolders.has(id) || binder.contents.bookFolders.has(id) || binder.contents.firstDraftFolders?.has(id))) return null;
+    return binder.trashSummary;
+  }
+
   const folder = drop.dataset.binderDropFolder || null;
   if (kind === "document" && documentIds?.length) {
     if (documentIds.every(identity => !byId.get(identity)?.first_draft && (byId.get(identity)?.folder_id || null) === folder)) return null;
@@ -4077,9 +4670,11 @@ function installWritingBinderDrag(runtime) {
     if (!target || event.dataTransfer?.getData(writingBinderDrag) !== dragged.id) return;
     event.preventDefault();
     if (target.hasAttribute("data-binder-trash-drop")) {
-      trashBinderItem(runtime, dragged.kind, dragged.id);
+      if (dragged.documentIds?.length > 1) moveBinderSelection(runtime, "trash-selection", dragged.documentIds);
+      else trashBinderItem(runtime, dragged.kind, dragged.id);
     } else if (target.hasAttribute("data-binder-first-drafts-drop")) {
-      placeBinderDraft(runtime, dragged.id, null, true);
+      if (dragged.documentIds?.length > 1) moveBinderSelection(runtime, "first-drafts-selection", dragged.documentIds);
+      else placeBinderDraft(runtime, dragged.id, null, true);
     } else {
       const folder_id = target.dataset.binderDropFolder || null;
       if (folder_id) binder.foldersOpen.set(folder_id, true);
@@ -4095,9 +4690,11 @@ function installWritingBinderDrag(runtime) {
 }
 
 function showBinderReading(runtime, preview, archived = false) {
+  if (runtime.binderHost?.showReading) return runtime.binderHost.showReading(preview, archived);
   const {binder, a4} = runtime;
   if (binder.reading.hidden) binder.draftScroll = [a4.well.scrollLeft, a4.well.scrollTop];
   binder.bookOverviewId = null;
+  binder.currentBookSection = "";
   if (binder.bookTools) binder.bookTools.hidden = true;
   binder.closeReading.hidden = false;
   binder.backToBook.hidden = true;
@@ -4116,18 +4713,23 @@ function showBinderReading(runtime, preview, archived = false) {
   binder.reading.hidden = false;
   a4.well.scrollTo(0, 0);
   binder.closeReading.focus({preventScroll: true});
+  paintWritingBinderCurrent(runtime);
 }
 
-function closeBinderReading(runtime, focus = true) {
+function closeBinderReading(runtime, focus = true, {repaintBinder = true} = {}) {
   const {binder, a4} = runtime;
   if (binder.reading.hidden) return;
   const bookOpen = Boolean(binder.bookOverviewId);
-  if (bookOpen && flushBinderBook(runtime, () => closeBinderReading(runtime, focus))) return;
+  if (bookOpen && flushBinderBook(runtime, () => closeBinderReading(runtime, focus, {repaintBinder}))) return;
+  if (bookOpen && typeof closeWritingChapterRecovery === "function") closeWritingChapterRecovery(runtime);
   if (binder.bookTools) binder.bookTools.hidden = true;
   binder.closeReading.hidden = false;
   binder.bookOverviewId = null;
+  binder.currentBookSection = "";
   binder.bookViewSignature = null;
   binder.bookPreviewRequest = null;
+  binder.bookOutlineRequest = null;
+  binder.bookFocusAfterPaint = null;
   binder.backToBook.hidden = !binder.editingBook;
   binder.reading.hidden = true;
   binder.reading.classList.remove("binder-book-overview");
@@ -4136,8 +4738,9 @@ function closeBinderReading(runtime, focus = true) {
   a4.stage.hidden = false;
   refreshWritingA4(runtime, true);
   a4.well.scrollTo(...binder.draftScroll);
-  if (bookOpen && !binder.panel.hidden) renderWritingBinderTree(runtime);
+  if (bookOpen && !binder.panel.hidden && repaintBinder) renderWritingBinderTree(runtime);
   if (runtime.anchor && typeof paintAnchor === "function") paintAnchor(runtime);
+  if (typeof updateWritingBrowserRecoveryButton === "function") updateWritingBrowserRecoveryButton(runtime);
   if (!focus) return;
   if (bookOpen && !binder.panel.hidden) binder.search.focus({preventScroll: true});
   else if (binder.readingArchive && !binder.panel.hidden) binder.archiveSummary.focus({preventScroll: true});
@@ -4149,22 +4752,32 @@ function openBinderBook(runtime, bookId, page = "title") {
   const {binder, a4} = runtime;
   const book = binder.contents.booksById.get(bookId);
   if (!book || binder.locked) return;
+  if (runtime.binderHost?.openBook) return runtime.binderHost.openBook(book, page);
   if (!binder.bookOverviewId && typeof holdNavigation === "function" &&
       holdNavigation(runtime, () => openBinderBook(runtime, bookId, page))) return;
   if (binder.bookOverviewId && binder.bookOverviewId !== bookId &&
       flushBinderBook(runtime, () => openBinderBook(runtime, bookId, page))) return;
   if (binder.reading.hidden) binder.draftScroll = [a4.well.scrollLeft, a4.well.scrollTop];
   if (binder.bookOverviewId !== bookId) {
+    if (typeof closeWritingChapterRecovery === "function") closeWritingChapterRecovery(runtime);
     binder.bookPreview = null;
     binder.bookPreviewRequest = null;
     binder.bookDetails?.remove?.(); binder.bookDetails = null;
     binder.bookDirty = new Map();
     binder.bookMetaDirty = false; binder.bookEditRevision = null; binder.bookSaveError = false;
+    binder.bookSaveRetryable = false;
     binder.bookCover = null; binder.bookContentsSheet = null;
+    binder.bookNextEntry = null; binder.bookOutlineRequest = null; binder.bookFocusAfterPaint = null;
     binder.bookPages = new Map(); binder.bookBodies = new Map(); binder.bookTitles = new Map();
     binder.bookCitations = new Map(); binder.chapterSelection = null; binder.chapterHistory = null;
     binder.bookFields = {}; binder.bookLayoutDraft = null;
+    binder.currentBookSection = "";
     binder.activeBookBody = null; binder.bookRange = null;
+  }
+  const initial = runtime.initialBookManuscript;
+  if (initial?.book_id === bookId && initial.book_revision === book.revision && Array.isArray(initial.sections)) {
+    binder.bookPreview = initial;
+    binder.bookPreviewRequest = binderBookVersions(book);
   }
   binder.bookOverviewId = bookId;
   binder.bookViewSignature = null;
@@ -4182,7 +4795,9 @@ function openBinderBook(runtime, bookId, page = "title") {
   paintBinderBook(runtime);
   if (runtime.anchor && typeof paintAnchor === "function") paintAnchor(runtime);
   if (!binder.panel.hidden) renderWritingBinderTree(runtime);
-  jumpToBinderBookPage(runtime, binder.bookPages.has(page) ? page : [...binder.bookPages.keys()][0]);
+  if (runtime.bookModePosition?.bookId !== bookId) {
+    jumpToBinderBookPage(runtime, binder.bookPages.has(page) ? page : [...binder.bookPages.keys()][0]);
+  }
 }
 
 const binderBookPartTypes = {
@@ -4236,6 +4851,7 @@ function binderBookMoveSection(book, sectionId, offset) {
 
 function openBinderBookSection(runtime, section, bookId) {
   if (!section.available || runtime.binder.locked) return;
+  if (runtime.binderHost?.openSection) return runtime.binderHost.openSection(section, bookId);
   if (runtime.binder.bookOverviewId !== bookId) openBinderBook(runtime, bookId, section.id);
   else jumpToBinderBookPage(runtime, section.id);
 }
@@ -4337,6 +4953,7 @@ function matchingBinderBookScan(runtime, progress) {
     if (progress.studio_scan_scope === "passage") fields.studio_document_revisions = {[section.document_id]: section.revision};
   }
   return fields.studio_book_id === progress.studio_book_id &&
+    JSON.stringify(fields.studio_book_scope || null) === JSON.stringify(progress.studio_book_scope || null) &&
     fields.studio_book_revision === progress.studio_book_revision &&
     Object.keys(fields.studio_document_revisions).length === Object.keys(progress.studio_document_revisions || {}).length &&
     Object.entries(fields.studio_document_revisions).every(([id, version]) => progress.studio_document_revisions[id] === version);
@@ -4373,6 +4990,7 @@ function scanBinderBook(runtime, scope, live = false) {
     runtime.lastScan = signature; runtime.lastSearchScope = scope; runtime.hasSearched = true;
     selectTab(runtime, "suggestions");
     if (["scan", "scan-deeper"].includes(runtime.queued?.type)) runtime.queued = null;
+    if (typeof beginWritingScanFeedback === "function") beginWritingScanFeedback(runtime, scope);
     send(runtime, "scan", {query, scope, search_kind: runtime.searchKind, ...source, ...settings,
       ...(runtime.asyncSearch ? {background_search: true} : {})});
     paintResults(runtime);
@@ -4388,25 +5006,35 @@ function binderBookStatus(runtime, text, error = false) {
   runtime.binder.bookStatus.textContent = text;
   runtime.binder.bookStatus.toggleAttribute("data-error", error);
 }
-function markBinderBookChanged(runtime, body = null) {
+function markBinderBookChanged(runtime, body = null, {typing = false, textOnly = false, textBlock = null} = {}) {
   const binder = runtime.binder;
   if (!binder?.bookOverviewId) return;
   const activeBook = binder.contents.booksById.get(binder.bookOverviewId);
   if (typeof sharedBinderBookEditable === "function" && !sharedBinderBookEditable(activeBook)) return;
   if (binder.bookEditRevision == null) binder.bookEditRevision = activeBook?.revision;
   if (body?.dataset.bookSection) {
-    if (!binder.bookComposing && typeof normalizeBlocks === "function") normalizeBlocks(body);
-    if (typeof preserveWritingParagraphStyles === "function") {
+    const section = activeBook?.sections.find(row => row.id === body.dataset.bookSection);
+    if (typeof captureWritingChapterRecovery === "function") captureWritingChapterRecovery(runtime, activeBook, section, body, textBlock);
+    if (!textOnly && !binder.bookComposing && typeof normalizeBlocks === "function") normalizeBlocks(body);
+    if (!textOnly && typeof preserveWritingParagraphStyles === "function") {
       preserveWritingParagraphStyles(Object.assign(Object.create(runtime), {paper: body}));
     }
-    const section = binder.contents.booksById.get(binder.bookOverviewId)?.sections.find(row => row.id === body.dataset.bookSection);
     if (section && !binder.bookDirty.has(section.id)) binder.bookDirty.set(section.id, {revision: body.bookBodyVersion ?? section.revision});
   } else binder.bookMetaDirty = true;
   binderBookStatus(runtime, "Unsaved");
   if (typeof journalSharedBinderBook === "function") journalSharedBinderBook(runtime);
   if (typeof resumeSharedBinderBook === "function") resumeSharedBinderBook(runtime);
-  if (runtime.anchor && typeof paintAnchor === "function") paintAnchor(runtime);
-  if (typeof paintOutline === "function") paintOutline(runtime);
+  clearTimeout(binder.bookPaintTimer);
+  binder.bookPaintTimer = 0;
+  const bookId = binder.bookOverviewId;
+  const paint = () => {
+    binder.bookPaintTimer = 0;
+    if (binder.bookOverviewId !== bookId) return;
+    if (runtime.anchor && typeof paintAnchor === "function") paintAnchor(runtime);
+    if (typeof paintOutline === "function") paintOutline(runtime);
+  };
+  if (typing) binder.bookPaintTimer = setTimeout(paint, 180);
+  else paint();
   if (typeof refreshBookPagination === "function") refreshBookPagination(runtime);
   clearTimeout(binder.bookSaveTimer);
   binder.bookSaveTimer = setTimeout(() => {
@@ -4420,6 +5048,12 @@ function captureBinderBook(runtime) {
   const title = binder.bookFields?.title?.textContent.trim() || book.title;
   const author = binder.bookFields?.author?.textContent.trim() || "";
   const layout = {...binderBookLayout(book), ...binder.bookLayoutDraft};
+  const subtitle = binder.bookFields?.subtitle?.textContent.trim();
+  // Empty subtitles are omitted at rest. Retain an explicit clear through the
+  // save acknowledgement so the same edit does not get queued twice.
+  if (subtitle !== undefined && (subtitle || layout.subtitle || Object.hasOwn(binder.bookSent?.layout || {}, "subtitle"))) {
+    layout.subtitle = subtitle;
+  }
   if (binder.bookFields?.contents) layout.contents_title = binder.bookFields.contents.textContent.trim() || "Contents";
   for (const section of book.sections) {
     const body = binder.bookBodies.get(section.id);
@@ -4457,6 +5091,40 @@ function flushBinderBook(runtime, resume = null) {
   send(runtime, "binder", {operation: "book-save", ...snapshot});
   return true;
 }
+
+function holdBinderBookNavigation(runtime, resume) {
+  const binder = runtime.binder;
+  if (binder.bookSaveError) {
+    if (!binder.bookSaveRetryable) {
+      binder.bookNotice?.scrollIntoView?.({block: "nearest"});
+      return true;
+    }
+    // Only a fresh user gesture retries an interrupted write. Keep the Book
+    // and chapter revisions captured when these edits began.
+    binder.bookSaveError = false;
+    binder.bookSaveRetryable = false;
+    binder.bookNotice.hidden = true;
+  }
+  const saving = flushBinderBook(runtime);
+  if (!saving && !runtime.pending && !runtime.queued && !binder.bookResume) return false;
+  // A tab click and an editing command can both be waiting for the same save.
+  // The editing command owns bookResume and must finish before the tab leaves.
+  binder.bookTabNavigation = resume;
+  return true;
+}
+
+function finishBinderBookNavigation(runtime) {
+  const binder = runtime.binder, resume = binder.bookTabNavigation;
+  if (!resume) return;
+  if (binder.bookSaveError || !binder.bookOverviewId || !runtime.root.isConnected) {
+    binder.bookTabNavigation = null;
+    return;
+  }
+  if (runtime.pending || runtime.queued || binder.bookResume || flushBinderBook(runtime)) return;
+  binder.bookTabNavigation = null;
+  resume();
+}
+
 function acknowledgeBinderBook(runtime, ack) {
   const binder = runtime.binder;
   if (!binder.bookOverviewId) return;
@@ -4467,6 +5135,7 @@ function acknowledgeBinderBook(runtime, ack) {
   if ((ack?.error || ack?.binder_error) && binder.bookSent) {
     binder.bookSent = null;
     binder.bookSaveError = true;
+    binder.bookSaveRetryable = ack.binder_save_retryable === true;
     binderBookStatus(runtime, "Could not save", true);
     return;
   }
@@ -4495,9 +5164,7 @@ function acknowledgeBinderBook(runtime, ack) {
   if (saved.book) binder.bookPreviewRequest = binderBookVersions(saved.book);
   if (!binder.bookMetaDirty) binder.bookLayoutDraft = null;
   if (saved.book) binder.contents.booksById.set(saved.book.id, saved.book);
-  if (ack.binder_book_outline) binder.bookFocusAfterPaint = {
-    section: saved.section_id, block: saved.block_id, contents: binder.bookOutlineInContents,
-  };
+  if (ack.binder_book_outline) finishBinderBookOutline(runtime, saved);
   if (saved.removed_section_id && (!ack.binder_book_organized ||
       [saved.source_book_id, saved.destination_book_id].includes(binder.bookOverviewId))) binder.bookFocusAfterPaint = {
     section: saved.focus_section_id || "", contents: true, collapse: true,
@@ -4510,16 +5177,25 @@ function acknowledgeBinderBook(runtime, ack) {
 }
 
 function jumpToBinderBookPage(runtime, identity, blockId = "") {
-  const {binder, a4: {well}} = runtime;
+  if (runtime.binderHost?.jumpToPage) return runtime.binderHost.jumpToPage(identity, blockId);
+  if (runtime.bookModePosition?.bookId === runtime.binder?.bookOverviewId) return;
+  const {binder} = runtime;
   const page = binder.bookPages?.get(identity);
   if (!page) return;
+  setWritingBinderBookPosition(runtime, binder.bookOverviewId, identity);
   refreshBinderBookContents(runtime);
   const source = binder.bookBodies?.get(identity);
   const target = blockId ? [...(source?.querySelectorAll("[data-block-id]") || [])].find(node => node.dataset.blockId === blockId) :
     binder.bookTitles?.get(identity) || page.querySelector("[data-book-heading]");
-  const top = well.scrollTop + (target || page).getBoundingClientRect().top - well.getBoundingClientRect().top - 22;
-  well.scrollTo(0, identity === "title" ? 0 : Math.max(0, top));
+  scrollBinderBookField(runtime, target || page, {top: identity === "title"});
   target?.focus({preventScroll: true});
+}
+function scrollBinderBookField(runtime, field, {nearest = false, top = false} = {}) {
+  const {well} = runtime.a4;
+  const bounds = field.getBoundingClientRect(), frame = well.getBoundingClientRect();
+  if (nearest && bounds.top >= frame.top + 22 && bounds.bottom <= frame.bottom - 22) return;
+  const offset = nearest && bounds.top >= frame.top + 22 ? bounds.bottom - frame.bottom + 22 : bounds.top - frame.top - 22;
+  well.scrollTo(well.scrollLeft, top ? 0 : Math.max(0, well.scrollTop + offset));
 }
 function binderBookSheet(kind, heading, caption) {
   const sheet = element("section", undefined, `binder-book-sheet binder-book-${kind}`);
@@ -4529,30 +5205,84 @@ function binderBookSheet(kind, heading, caption) {
   sheet.append(title);
   return {sheet, title};
 }
-function inlineBinderBookField(runtime, field, label, changed, {multiline = false} = {}) {
+function inlineBinderBookField(runtime, field, label, changed, {multiline = false, onEnter = null} = {}) {
   field.contentEditable = multiline ? "true" : "plaintext-only";
   field.setAttribute("contenteditable", field.contentEditable);
   field.setAttribute("role", "textbox"); field.setAttribute("aria-label", label);
   field.setAttribute("aria-multiline", String(multiline)); field.spellcheck = true;
   field.addEventListener("compositionstart", () => { runtime.binder.bookComposing = true; });
   field.addEventListener("compositionend", () => { runtime.binder.bookComposing = false; changed(); });
-  field.addEventListener("input", changed);
-  field.addEventListener("focusout", () => { if (!runtime.binder.bookComposing) flushBinderBook(runtime); });
-  if (!multiline) field.addEventListener("keydown", event => {
-    if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Enter") { event.preventDefault(); field.blur?.(); flushBinderBook(runtime); }
+  let nativeNode = null, nativeRecords = [];
+  const observer = multiline && typeof MutationObserver === "function" ?
+    new MutationObserver(records => { nativeRecords.push(...records); }) : null;
+  if (observer) {
+    field.addEventListener("beforeinput", event => {
+      observer.disconnect(); nativeNode = null; nativeRecords = [];
+      if (event.defaultPrevented || event.isComposing || runtime.binder.bookComposing ||
+          !["insertText", "deleteContentBackward", "deleteContentForward"].includes(event.inputType)) return;
+      const range = typeof writingSelectionRange === "function" && writingSelectionRange(field);
+      if (!range?.collapsed || range.startContainer.nodeType !== 3) return;
+      nativeNode = range.startContainer;
+      observer.observe(field, {characterData: true, childList: true, attributes: true, subtree: true});
+    });
+    runtime.controller?.signal.addEventListener("abort", () => observer.disconnect(), {once: true});
+  }
+  field.addEventListener("input", event => {
+    const records = observer ? nativeRecords.concat(observer.takeRecords()) : [];
+    observer?.disconnect();
+    const textOnly = Boolean(nativeNode && records.length &&
+      records.every(record => record.type === "characterData" && record.target === nativeNode));
+    const textBlock = textOnly && typeof topBlock === "function" ? topBlock(field, nativeNode) : null;
+    nativeNode = null; nativeRecords = [];
+    changed(event, {textOnly, textBlock, typing: Boolean(multiline && event.inputType && !event.isComposing)});
   });
+  field.addEventListener("focusout", () => { if (!runtime.binder.bookComposing) flushBinderBook(runtime); });
+  if (!multiline) {
+    const enter = event => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          runtime.binder.bookComposing || event.cancelable === false) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (!onEnter?.()) field.blur?.();
+      flushBinderBook(runtime);
+    };
+    field.addEventListener("keydown", event => { if (event.key === "Enter") enter(event); });
+    if (onEnter) field.addEventListener("beforeinput", event => {
+      if (["insertParagraph", "insertLineBreak"].includes(event.inputType)) enter(event);
+    });
+  }
   return field;
+}
+function paintBinderBookSubtitle(field, subtitle) {
+  if (field.textContent.trim() !== subtitle) field.textContent = subtitle;
+  field.toggleAttribute("data-empty", !subtitle);
 }
 function binderBookCover(runtime, book) {
   const {sheet, title} = binderBookSheet("cover", book.title);
   title.className = "binder-book-title";
-  inlineBinderBookField(runtime, title, "Book title", () => markBinderBookChanged(runtime));
+  title.setAttribute("aria-description", "Press Enter to edit the optional subtitle.");
+  const subtitle = element("p", "", "binder-book-subtitle");
+  subtitle.setAttribute("aria-placeholder", "Subtitle");
+  paintBinderBookSubtitle(subtitle, binderBookLayout(book).subtitle || "");
   const author = element("p", book.author || "", "binder-book-author");
   author.dataset.placeholder = "Author";
+  const enterField = field => () => {
+    if (runtime.binder.locked || field.contentEditable !== "plaintext-only") return false;
+    focusBinderBookField(field, {collapse: true});
+    scrollBinderBookField(runtime, field, {nearest: true});
+    return true;
+  };
+  inlineBinderBookField(runtime, title, "Book title", () => markBinderBookChanged(runtime), {onEnter: enterField(subtitle)});
+  inlineBinderBookField(runtime, subtitle, "Book subtitle", () => {
+    subtitle.toggleAttribute("data-empty", !subtitle.textContent.trim());
+    markBinderBookChanged(runtime);
+  }, {onEnter: enterField(author)});
+  const syncLayout = () => { if (typeof refreshBookPagination === "function") refreshBookPagination(runtime); };
+  subtitle.addEventListener("focusin", syncLayout);
+  subtitle.addEventListener("focusout", syncLayout);
   inlineBinderBookField(runtime, author, "Book author", () => markBinderBookChanged(runtime));
-  sheet.append(author);
-  runtime.binder.bookFields = {title, author};
+  sheet.append(subtitle, author);
+  runtime.binder.bookFields = {title, subtitle, author};
   return sheet;
 }
 function binderBookVersions(book) {
@@ -4604,16 +5334,29 @@ function paintBinderBookBodies(runtime, book) {
     paintCitations();
   }
 }
-function createBinderBookOutline(runtime, kind, afterSection = "", title = "", inContents = false) {
+function createBinderBookOutline(runtime, kind, afterSection = "", title = "", options = {}) {
   const binder = runtime.binder, bookId = binder.bookOverviewId;
-  if (!bookId) return;
-  if (flushBinderBook(runtime, () => createBinderBookOutline(runtime, kind, afterSection, title, inContents))) return;
-  const book = binder.contents.booksById.get(bookId), section = book.sections.find(row => row.id === afterSection);
-  binder.bookOutlineInContents = inContents;
+  const book = binder.contents.booksById.get(bookId);
+  if (!book || binder.locked || options.entry && binder.bookOutlineRequest?.entry === options.entry) return;
+  if (flushBinderBook(runtime, () => {
+    if (binder.bookOverviewId === bookId) createBinderBookOutline(runtime, kind, afterSection, title, options);
+  })) return;
+  if (typeof sharedBinderBookActionAllowed === "function" && !sharedBinderBookActionAllowed(book, "book-outline")) return;
+  const section = book.sections.find(row => row.id === afterSection);
+  binder.bookOutlineRequest = {...options, title};
   binderBookAction(runtime, bookId, "book-outline", {
     entry_kind: kind, entry_title: title || (kind === "part" ? "Untitled part" : kind === "heading" ? "Untitled heading" : "Untitled chapter"),
-    after_section_id: afterSection, ...(kind === "heading" && section ? {document_revision: section.revision} : {}),
+    after_section_id: afterSection, ...(options.parent ? {parent_section_id: options.parent} : {}),
+    ...(kind === "heading" && section ? {document_revision: section.revision} : {}),
   });
+}
+function finishBinderBookOutline(runtime, saved) {
+  const binder = runtime.binder, request = binder.bookOutlineRequest;
+  binder.bookOutlineRequest = null;
+  if (!saved?.section_id || !request) return;
+  if (request.entry?.textContent.trim() === request.title) request.entry.textContent = "";
+  binder.bookFocusAfterPaint = {section: saved.section_id, block: saved.block_id,
+    contents: request.contents, collapse: request.contents && Boolean(request.title)};
 }
 function binderBookContentsRow(runtime, section, title, block = null, outlineRow = null) {
   const binder = runtime.binder;
@@ -4658,9 +5401,10 @@ function binderBookContentsRow(runtime, section, title, block = null, outlineRow
       });
     } else if (event.key === "Enter") {
       event.preventDefault();
-      createBinderBookOutline(runtime, block ? "heading" : "chapter", section.id, "", true);
+      if (!event.repeat) createBinderBookOutline(runtime, block ? "heading" : "chapter", section.id, "", {contents: true});
     } else if (event.key === "Tab" && !event.shiftKey && section.kind === "chapter") {
-      event.preventDefault(); createBinderBookOutline(runtime, "heading", section.id, "", true);
+      event.preventDefault();
+      if (!event.repeat) createBinderBookOutline(runtime, "heading", section.id, "", {contents: true});
     } else if (event.key === "Tab" && event.shiftKey && block) {
       event.preventDefault(); binder.bookOutlineFields?.get(section.id)?.focus({preventScroll: true});
     }
@@ -4713,30 +5457,35 @@ function refreshBinderBookContents(runtime, force = false) {
         }));
     }
   }
-  const final = element("li", undefined, "binder-book-page binder-book-next-entry");
+  binder.bookNextEntry ||= binderBookNextContentsEntry(runtime);
+  rows.push(binder.bookNextEntry);
+  binder.bookContentsList.replaceChildren(...rows);
+  if (typeof refreshBookPagination === "function") refreshBookPagination(runtime);
+}
+function binderBookNextContentsEntry(runtime) {
+  const binder = runtime.binder;
+  const row = element("li", undefined, "binder-book-page binder-book-next-entry");
   const entry = element("span", "", "binder-book-contents-title");
   entry.dataset.placeholder = "Next chapter…";
   entry.contentEditable = "plaintext-only"; entry.setAttribute("contenteditable", "plaintext-only");
   entry.setAttribute("role", "textbox"); entry.setAttribute("aria-label", "Add a chapter to the contents");
-  const commit = (kind = "chapter") => {
-    if (entry.dataset.pending === "true") return;
-    const text = entry.textContent.trim();
-    entry.dataset.pending = "true";
-    createBinderBookOutline(runtime, kind, binderBookLastBody(book)?.id || "", text, true);
+  const commit = () => {
+    const book = binder.contents.booksById.get(binder.bookOverviewId);
+    if (!book || binder.bookComposing) return;
+    createBinderBookOutline(runtime, "chapter", binderBookLastBody(book)?.id || "", entry.textContent.trim(), {contents: true, entry});
   };
   entry.addEventListener("keydown", event => {
     if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Enter") { event.preventDefault(); commit(); }
-    else if (event.key === "Tab" && !event.shiftKey && binderBookLastBody(book)?.kind === "chapter") {
-      event.preventDefault(); commit("heading");
-    }
+    if (event.key === "Enter") { event.preventDefault(); if (!event.repeat) commit(); }
   });
-  entry.addEventListener("focusout", () => { if (entry.textContent.trim()) commit(); });
-  final.append(entry); rows.push(final);
-  binder.bookContentsList.replaceChildren(...rows);
-  if (typeof refreshBookPagination === "function") refreshBookPagination(runtime);
+  const add = makeButton("+", commit);
+  add.className = "binder-book-contents-jump";
+  add.title = "Create chapter"; add.setAttribute("aria-label", add.title);
+  row.append(entry, add);
+  return row;
 }
 function withBinderBook(runtime, bookId, action) {
+  if (runtime.binderHost?.withBook) return runtime.binderHost.withBook(bookId, action);
   const binder = runtime.binder;
   if (binder.bookOverviewId !== bookId) {
     if (flushBinderBook(runtime, () => withBinderBook(runtime, bookId, action))) return;
@@ -4789,6 +5538,8 @@ function binderBookMenu(runtime, book, section = null) {
       if (binderBookMoveSection(book, section.id, -1)) action("Move earlier", () => move(-1));
       if (binderBookMoveSection(book, section.id, 1)) action("Move later", () => move(1));
       if (["chapter", "part", "subheading"].includes(section.kind)) action("Add chapter after", () => createBinderBookOutline(runtime, "chapter", section.id));
+      if (["chapter", "subheading"].includes(section.kind)) action("New draft in chapter", () =>
+        createBinderBookOutline(runtime, "chapter", "", "Untitled draft", {parent: section.id}));
       action("Remove from book", () => binderBookAction(runtime, book.id, "book-remove-section", {section_id: section.id}));
     } else {
       action("Add chapter", () => createBinderBookOutline(runtime, "chapter", binderBookLastBody(book)?.id || ""));
@@ -4860,7 +5611,24 @@ function paintBinderBookTools(runtime, book) {
   binder.bookTools = tools;
   binder.panel.insertBefore(tools, binder.tree);
 }
+function reconcileBinderBookSheets(container, wanted, nested = false) {
+  const current = [...container.children].filter(node => !nested || node.dataset.bookSectionHost);
+  const available = new Set(wanted);
+  for (const sheet of current) if (!available.has(sheet)) sheet.remove();
+  const nextSheet = node => {
+    while (node && !available.has(node)) node = node.nextElementSibling;
+    return node;
+  };
+  let next = current.find(sheet => available.has(sheet));
+  for (const sheet of wanted) {
+    if (next === sheet) next = nextSheet(sheet.nextElementSibling);
+    else if (next) container.insertBefore(sheet, next);
+    else container.append(sheet);
+  }
+}
+
 function paintBinderBook(runtime) {
+  if (runtime.binderHost?.paintBook) return runtime.binderHost.paintBook();
   const binder = runtime.binder;
   if (!binder.bookOverviewId) return;
   const book = binder.contents.booksById.get(binder.bookOverviewId);
@@ -4869,6 +5637,9 @@ function paintBinderBook(runtime) {
   binder.bookDirty ||= new Map();
   requestBinderBookPreview(runtime, book);
   const layout = {...binderBookLayout(book), ...binder.bookLayoutDraft};
+  if (!binder.bookMetaDirty && binder.bookFields?.subtitle) {
+    paintBinderBookSubtitle(binder.bookFields.subtitle, layout.subtitle || "");
+  }
   const signature = JSON.stringify([book.id, layout.title_page, layout.contents_page,
     book.sections.map(({id, kind, parent_section_id, parent_part_id, heading_level}) => [id, kind, parent_section_id || parent_part_id, heading_level])]);
   if (signature === binder.bookViewSignature) {
@@ -4926,7 +5697,13 @@ function paintBinderBook(runtime) {
       title.replaceWith(replacement); title = replacement; changedTitle = true;
     }
     if (!existingSheet && nested) sheet.append(title);
-    sheet.className = nested ? "binder-book-nested-section" : `binder-book-sheet binder-book-${section.kind === "part" ? "part" : "chapter"}`;
+    if (nested && sheet.classList.contains("book-paginated-sheet") && typeof clearBookPaginationSheet === "function") {
+      clearBookPaginationSheet(sheet);
+    }
+    sheet.classList.toggle("binder-book-nested-section", nested);
+    sheet.classList.toggle("binder-book-sheet", !nested);
+    sheet.classList.toggle("binder-book-part", !nested && section.kind === "part");
+    sheet.classList.toggle("binder-book-chapter", !nested && section.kind !== "part");
     sheet.dataset.bookSectionHost = section.id;
     title.dataset.bookHeading = "";
     title.classList.toggle("binder-book-nested-title", nested);
@@ -4940,14 +5717,24 @@ function paintBinderBook(runtime) {
     title.dataset.bookSectionTitle = section.id;
     if (section.kind === "part") title.dataset.placeholder = "Part title (optional)"; else delete title.dataset.placeholder;
     const body = existingBody || element("div", undefined, "binder-book-chapter-text"); body.dataset.bookSection = section.id;
-    if (!existingBody || changedTitle) inlineBinderBookField(runtime, title, `${binderBookPartTypes[section.kind]} title`, () => markBinderBookChanged(runtime, body));
+    if (!existingBody || changedTitle) inlineBinderBookField(runtime, title, `${binderBookPartTypes[section.kind]} title`,
+      () => markBinderBookChanged(runtime, body), {onEnter: () => {
+        if (body.contentEditable !== "true" || !body.bookLoaded) return false;
+        const firstBlock = body.firstElementChild || body;
+        focusBinderBookField(firstBlock, {host: body, collapse: true, start: true});
+        scrollBinderBookField(runtime, firstBlock, {nearest: true});
+        return true;
+      }});
     if (!existingBody) {
-    inlineBinderBookField(runtime, body, `Text of ${section.title}`, () => markBinderBookChanged(runtime, body), {multiline: true});
-    const rememberBookPassage = () => {
+    inlineBinderBookField(runtime, body, `Text of ${section.title}`, (_, options) => markBinderBookChanged(runtime, body, options), {multiline: true});
+    const rememberBookPassage = event => {
       binder.activeBookBody = body;
+      if (event?.type === "focusin" && typeof updateWritingBrowserRecoveryButton === "function") {
+        updateWritingBrowserRecoveryButton(runtime);
+      }
       const range = typeof writingSelectionRange === "function" && writingSelectionRange(body);
       if (range && body.contains(range.commonAncestorContainer)) binder.bookRange = range.cloneRange();
-      if (runtime.anchor && typeof paintAnchor === "function") paintAnchor(runtime);
+      if (!(event?.type === "keyup" && binder.bookPaintTimer) && runtime.anchor && typeof paintAnchor === "function") paintAnchor(runtime);
     };
     body.addEventListener("focusin", rememberBookPassage);
     body.addEventListener("keydown", event => {
@@ -4978,23 +5765,19 @@ function paintBinderBook(runtime) {
   for (const [identity, sheet] of priorPages || []) if (!sheets.has(identity)) sheet.remove?.();
   const tree = binderBookSectionTree(book), pages = [];
   for (const [identity, sheet] of sheets) {
-    if (tree.rows.get(identity)?.kind === "subheading") sheet.remove?.();
-    else pages.push(sheet);
+    const section = tree.rows.get(identity);
+    if (section) reconcileBinderBookSheets(sheet, (tree.children.get(identity) || [])
+      .filter(child => child.kind === "subheading").map(child => sheets.get(child.id)), true);
+    if (section?.kind !== "subheading" || !sheets.has(tree.parents.get(identity))) pages.push(sheet);
   }
-  for (const section of book.sections) {
-    if (section.kind !== "subheading") continue;
-    const host = sheets.get(tree.parents.get(section.id));
-    if (host) host.append(sheets.get(section.id));
-    else pages.push(sheets.get(section.id));
-  }
-  binder.readingText.replaceChildren(...pages);
+  reconcileBinderBookSheets(binder.readingText, pages);
   paintBinderBookTools(runtime, book);
   paintBinderBookBodies(runtime, book);
   if (typeof finishBinderBookQuotePaste === "function") finishBinderBookQuotePaste(runtime);
   refreshBinderBookContents(runtime, Boolean(binder.bookFocusAfterPaint));
   if (typeof refreshBookPagination === "function") refreshBookPagination(runtime);
-  if (scroll) runtime.a4.well.scrollTo(0, scroll);
-  if (active?.isConnected && binder.reading.contains(active)) {
+  if (!binder.bookFocusAfterPaint && active?.isConnected && binder.reading.contains(active) &&
+      binder.reading.getRootNode().activeElement !== active) {
     active.focus({preventScroll: true});
     if (caret?.start.isConnected && caret.end.isConnected && active.ownerDocument.createRange) {
       const restored = active.ownerDocument.createRange();
@@ -5003,6 +5786,7 @@ function paintBinderBook(runtime) {
       selection?.removeAllRanges(); selection?.addRange(restored);
     }
   }
+  if (!binder.bookFocusAfterPaint && runtime.a4.well.scrollTop !== scroll) runtime.a4.well.scrollTop = scroll;
   focusBinderBookOutline(runtime);
   runtime.documentZoom?.refreshSurface();
   if (typeof paintOutline === "function") paintOutline(runtime);
@@ -5013,21 +5797,28 @@ function paintBinderBook(runtime) {
 function focusBinderBookOutline(runtime) {
   const binder = runtime.binder, focus = binder.bookFocusAfterPaint;
   if (!focus) return;
-  binder.bookFocusAfterPaint = null;
   const field = focus.contents ? (focus.block ? [...binder.bookContentsList.querySelectorAll("[data-book-outline-block]")].find(node =>
     node.dataset.bookOutlineBlock === focus.block && (focus.headingIndex == null || Number(node.dataset.bookOutlineIndex) === focus.headingIndex)) :
     binder.bookOutlineFields.get(focus.section) || (focus.collapse ? binder.bookContentsList.querySelector('[aria-label="Add a chapter to the contents"]') : null)) :
     (focus.block ? [...(binder.bookBodies.get(focus.section)?.querySelectorAll("[data-block-id]") || [])].find(node => node.dataset.blockId === focus.block) : binder.bookTitles.get(focus.section));
-  if (focus.block && !focus.contents) field?.closest?.(".binder-book-chapter-text")?.focus({preventScroll: true});
-  field?.focus({preventScroll: true});
-  if (field && field.ownerDocument.createRange) {
+  binder.bookFocusAfterPaint = null;
+  if (!field) return;
+  if (typeof refreshBookPagination === "function") refreshBookPagination(runtime, true);
+  focusBinderBookField(field, {collapse: focus.collapse,
+    host: focus.block && !focus.contents ? binder.bookBodies.get(focus.section) : field});
+  scrollBinderBookField(runtime, field, {nearest: focus.contents});
+  setWritingBinderBookPosition(runtime, binder.bookOverviewId, focus.contents ? "contents" : focus.section);
+}
+
+function focusBinderBookField(field, {collapse = false, start = false, host = field} = {}) {
+  host.focus({preventScroll: true});
+  if (field.ownerDocument.createRange) {
     const range = field.ownerDocument.createRange();
     range.selectNodeContents(field);
-    if (focus.collapse) range.collapse(false);
+    if (collapse) range.collapse(start);
     const selection = field.getRootNode().getSelection?.() || field.ownerDocument.getSelection?.();
     selection?.removeAllRanges(); selection?.addRange(range);
   }
-  if (!focus.contents) jumpToBinderBookPage(runtime, focus.section, focus.block);
 }
 
 function setWritingBinderDraft(runtime, id, included) {
@@ -5089,6 +5880,7 @@ function lockWritingBinder(runtime, locked) {
   for (const button of binder.panel.querySelectorAll("[data-binder-draft], [data-binder-file-action]")) {
     button.disabled = locked;
   }
+  for (const row of binder.panel.querySelectorAll("[data-binder-drag-draft]")) row.draggable = !locked;
   for (const checkbox of binder.tree.querySelectorAll("[data-binder-include]")) {
     checkbox.disabled = locked || (!checkbox.checked && binder.order.length >= writingBinderLimit);
   }
@@ -5096,7 +5888,45 @@ function lockWritingBinder(runtime, locked) {
   if (typeof applySharedBinderBookAccess === "function") applySharedBinderBookAccess(runtime, book);
 }
 
-function paintWritingBinder(runtime, documents, folders, trashed = [], acknowledgement, archived = [], books = [], initialBook = "", editingBook = null) {
+function binderTreeRows(tree) {
+  return Array.from(tree.querySelectorAll("[data-binder-drag-folder], [data-binder-draft], [data-binder-open-book]"), row => {
+    const {binderDragFolder, binderDraft, binderOpenBook, binderOpenSection} = row.dataset;
+    return [JSON.stringify([binderDragFolder, binderDraft, binderOpenBook, binderOpenSection]), row];
+  });
+}
+
+function captureWritingBinderTrashPosition(runtime, trashed) {
+  const {binder} = runtime;
+  if (!binder || binder.panel.hidden || !binder.trashed || !trashed.length) return null;
+  const previous = new Set(binder.trashed.map(item => item.id));
+  if (trashed.every(item => previous.has(item.id))) return null;
+  const {tree} = binder;
+  const scrollTop = tree.scrollTop;
+  const anchors = [];
+  if (scrollTop > 0) {
+    const bounds = tree.getBoundingClientRect();
+    for (const [key, row] of binderTreeRows(tree)) {
+      const rect = row.getBoundingClientRect();
+      if (rect.height && rect.bottom > bounds.top && rect.top < bounds.bottom) anchors.push([key, rect.top - bounds.top]);
+    }
+  }
+  return {scrollTop, anchors};
+}
+
+function restoreWritingBinderTrashPosition(tree, {scrollTop, anchors}) {
+  const rows = new Map(anchors.length ? binderTreeRows(tree) : []);
+  const top = tree.getBoundingClientRect().top;
+  for (const [key, offset] of anchors) {
+    const rect = rows.get(key)?.getBoundingClientRect();
+    if (!rect?.height) continue;
+    tree.scrollTop += rect.top - top - offset;
+    return;
+  }
+  tree.scrollTop = scrollTop;
+}
+
+function paintWritingBinder(runtime, documents, folders, trashed = [], acknowledgement, archived = [], books = [], initialBook = "", editingBook = null,
+  trashPosition = captureWritingBinderTrashPosition(runtime, trashed)) {
   const binder = runtime.binder;
   if (!binder) return;
   const ack = runtime.acknowledgedType === "binder" ||
@@ -5165,6 +5995,8 @@ function paintWritingBinder(runtime, documents, folders, trashed = [], acknowled
     }
   }
   paintBinderBook(runtime);
+  // Book acknowledgements may schedule a follow-up save or a queued command.
+  if (binder.bookTabNavigation) queueMicrotask(() => finishBinderBookNavigation(runtime));
   if (!runtime.pending && !binder.bookSent && (binder.bookDirty?.size || binder.bookMetaDirty)) {
     queueMicrotask(() => { if (!runtime.pending) flushBinderBook(runtime); });
   }
@@ -5180,7 +6012,7 @@ function paintWritingBinder(runtime, documents, folders, trashed = [], acknowled
     if (binder.bookOverviewId && binder.bookSaveError) {
       const recover = element("span", "Your changes are kept here. ", "binder-book-recovery");
       const copy = makeButton("Copy unsaved text", () => {
-        const text = [binder.bookFields.title?.textContent, binder.bookFields.author?.textContent,
+        const text = [binder.bookFields.title?.textContent, binder.bookFields.subtitle?.textContent, binder.bookFields.author?.textContent,
           ...[...binder.bookPages.entries()].filter(([key]) => !["title", "contents"].includes(key)).map(([, sheet]) => sheet.textContent)].filter(Boolean).join("\n\n");
         globalThis.navigator?.clipboard?.writeText(text).then(() => { copy.textContent = "Copied"; }).catch(() => { copy.textContent = "Select the text to copy"; });
       });
@@ -5190,6 +6022,7 @@ function paintWritingBinder(runtime, documents, folders, trashed = [], acknowled
         binder.bookSaveError = false; binder.bookEditRevision = null; binder.bookResume = null;
         binder.bookPreview = null; binder.bookPreviewRequest = null;
         binder.bookCover = null; binder.bookContentsSheet = null; binder.bookViewSignature = null;
+        binder.bookNextEntry = null; binder.bookOutlineRequest = null; binder.bookFocusAfterPaint = null;
         binder.bookPages = new Map(); binder.bookBodies = new Map(); binder.bookTitles = new Map(); binder.bookFields = {};
         binder.bookCitations = new Map(); binder.chapterSelection = null; binder.chapterHistory = null;
         binder.bookLayoutDraft = null; notice.hidden = true; paintBinderBook(runtime);
@@ -5206,31 +6039,42 @@ function paintWritingBinder(runtime, documents, folders, trashed = [], acknowled
     binder.bookNotice.setAttribute("data-success", "");
     binder.bookNotice.hidden = false;
   }
-  const fileShape = documents.map(({id, title, folder_id, first_draft, shared, offline, can_unshare, return_pending, hidden_by_container}) =>
-    [id, title, folder_id, first_draft, shared, offline, can_unshare, return_pending, hidden_by_container])
+  const fileShape = documents.map(({id, title, title_preview, folder_id, first_draft, shared, offline, can_unshare, return_pending, hidden_by_container}) =>
+    [id, title, title_preview, folder_id, first_draft, shared, offline, can_unshare, return_pending, hidden_by_container])
     .sort(([left], [right]) => left.localeCompare(right));
   const bookShape = books.map(({id, title, folder_id, sections, layout}) => [id, title, folder_id, layout,
     sections.map(({id, title, kind, available, parent_section_id, parent_part_id, heading_level}) =>
       [id, title, kind, available, parent_section_id || parent_part_id, heading_level])]);
-  const signature = JSON.stringify([fileShape, bookShape, folders, trashed, archived, runtime.selectedDraftId || runtime.docId]);
-  if (signature === binder.signature && !ack?.binder_folder) return;
+  const signature = JSON.stringify([fileShape, bookShape, folders, trashed, archived,
+    runtime.selectedDraftId || runtime.docId, binder.editingBook, runtime.readerBinderBookId]);
+  const moved = new Set(ack?.binder_selection_moved || []);
+  if (signature === binder.signature && !ack?.binder_folder && !moved.size) return;
   binder.signature = signature;
   binder.trashed = trashed;
   binder.archived = archived;
-  binder.order = binder.order.filter(id => binder.contents.byId.has(id) && !binder.contents.byId.get(id).shared && !binder.contents.byId.get(id).first_draft && !binder.contents.byId.get(id).hidden_by_container);
+  binder.order = binder.order.filter(id => {
+    const draft = binder.contents.byId.get(id);
+    return draft && !moved.has(id) && !binder.contents.bookDocuments.has(id) &&
+      !draft.shared && !draft.first_draft && !draft.hidden_by_container;
+  });
   if (binder.panel.hidden) {
     reportWritingBinderSelection(runtime);
     return;
   }
-  renderWritingBinderTree(runtime);
+  renderWritingBinderTree(runtime, Boolean(trashPosition));
   renderWritingBinderTrash(runtime);
-  renderWritingBinderArchive(runtime);
-  renderWritingBinderFirstDrafts(runtime);
   renderWritingBinderSelection(runtime);
+  if (trashPosition) restoreWritingBinderTrashPosition(binder.tree, trashPosition);
 }
 
-function binderDraftRow(runtime, draft, {sharedTitles = new Set(), selected = new Set(), currentDraft = ""} = {}) {
+function matchesBinderTitle(query, title, preview) {
+  return title.toLocaleLowerCase().includes(query) || Boolean(preview?.toLocaleLowerCase().includes(query));
+}
+
+function binderDraftRow(runtime, draft, {sharedTitles = new Set(), selected = new Set()} = {}) {
   const binder = runtime.binder;
+  const label = draft.title_preview ?? draft.title;
+  const accessibleTitle = label || "Empty draft";
   const row = element("div", undefined, "binder-draft");
   if (draft.first_draft) row.dataset.binderFirstDraftsDrop = "";
   else row.dataset.binderDropFolder = binder.contents.foldersById.has(draft.folder_id) ? draft.folder_id : "";
@@ -5244,9 +6088,9 @@ function binderDraftRow(runtime, draft, {sharedTitles = new Set(), selected = ne
     checkbox.checked = selected.has(draft.id);
     row.toggleAttribute("data-binder-selected", checkbox.checked);
     checkbox.disabled = binder.locked || (!checkbox.checked && binder.order.length >= writingBinderLimit);
-    checkbox.setAttribute("aria-label", "Select " + draft.title); row.append(checkbox);
+    checkbox.setAttribute("aria-label", "Select " + accessibleTitle); row.append(checkbox);
   }
-  const open = makeButton(draft.title, event => {
+  const open = makeButton(label, event => {
     if (!draft.shared && !draft.first_draft) {
       if (event?.shiftKey) return selectWritingBinderRange(runtime, draft.id);
       if (event?.metaKey || event?.ctrlKey) return setWritingBinderDraft(runtime, draft.id, !binder.order.includes(draft.id));
@@ -5257,25 +6101,28 @@ function binderDraftRow(runtime, draft, {sharedTitles = new Set(), selected = ne
     else send(runtime, "open", {target_id: draft.id});
   });
   open.className = "binder-draft-open"; open.dataset.binderDraft = draft.id;
+  if (draft.title_preview) open.dataset.binderTitlePreview = "";
+  if (!label) open.setAttribute("aria-label", "Open empty draft");
   const badge = draft.shared ? "Shared" : (sharedTitles.has(draft.title) ? "Local" : "");
   const badgeText = draft.offline ? "Shared · offline" : draft.return_pending ? "Return pending" : badge;
-  open.title = badgeText ? `${draft.title} · ${badgeText}` : draft.title;
+  open.title = badgeText ? `${accessibleTitle} · ${badgeText}` : accessibleTitle;
   if (badge) {
     open.classList.add("binder-draft-labeled");
-    open.replaceChildren(element("span", draft.title, "binder-draft-name"),
+    open.replaceChildren(element("span", label, "binder-draft-name"),
       element("span", badgeText, `binder-draft-badge binder-draft-badge-${badge.toLowerCase()}`));
   }
   open.disabled = binder.locked;
-  if (draft.id === currentDraft) open.setAttribute("aria-current", "true");
-  row.append(open, binderItemMenuButton(runtime, "document", draft.id, draft.title));
+  const actions = binderItemMenuButton(runtime, "document", draft.id, draft.title);
+  row.addEventListener("contextmenu", event => {
+    if (binder.locked) return;
+    event.preventDefault();
+    actions.click();
+  });
+  row.append(open, actions);
   return row;
 }
 
-function renderWritingBinderFirstDrafts(runtime) {
-  renderWritingBinderArchive(runtime);
-}
-
-function renderWritingBinderArchive(runtime) {
+function renderWritingBinderFirstDrafts(runtime, keepPosition = false) {
   const {binder} = runtime;
   const archived = binder.archived || [];
   const protectedIds = new Set(archived.map(draft => draft.id));
@@ -5284,7 +6131,7 @@ function renderWritingBinderArchive(runtime) {
   const unavailable = !total && runtime.showUnavailableArchive;
   const query = binder.search.value.trim().toLocaleLowerCase();
   const originals = archived.filter(draft => !query || draft.title.toLocaleLowerCase().includes(query));
-  const visible = drafts.filter(draft => !query || draft.title.toLocaleLowerCase().includes(query));
+  const visible = drafts.filter(draft => matchesBinderTitle(query, draft.title, draft.title_preview));
   binder.archive.hidden = false;
   binder.archiveCount.textContent = unavailable ? "Full version" : total ? String(total) : "";
   if (unavailable) {
@@ -5292,7 +6139,7 @@ function renderWritingBinderArchive(runtime) {
     return;
   }
   const sharedTitles = new Set([...binder.contents.byId.values()].filter(draft => draft.shared).map(draft => draft.title));
-  const notes = visible.map(draft => binderDraftRow(runtime, draft, {sharedTitles, currentDraft: runtime.selectedDraftId || runtime.docId}));
+  const notes = visible.map(draft => binderDraftRow(runtime, draft, {sharedTitles}));
   binder.archiveList.replaceChildren(...notes, ...originals.map(item => {
     const row = element("div", undefined, "binder-archive-item");
     const title = element("span", item.title);
@@ -5306,6 +6153,7 @@ function renderWritingBinderArchive(runtime) {
   }));
   if (!visible.length && !originals.length) binder.archiveList.append(element("p", query ? "No first drafts match." : "Keep early drafts here.", "binder-empty"));
   if (query && (visible.length || originals.length)) binder.archive.open = true;
+  paintWritingBinderCurrent(runtime, {keepPosition});
 }
 
 function renderWritingBinderTrash(runtime) {
@@ -5328,8 +6176,61 @@ function renderWritingBinderTrash(runtime) {
   if (!trashed.length) binder.trashList.append(element("p", "Trash is empty.", "binder-empty"));
 }
 
-function renderWritingBinderTree(runtime) {
+function writingBinderCurrentLocation(runtime) {
+  const {binder} = runtime;
+  const draft = runtime.selectedDraftId || runtime.docId || "";
+  const {booksById} = binder.contents;
+  const openBookId = runtime.binderHost ? runtime.readerBinderBookId : !binder.reading.hidden && binder.bookOverviewId;
+  const openBook = booksById.get(openBookId);
+  const sectionForDraft = book => book?.sections.find(section => section.available &&
+    (section.document_id === draft || book.shared && `shared-${section.document_id}` === draft));
+  if (openBook) return {book: openBook.id, section: runtime.binderHost ? sectionForDraft(openBook)?.id : binder.currentBookSection};
+  const editingBook = booksById.get(binder.editingBook);
+  const source = sectionForDraft(editingBook) ? editingBook : [...booksById.values()].find(sectionForDraft);
+  return source ? {book: source.id, section: sectionForDraft(source).id} : {draft};
+}
+
+function paintWritingBinderCurrent(runtime, {forceReveal = false, keepPosition = false} = {}) {
+  const {binder} = runtime;
+  if (binder.panel.hidden) return;
+  const {book, section, draft} = writingBinderCurrentLocation(runtime);
+  const key = JSON.stringify([book, section, draft]);
+  const buttons = Array.from(binder.panel.querySelectorAll(book ? "[data-binder-open-book]" : "[data-binder-draft]"));
+  const bookButtons = book && buttons.filter(button => button.dataset.binderOpenBook === book);
+  const currentBook = bookButtons && bookButtons.find(button => !button.dataset.binderOpenSection);
+  const current = book ? bookButtons.find(button => button.dataset.binderOpenSection === section) || currentBook :
+    buttons.find(button => button.dataset.binderDraft === draft);
+  const previous = binder.currentBinderRow;
+  if (previous !== current) previous?.removeAttribute("aria-current");
+  current?.setAttribute("aria-current", "true");
+  if (binder.currentBinderBook !== currentBook) binder.currentBinderBook?.removeAttribute("data-binder-current-book");
+  currentBook?.setAttribute("data-binder-current-book", "");
+  if (!keepPosition && current && !binder.search.value.trim() && (forceReveal || !previous || key !== binder.currentBinderKey)) {
+    for (let parent = current.parentElement; parent && parent !== binder.panel; parent = parent.parentElement) {
+      binder.currentBinderDisclosures?.get(parent)?.();
+      if (parent === binder.archive) parent.open = true;
+    }
+    if (binder.tree.contains(current)) {
+      const bounds = binder.tree.getBoundingClientRect(), row = current.getBoundingClientRect();
+      if (row.top < bounds.top) binder.tree.scrollTop += row.top - bounds.top;
+      else if (row.bottom > bounds.bottom) binder.tree.scrollTop += row.bottom - bounds.bottom;
+    }
+  }
+  binder.currentBinderRow = current;
+  binder.currentBinderBook = currentBook;
+  binder.currentBinderKey = key;
+}
+
+function setWritingBinderBookPosition(runtime, book, section) {
+  const {binder} = runtime;
+  if (!binder || binder.bookOverviewId !== book || binder.currentBookSection === section) return;
+  binder.currentBookSection = section;
+  paintWritingBinderCurrent(runtime);
+}
+
+function renderWritingBinderTree(runtime, keepPosition = false) {
   const binder = runtime.binder;
+  const disclosures = binder.currentBinderDisclosures = new WeakMap();
   closeBinderItemMenu(binder);
   const {foldersById, foldersByParent, documentsByFolder, booksById, booksByFolder} = binder.contents;
   const sharedTitles = new Set([...binder.contents.byId.values()]
@@ -5338,19 +6239,11 @@ function renderWritingBinderTree(runtime) {
   const selected = new Set(binder.order);
   const seen = new Set();
   const containsCurrent = new Set();
-  const currentDraft = runtime.selectedDraftId || runtime.docId;
-  let current = binder.contents.byId.get(currentDraft)?.folder_id;
+  const {draft: currentDraft, book: currentBook} = keepPosition ? {} : writingBinderCurrentLocation(runtime);
+  let current = (currentBook ? booksById.get(currentBook) : binder.contents.byId.get(currentDraft))?.folder_id;
   while (current && !containsCurrent.has(current)) {
     containsCurrent.add(current);
     current = foldersById.get(current)?.parent_id;
-  }
-  for (const book of booksById.values()) {
-    if (book.id !== binder.bookOverviewId && !book.sections.some(part => part.document_id === currentDraft && part.available)) continue;
-    let folder = foldersById.get(book.folder_id);
-    while (folder && !containsCurrent.has(folder.id)) {
-      containsCurrent.add(folder.id);
-      folder = foldersById.get(folder.parent_id);
-    }
   }
   const appendChildren = (container, parentId, reveal) => {
     for (const folder of foldersByParent.get(parentId) || []) {
@@ -5368,6 +6261,7 @@ function renderWritingBinderTree(runtime) {
       summary.draggable = true;
       details.append(summary, children);
       details.open = Boolean(query) || (binder.foldersOpen.get(folder.id) ?? containsCurrent.has(folder.id));
+      disclosures.set(details, () => { binder.foldersOpen.set(folder.id, true); details.open = true; });
       details.addEventListener("toggle", () => {
         if (!binder.search.value.trim() && details.isConnected) binder.foldersOpen.set(folder.id, details.open);
       });
@@ -5378,12 +6272,17 @@ function renderWritingBinderTree(runtime) {
     }
     for (const book of booksByFolder.get(parentId) || []) {
       const showAll = reveal || book.title.toLocaleLowerCase().includes(query);
-      const visible = book.sections.filter(part => showAll || part.title.toLocaleLowerCase().includes(query));
+      const sectionPreview = part => {
+        if (book.shared || !part.available || !["chapter", "subheading"].includes(part.kind)) return undefined;
+        const draft = binder.contents.byId.get(part.document_id);
+        return draft?.title === part.title ? draft.title_preview : undefined;
+      };
+      const matchesPartTitle = part => matchesBinderTitle(query, part.title, sectionPreview(part));
+      if (!showAll && !book.sections.some(matchesPartTitle)) continue;
       const structure = binderBookSectionTree(book);
       let chapterNumber = 0;
       const chapterNumbers = new Map(book.sections.filter(part => part.kind === "chapter")
         .map(part => [part.id, ++chapterNumber]));
-      if (!showAll && !visible.length) continue;
       const row = element("div", undefined, "binder-book-row");
       const head = element("div", undefined, "binder-book-row-head");
       const children = element("div", undefined, "binder-book-sections");
@@ -5405,10 +6304,11 @@ function renderWritingBinderTree(runtime) {
         toggle.setAttribute("aria-label", toggle.title);
         toggle.setAttribute("aria-expanded", String(expanded));
       };
-      setExpanded(Boolean(query) || (binder.booksOpen.get(book.id) ??
-        (book.id === binder.bookOverviewId || book.sections.some(part => part.document_id === currentDraft && part.available))));
+      setExpanded(Boolean(query) || (binder.booksOpen.get(book.id) ?? book.id === currentBook));
+      disclosures.set(children, () => { binder.booksOpen.set(book.id, true); setExpanded(true); });
       const open = makeButton("", () => openBinderBook(runtime, book.id));
       open.className = "binder-book-open";
+      open.dataset.binderOpenBook = book.id;
       open.append(binderIcon("book"), element("span", book.title, "binder-book-name"));
       if (book.shared || book.shared_baseline) open.append(element("span", book.shared ? "Shared" : "Original",
         `binder-draft-badge binder-draft-badge-${book.shared ? "shared" : "local"}`));
@@ -5417,31 +6317,41 @@ function renderWritingBinderTree(runtime) {
       open.setAttribute("aria-label", open.title);
       open.dataset.binderFileAction = "";
       open.disabled = binder.locked;
-      if (book.id === binder.bookOverviewId) open.setAttribute("aria-current", "true");
       head.append(toggle, open, binderBookMenu(runtime, book));
       const layout = binderBookLayout(book);
       for (const [identity, title] of [["title", layout.title_page_title], ["contents", layout.contents_title]]) {
         if (identity === "title" ? !layout.title_page : !layout.contents_page) continue;
         const sheet = makeButton(title, () => openBinderBook(runtime, book.id, identity));
         sheet.className = "binder-draft-open binder-book-generated";
+        sheet.dataset.binderOpenBook = book.id;
+        sheet.dataset.binderOpenSection = identity;
         sheet.dataset.binderFileAction = "";
         sheet.disabled = binder.locked;
         children.append(sheet);
       }
       binder.partsOpen ||= new Map();
-      const matchesSection = (part, reveal) => reveal || part.title.toLocaleLowerCase().includes(query) ||
+      const matchesSection = (part, reveal) => reveal || matchesPartTitle(part) ||
         (structure.children.get(part.id) || []).some(child => matchesSection(child, false));
       const appendSections = (parent, container, reveal) => {
       for (const part of structure.children.get(parent) || []) {
         if (!matchesSection(part, reveal)) continue;
         const partLabel = part.title || (part.kind === "part" ? `Part ${book.sections.filter(row => row.kind === "part").findIndex(row => row.id === part.id) + 1}` : "Untitled");
-        const label = chapterNumbers.has(part.id) ? `${chapterNumbers.get(part.id)} · ${part.title}` : partLabel;
+        const preview = sectionPreview(part);
+        const displayTitle = preview ?? partLabel;
+        const number = chapterNumbers.get(part.id);
+        const label = number ? [number, displayTitle].filter(Boolean).join(" · ") : displayTitle;
         const section = makeButton(label, () => openBinderBookSection(runtime, part, book.id));
         section.className = "binder-draft-open";
-        section.title = partLabel;
+        section.dataset.binderOpenBook = book.id;
+        section.dataset.binderOpenSection = part.id;
+        section.title = displayTitle;
+        if (preview !== undefined) section.dataset.binderTitlePreview = preview;
+        if (preview === "") {
+          section.title = number ? `Open empty chapter ${number}` : "Open empty draft";
+          section.setAttribute("aria-label", section.title);
+        }
         section.disabled = !part.available || binder.locked;
         if (part.available) section.dataset.binderFileAction = "";
-        if (part.document_id === currentDraft && !binder.bookOverviewId) section.setAttribute("aria-current", "true");
         const sectionRow = element("div", undefined, "binder-book-section-row");
         sectionRow.dataset.binderBookSection = part.id;
         sectionRow.dataset.binderBook = book.id;
@@ -5470,13 +6380,14 @@ function renderWritingBinderTree(runtime) {
             toggle.setAttribute("aria-label", toggle.title); toggle.setAttribute("aria-expanded", String(expanded));
           };
           setExpanded(Boolean(query) || (binder.partsOpen.get(key) ?? true));
+          disclosures.set(nested, () => { binder.partsOpen.set(key, true); setExpanded(true); });
           if (part.kind === "part") {
             section.classList.add("binder-part-open");
             section.replaceChildren(binderIcon("part"), element("span", partLabel, "binder-book-section-name"));
           }
           head.append(toggle, section, binderBookMenu(runtime, book, part));
           sectionRow.append(head, nested);
-          appendSections(part.id, nested, reveal || part.title.toLocaleLowerCase().includes(query));
+          appendSections(part.id, nested, reveal || matchesPartTitle(part));
         } else {
           const head = element("div", undefined, "binder-part-head binder-section-head");
           const spacer = element("span", undefined, "binder-section-disclosure-space"); spacer.setAttribute("aria-hidden", "true");
@@ -5491,8 +6402,8 @@ function renderWritingBinderTree(runtime) {
       container.append(row);
     }
     for (const document of documentsByFolder.get(parentId) || []) {
-      if (!reveal && !document.title.toLocaleLowerCase().includes(query)) continue;
-      container.append(binderDraftRow(runtime, document, {sharedTitles, selected, currentDraft}));
+      if (!reveal && !matchesBinderTitle(query, document.title, document.title_preview)) continue;
+      container.append(binderDraftRow(runtime, document, {sharedTitles, selected}));
     }
   };
   const fragment = document.createDocumentFragment();
@@ -5501,7 +6412,7 @@ function renderWritingBinderTree(runtime) {
     fragment.append(element("p", query ? "No drafts, folders or books match." : "Create a draft, folder or book to begin.", "binder-empty"));
   }
   binder.tree.replaceChildren(fragment);
-  renderWritingBinderFirstDrafts(runtime);
+  renderWritingBinderFirstDrafts(runtime, keepPosition);
   if (typeof paintBinderBookDrag === "function") paintBinderBookDrag(runtime);
 }
 
@@ -5552,6 +6463,8 @@ function renderWritingBinderSelection(runtime) {
       rows.length === 1 ? "1 draft selected" : rows.length + " drafts selected";
   binder.read.disabled = binder.compile.disabled = binder.locked || !rows.length;
   binder.groupSelection.disabled = binder.locked || !rows.length;
+  binder.trashSummary.title = rows.length ? binderDestinationLabel("trash-selection", rows.length) : "Show Trash";
+  binder.firstDraftsSummary.title = rows.length ? binderDestinationLabel("first-drafts-selection", rows.length) : "Show First drafts";
   reportWritingBinderSelection(runtime);
 }
 
@@ -5573,6 +6486,7 @@ function installWritingBookTabs(runtime) {
   const doc = runtime.root.ownerDocument, view = doc.defaultView, {signal} = runtime.controller;
   const state = runtime.bookTabs = {data:{},route:'',published:'',pending:false};
   function publish(focused = false) {
+    if (runtime.bookModePosition) return;
     const binder = runtime.binder, book = binder?.contents?.booksById.get(binder.bookOverviewId);
     if (!book || binder.reading.hidden) return;
     let sectionId = '';
@@ -5591,12 +6505,14 @@ function installWritingBookTabs(runtime) {
       }
       sectionId = best?.id || '';
     }
+    if (sectionId && typeof setWritingBinderBookPosition === 'function') setWritingBinderBookPosition(runtime, book.id, sectionId);
     const chapter = writingBookTabChapter(book,sectionId);
     const tab = state.data.initial_book === book.id && state.data.initial_book_tab ? state.data.initial_book_tab : 'studio-book:'+book.id;
     const detail = {book_id:book.id,tab_id:tab,section_id:chapter?.id || ''};
     const signature = JSON.stringify(detail);
     if (signature === state.published) return;
     state.published = signature;
+    state.lastPublished = detail;
     doc.dispatchEvent(new view.CustomEvent('care-writing-book-position',{detail}));
   }
   state.publish = publish;
@@ -5625,6 +6541,19 @@ function updateWritingBookTabs(runtime, data) {
   }
   const route = JSON.stringify([data.initial_book || '',data.initial_book_tab || '',data.initial_book_section || '']);
   if (route !== state.route && data.initial_book === runtime.binder?.bookOverviewId) {
+    // The incoming reading position is more precise than the saved chapter
+    // route. Consume that route without jumping over the mode handoff.
+    if (runtime.bookModePosition?.bookId === data.initial_book) {
+      state.route = route;
+      return;
+    }
+    const echo = state.lastPublished;
+    if (echo?.book_id === data.initial_book && echo.tab_id === data.initial_book_tab &&
+        echo.section_id === (data.initial_book_section || "")) {
+      state.route = route;
+      state.published = JSON.stringify(echo);
+      return;
+    }
     const section = data.initial_book_section || (runtime.binder.bookPages?.has('title') ? 'title' : runtime.binder.bookPages?.keys().next().value);
     if (section && runtime.binder.bookPages?.has(section)) {
       state.route = route; state.published = '';
@@ -5639,6 +6568,7 @@ const writingFontFamilies = new Set([
 ]);
 const writingDefaultFont = "var(--serif, Georgia)";
 const writingDefaultSize = "var(--writing-default-size, 12pt)";
+const writingLineHeights = new Set(["1", "1.15", "1.3", "1.5", "2"]);
 const writingParagraphSelector = "p, div, h1, h2, h3, h4, h5, h6, blockquote, pre";
 const writingHeadingSelector = "h1, h2, h3, h4, h5, h6";
 const writingInlineMarks = new Map([
@@ -5659,6 +6589,68 @@ function safeWritingSize(value) {
   if (size === writingDefaultSize) return size;
   const points = /^(\d{1,2})pt$/.exec(size)?.[1];
   return points && Number(points) >= 8 && Number(points) <= 72 ? Number(points) + "pt" : "";
+}
+
+function safeWritingLineHeight(value) {
+  return typeof value === "string" && writingLineHeights.has(value) ? value : "";
+}
+
+function writingParagraphTextNodes(unit) {
+  const nodes = [];
+  const walker = unit.ownerDocument.createTreeWalker(unit, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.length && !node.parentElement.closest("[contenteditable=false], [data-writing-footnote], [data-a4-break]")) nodes.push(node);
+  }
+  return nodes;
+}
+
+function writingLineSpacingAt(unit) {
+  return safeWritingLineHeight(unit?.style?.lineHeight) || "auto";
+}
+
+function paintWritingLineSpacing(runtime, units) {
+  if (!runtime.lineSpacing) return;
+  const first = writingLineSpacingAt(units[0]);
+  runtime.lineSpacing.value = units.every(unit => writingLineSpacingAt(unit) === first) ? first : "";
+  const available = writingLineSpacingAvailable(runtime);
+  runtime.lineSpacing.disabled = runtime.paper.contentEditable !== "true" || !available;
+  runtime.lineSpacing.title = !available ?
+    "Restart CARE Remote on the host Mac to enable shared line spacing." : "Line spacing for the selected paragraphs";
+}
+
+function writingLineSpacingAvailable(runtime) {
+  if (runtime.binder?.bookOverviewId) {
+    const book = runtime.binder.contents?.booksById.get(runtime.binder.bookOverviewId);
+    return !book?.shared || book.line_spacing === 1;
+  }
+  if (typeof writingSharedDocument !== "function" || !writingSharedDocument(runtime.docId)) return true;
+  const state = runtime.collaboration;
+  return (state?.base?.line_spacing ?? state?.config?.line_spacing) === 1;
+}
+
+function writingLineSpacing(runtime, range, value) {
+  if (value !== "auto" && !safeWritingLineHeight(value)) return false;
+  const units = writingParagraphUnits(runtime.paper, range);
+  for (const unit of units) {
+    if (value === "auto") {
+      unit.style.removeProperty("line-height");
+      // Older full-paragraph font edits wrapped every word in a span. Move a
+      // uniform text size onto the paragraph so its old larger strut does not
+      // leave oversized leading around the smaller manuscript text.
+      const sizes = writingParagraphTextNodes(unit).map(node => writingTypographyAt(runtime.paper, node).size);
+      if (sizes.length && sizes[0] && sizes.every(size => size === sizes[0])) {
+        unit.style.fontSize = sizes[0] + "pt";
+        for (const descendant of unit.querySelectorAll("[style]")) {
+          if (!descendant.closest("[contenteditable=false], [data-writing-footnote], [data-a4-break]")) {
+            descendant.style.removeProperty("font-size");
+            if (!descendant.style.length) descendant.removeAttribute("style");
+          }
+        }
+      }
+    } else unit.style.lineHeight = value;
+    if (!unit.style.length) unit.removeAttribute("style");
+  }
+  return Boolean(units.length);
 }
 
 function writingLogicalParagraph(paper, node) {
@@ -5791,7 +6783,28 @@ function writingTypography(runtime, range, command, value) {
   }
   const bookmark = writingHistoryBookmark(runtime, range);
   const portions = writingTextPortions(range);
+  const selected = new Map(portions.map(portion => [portion.node, portion]));
+  const wholeNodes = new Set();
+  const whole = writingParagraphUnits(runtime.paper, range).filter(unit => {
+    const nodes = writingParagraphTextNodes(unit);
+    const complete = nodes.length && nodes.every(node => {
+      const portion = selected.get(node);
+      return portion && portion.start === 0 && portion.end === node.length;
+    });
+    if (complete) for (const node of nodes) wholeNodes.add(node);
+    return complete;
+  });
+  for (const unit of whole) {
+    apply(unit, false);
+    for (const descendant of unit.querySelectorAll("[style]")) {
+      if (descendant.closest("[contenteditable=false], [data-writing-footnote], [data-a4-break]")) continue;
+      if (command === "fontFamily" || reset) descendant.style.removeProperty("font-family");
+      if (command === "fontSize" || reset) descendant.style.removeProperty("font-size");
+      if (!descendant.style.length) descendant.removeAttribute("style");
+    }
+  }
   for (const {node, start, end} of portions) {
+    if (wholeNodes.has(node)) continue;
     if (start === 0 && end === node.length && node.parentElement.localName === "span" &&
         node.parentElement.childNodes.length === 1) {
       apply(node.parentElement, true);
@@ -5941,14 +6954,16 @@ function validatedWritingParagraphStyles(value) {
   const fields = ["font", "size", "bold", "italic", "underline", "align"];
   for (const [tag, style] of Object.entries(definitions)) {
     if (!writingNamedStyles.has(tag) || !style || typeof style !== "object" || Array.isArray(style) ||
-        Object.keys(style).some(key => !fields.includes(key) && key !== "weight") || fields.some(key => !Object.hasOwn(style, key)) ||
+        Object.keys(style).some(key => !fields.includes(key) && !["weight", "lineHeight"].includes(key)) || fields.some(key => !Object.hasOwn(style, key)) ||
         !(style.font === "default" || writingFontFamilies.has(style.font)) ||
         !(style.size === "default" || typeof style.size === "string" && /^(?:[89]|[1-6][0-9]|7[0-2])$/.test(style.size)) ||
         ["bold", "italic", "underline"].some(key => typeof style[key] !== "boolean") ||
         Object.hasOwn(style, "weight") && !["400", "500", "600", "700", "800", "900"].includes(style.weight) ||
+        Object.hasOwn(style, "lineHeight") && style.lineHeight !== "auto" && !safeWritingLineHeight(style.lineHeight) ||
         !["left", "center", "right", "justify"].includes(style.align)) return {};
     result[tag] = Object.fromEntries(fields.map(key => [key, style[key]]));
     if (Object.hasOwn(style, "weight")) result[tag].weight = style.weight;
+    if (Object.hasOwn(style, "lineHeight")) result[tag].lineHeight = style.lineHeight;
   }
   return result;
 }
@@ -6025,6 +7040,7 @@ function applyWritingNamedStyle(unit, style) {
   unit.style.fontWeight = style.weight || (style.bold ? "700" : "400");
   unit.style.fontStyle = style.italic ? "italic" : "normal";
   unit.style.textDecorationLine = style.underline ? "underline" : "none";
+  unit.style.lineHeight = safeWritingLineHeight(style.lineHeight);
 }
 
 function applyWritingParagraphPreset(runtime, tag, range = writingSelectionRange(runtime.paper) || runtime.range) {
@@ -6066,6 +7082,7 @@ function selectedWritingParagraphStyle(runtime, range) {
     underline: Boolean(node.closest("u")) || [computed, paragraph].some(value =>
       (value.textDecorationLine || value.textDecoration || "").split(/\s+/).includes("underline")),
     align: ["left", "center", "right", "justify"].includes(paragraph.textAlign) ? paragraph.textAlign : "left",
+    ...(writingLineSpacingAvailable(runtime) ? {lineHeight: writingLineSpacingAt(unit)} : {}),
   }};
 }
 
@@ -6115,7 +7132,7 @@ function paintWritingParagraphStyleMenu(runtime) {
 // Explicit plain-text paste keeps the destination's typography and never
 // interprets copied Library tokens or shared-footnote metadata.
 function insertWritingMatchStyle(runtime, target, text) {
-  if (typeof text !== "string" || !text || !currentWritingMatchStyleTarget(runtime, target)) return;
+  if (typeof text !== "string" || !text || !currentClipboardTarget(runtime, target)) return;
   const normalized = text.replace(/\r\n?/g, "\n");
   if (target.range && selectedFootnotes(runtime.paper, target.range).length) {
     // Replacing an existing citation must use the ordinary citation transaction
@@ -6128,34 +7145,28 @@ function insertWritingMatchStyle(runtime, target, text) {
   return insertClipboard(runtime, target, normalized);
 }
 
-function currentWritingMatchStyleTarget(runtime, target) {
-  return currentClipboardTarget(runtime, target) && !runtime.binder?.bookOverviewId &&
-    runtime.paper.contentEditable === "true" && (!target.range || rangeInPaper(runtime.paper, target.range));
-}
-
 async function pasteWritingAndMatchStyle(runtime, providedText = null) {
   runtime.matchStylePasteTarget = null;
   if (runtime.binder?.bookOverviewId) return pasteBinderBookFromMenu(runtime, providedText);
   const target = clipboardTarget(runtime);
-  if (!currentWritingMatchStyleTarget(runtime, target)) return;
-  if (typeof providedText === "string") return insertWritingMatchStyle(runtime, target, providedText);
-  runtime.matchStylePasteTarget = target;
-  let text;
-  try {
-    text = await runtime.paper.ownerDocument.defaultView.navigator.clipboard.readText();
-  } catch {
-    if (runtime.matchStylePasteTarget !== target) return;
-    if (!currentWritingMatchStyleTarget(runtime, target)) {
-      runtime.matchStylePasteTarget = null;
+  if (!currentClipboardTarget(runtime, target) || runtime.paper.contentEditable !== "true") return;
+  let text = providedText;
+  if (text == null) {
+    runtime.matchStylePasteTarget = target;
+    try { text = await readWritingPlainClipboard(runtime); }
+    catch {
+      if (runtime.matchStylePasteTarget !== target || !currentClipboardTarget(runtime, target)) return;
+      // Browsers that deny scripted clipboard reads can still deliver a real
+      // paste event at the saved caret, without moving the text into a dialog.
+      restoreSelection(runtime, target.range);
+      status(runtime, "Press ⌘V to paste and match style.");
       return;
     }
-    target.range = restoreSelection(runtime, target.range).cloneRange();
-    status(runtime, "Press Ctrl+V or ⌘V to paste and match style at the cursor.");
-    return;
+    if (runtime.matchStylePasteTarget !== target) return;
+    runtime.matchStylePasteTarget = null;
   }
-  if (runtime.matchStylePasteTarget !== target) return;
-  runtime.matchStylePasteTarget = null;
-  return insertWritingMatchStyle(runtime, target, text);
+  if (typeof text === "string") return insertWritingMatchStyle(runtime, target, text);
+
 }
 
 function writingPasteMatchAtFocus(runtime, event, target) {
@@ -6190,8 +7201,7 @@ function installWritingPasteMatch(runtime) {
     if (!target) return;
     runtime.matchStylePasteTarget = null;
     const focused = event.composedPath?.()[0] || event.target;
-    if (!currentWritingMatchStyleTarget(runtime, target) ||
-        !runtime.paper.contains(focused) || !event.clipboardData) return;
+    if (!currentClipboardTarget(runtime, target) || !runtime.paper.contains(focused) || !event.clipboardData) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     insertWritingMatchStyle(runtime, target, event.clipboardData.getData("text/plain"));
@@ -6203,9 +7213,10 @@ function installWritingPasteMatch(runtime) {
       runtime.root.getRootNode().activeElement || doc.activeElement);
   }, {signal});
   doc.addEventListener("keydown", event => {
-    const key = event.code === "KeyV" || String(event.key || "").toLowerCase() === "v";
-    const ordinaryPaste = key && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+    const ordinaryPaste = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey &&
+      (event.code === "KeyV" || String(event.key || "").toLowerCase() === "v");
     if (!ordinaryPaste && !["Meta", "Control", "Alt", "Shift"].includes(event.key)) runtime.matchStylePasteTarget = null;
+    const key = event.code === "KeyV" || String(event.key || "").toLowerCase() === "v";
     if (!key || !event.metaKey || event.ctrlKey || !event.altKey || !event.shiftKey ||
         event.isComposing || event.getModifierState?.("AltGraph")) return;
     writingPasteMatchAtFocus(runtime, event, writingShortcutTarget(runtime, event));
@@ -6214,13 +7225,237 @@ function installWritingPasteMatch(runtime) {
 
 const writeBesidePanelOwners = new WeakMap();
 
+function setWriteBesideMinimized(runtime, minimized) {
+  const tools = runtime.writeBesideMinimize;
+  if (!tools || tools.minimized === minimized) return false;
+  tools.set(minimized);
+  return true;
+}
+
+function installWriteBesideMinimize(runtime, panel) {
+  if (!runtime.compact || !panel?.isConnected) return;
+  if (runtime.writeBesideMinimize?.panel === panel) return;
+  runtime.writeBesideMinimize?.close();
+  const doc = runtime.root.ownerDocument, view = doc.defaultView;
+  if (!doc.body || !doc.head) return;
+  const button = doc.createElement("button");
+  button.type = "button"; button.className = "care-write-beside-resume"; button.hidden = true;
+  button.title = "Resume Write beside"; button.setAttribute("aria-label", "Resume Write beside");
+  button.setAttribute("aria-expanded", "false");
+  button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 20 20"><path d="M4 4h8M4 8h5M4 12h3m4 3-3 1 1-3 6-6 2 2-6 6Z"/></svg>';
+  const style = doc.createElement("style");
+  style.textContent = `
+    [data-care-write-beside-minimized] { visibility:hidden!important; pointer-events:none!important; }
+    #main[data-tab-write-split] > #studio-workspace[data-care-write-beside-minimized] { display:none!important; }
+    .care-write-beside-resume {
+      position:fixed; z-index:999991; box-sizing:border-box;
+      right:var(--write-beside-resume-right,max(1rem,env(safe-area-inset-right)));
+      bottom:var(--write-beside-resume-bottom,calc(max(1rem,env(safe-area-inset-bottom)) + 3.35rem));
+      display:grid; place-items:center; width:2.6rem; height:2.6rem; padding:.5rem;
+      border:1px solid #8db7aa9e; border-radius:.7rem; background:#20272a; color:#a4c9bd;
+      box-shadow:inset 0 1px #c9e6df1c,0 .35rem 1rem #0005; cursor:pointer;
+    }
+    .care-write-beside-resume[hidden] { display:none!important; }
+    .care-write-beside-resume:is(:hover,:focus-visible) { border-color:#b3d8ca; background:#303d3d; outline:2px solid #a4c9bd55; outline-offset:2px; }
+    .care-write-beside-resume svg { width:1.2rem; height:1.2rem; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+  `;
+  doc.head.append(style); doc.body.append(button);
+  const controller = new view.AbortController(), {signal} = controller;
+  let saved;
+  const tools = runtime.writeBesideMinimize = {panel, button, minimized:false, request:runtime.writingClipboardRequest};
+  const fit = () => {
+    const visual = view.visualViewport;
+    const mobile = Boolean(view.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches || view.navigator?.maxTouchPoints);
+    const keyboard = mobile && visual && (visual.scale || 1) <= 1.05 &&
+      Math.max(view.innerHeight, doc.documentElement.clientHeight) - visual.height > 80;
+    button.hidden = !tools.minimized || Boolean(keyboard);
+    const launcher = [...doc.querySelectorAll(".crv-launcher")].find(node => {
+      const bounds = node.getBoundingClientRect();
+      return bounds.width > 0 && bounds.height > 0 && view.getComputedStyle(node).position === "fixed";
+    });
+    if (launcher) {
+      const bounds = launcher.getBoundingClientRect();
+      button.style.setProperty("--write-beside-resume-right", Math.max(8, view.innerWidth - bounds.right) + "px");
+      button.style.setProperty("--write-beside-resume-bottom", Math.max(8, view.innerHeight - bounds.top + 8) + "px");
+    }
+  };
+  tools.set = minimized => {
+    if (!panel.isConnected || runtime.controller.signal.aborted) return;
+    if (minimized && !tools.minimized) saved = {
+      document:runtime.docId, range:typeof writingSelectionRange === "function" ? writingSelectionRange(runtime.paper)?.cloneRange() : null,
+      top:runtime.a4?.well.scrollTop, left:runtime.a4?.well.scrollLeft,
+    };
+    tools.minimized = minimized;
+    panel.toggleAttribute("data-care-write-beside-minimized", minimized);
+    panel.inert = minimized;
+    runtime.writeBesidePlacement?.sync();
+    button.hidden = !minimized;
+    button.setAttribute("aria-expanded", String(!minimized));
+    if (minimized) button.focus({preventScroll:true});
+    else view.requestAnimationFrame(() => {
+      if (!panel.isConnected || tools.minimized || controller.signal.aborted || runtime.controller.signal.aborted) return;
+      if (typeof refreshWritingA4 === "function") refreshWritingA4(runtime, true);
+      if (saved?.document === runtime.docId && saved.range && typeof restoreSelection === "function") restoreSelection(runtime, saved.range);
+      if (runtime.a4?.well && saved?.document === runtime.docId) {
+        runtime.a4.well.scrollTop = saved.top; runtime.a4.well.scrollLeft = saved.left;
+      }
+    });
+    fit();
+  };
+  panel.careWriteBesideRestore = () => setWriteBesideMinimized(runtime, false);
+  button.addEventListener("click", () => tools.set(false), {signal});
+  view.addEventListener("resize", fit, {signal});
+  view.visualViewport?.addEventListener("resize", fit, {signal});
+  view.visualViewport?.addEventListener("scroll", fit, {signal});
+  const Observer = view.MutationObserver;
+  const observer = Observer ? new Observer(fit) : null;
+  observer?.observe(doc.body, {childList:true, subtree:true});
+  tools.close = () => {
+    controller.abort(); observer?.disconnect(); button.remove(); style.remove();
+    panel.removeAttribute("data-care-write-beside-minimized"); panel.inert = false;
+    delete panel.careWriteBesideRestore;
+    if (runtime.writeBesideMinimize === tools) runtime.writeBesideMinimize = null;
+  };
+  runtime.controller.signal.addEventListener("abort", tools.close, {once:true, signal});
+  fit();
+}
+
+function onWriteBesideEscape(runtime) {
+  runtime.root.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing ||
+        !runtime.writeBesidePanel?.hasAttribute("data-care-write-beside-source") ||
+        event.target.closest('[role="dialog"], select') || runtime.clipboardDialog?.open) return;
+    if (setWriteBesideMinimized(runtime, true)) event.preventDefault();
+  }, {signal:runtime.controller.signal});
+}
+
+function resumeCompareAxiom(runtime) {
+  const doc = runtime.root.ownerDocument, view = doc.defaultView;
+  if (!runtime.revealedWriteBeside || !doc.querySelector("[data-care-compare]")) return false;
+  const event = new view.CustomEvent("care:write-beside-return-to-axiom", {
+    cancelable:true, detail:{nonce:runtime.revealedWriteBeside},
+  });
+  const accepted = !view.dispatchEvent(event);
+  if (accepted && !runtime.writeBesidePanel?.hasAttribute("data-care-write-beside-source"))
+    setWriteBesideMinimized(runtime, true);
+  return accepted;
+}
+
+function installWriteBesidePlacement(runtime, panel) {
+  if (runtime.writeBesidePlacement?.panel === panel ||
+      (runtime.writeBesideHost !== panel && !panel.closest?.(".st-key-care_study_write_beside_mount"))) return;
+  runtime.writeBesidePlacement?.close();
+  const doc = runtime.root.ownerDocument, view = doc.defaultView;
+  const button = runtime.root.querySelector('[data-action="place-writing"]');
+  if (!button) return;
+  const minimize = runtime.root.querySelector('[data-action="minimize-writing"]');
+  const closeButton = runtime.root.querySelector('[data-action="close"]');
+  const controller = new view.AbortController(), {signal} = controller;
+  const preference = "care-write-beside-placement";
+  let wantsSource = false;
+  try { wantsSource = view.sessionStorage.getItem(preference) === "source"; } catch {}
+  let source, anchor, strip, hiddenChildren = [], frame = null;
+  const release = () => {
+    for (const child of hiddenChildren) child.inert = false;
+    hiddenChildren = [];
+    source = null;
+  };
+  const queue = () => {
+    if (frame !== null) return;
+    frame = view.requestAnimationFrame(() => { frame = null; sync(); });
+  };
+  const resize = view.ResizeObserver ? new view.ResizeObserver(queue) : null;
+  const label = (control, text) => {
+    control.title = text;
+    control.setAttribute("aria-label", text);
+  };
+  function sync() {
+    if (!panel.isConnected || signal.aborted) return;
+    const slot = {};
+    doc.dispatchEvent(new view.CustomEvent("care:write-beside-source-slot", {detail:slot}));
+    const compare = Boolean(doc.querySelector("[data-care-compare]"));
+    button.hidden = !slot.pane && !compare;
+    if (slot.strip !== strip) {
+      strip?.removeEventListener("scroll", queue);
+      resize?.disconnect();
+      strip = slot.strip;
+      strip?.addEventListener("scroll", queue, {passive:true});
+      if (strip) resize?.observe(strip);
+    }
+    const wanted = wantsSource && !runtime.writeBesideMinimize?.minimized ? slot.pane : null;
+    if (wanted !== anchor) {
+      anchor?.removeAttribute("data-care-write-beside-anchor");
+      anchor = wanted;
+      anchor?.setAttribute("data-care-write-beside-anchor", "");
+    }
+    const bounds = slot.pane?.getBoundingClientRect(), track = slot.strip?.getBoundingClientRect();
+    const left = bounds && Math.max(bounds.left, track.left, 0);
+    const right = bounds && Math.min(bounds.right, track.right, view.innerWidth);
+    const top = bounds && Math.max(bounds.top, track.top, 0);
+    const bottom = bounds && Math.min(bounds.bottom, track.bottom, view.innerHeight);
+    const docked = Boolean(wanted && bounds &&
+      right - left >= Math.min(220, bounds.width * .8) && bottom - top >= 160);
+    if (source !== (docked ? slot.pane : null)) {
+      if (source) resize?.unobserve(source);
+      release();
+      if (docked) {
+        source = slot.pane;
+        resize?.observe(source);
+        hiddenChildren = [...source.children].filter(child => !child.inert);
+        hiddenChildren.forEach(child => { child.inert = true; });
+      }
+    }
+    panel.toggleAttribute("data-care-write-beside-source", docked);
+    if (docked) {
+      panel.style.setProperty("--write-source-left", left + "px");
+      panel.style.setProperty("--write-source-top", top + "px");
+      panel.style.setProperty("--write-source-width", right - left + "px");
+      panel.style.setProperty("--write-source-height", bottom - top + "px");
+    } else panel.style.removeProperty("--write-source-height");
+    label(button, wantsSource ? "Move Write beside to the right" : "Move Write beside to the source pane");
+    button.setAttribute("aria-pressed", String(wantsSource));
+    label(minimize, docked ? "Show source text and minimize Write beside" : "Minimize Write beside");
+    label(closeButton, docked ? "Close Write beside and show source text" : "Close Write beside");
+    return {docked, compare, pane:slot.pane};
+  }
+  const tools = runtime.writeBesidePlacement = {panel, sync, toggle() {
+    const state = sync();
+    if (!state) return;
+    wantsSource = !wantsSource;
+    try { view.sessionStorage.setItem(preference, wantsSource ? "source" : "right"); } catch {}
+    if (wantsSource && !state.docked) {
+      if (state.pane) state.pane.scrollIntoView({block:"nearest", inline:"nearest"});
+      else if (state.compare) doc.dispatchEvent(new view.CustomEvent("care-compare-control", {
+        detail:{control:"source", value:"show-for-writing"},
+      }));
+    }
+    sync();
+    queue();
+  }, close() {
+    controller.abort();
+    if (frame !== null) view.cancelAnimationFrame(frame);
+    strip?.removeEventListener("scroll", queue);
+    resize?.disconnect();
+    release();
+    anchor?.removeAttribute("data-care-write-beside-anchor");
+    panel.removeAttribute("data-care-write-beside-source");
+    if (runtime.writeBesidePlacement === tools) runtime.writeBesidePlacement = null;
+  }};
+  doc.addEventListener("care:write-beside-source-changed", queue, {signal});
+  doc.addEventListener("scroll", queue, {capture:true, passive:true, signal});
+  view.addEventListener("resize", queue, {signal});
+  view.visualViewport?.addEventListener("resize", queue, {signal});
+  runtime.controller.signal.addEventListener("abort", tools.close, {once:true,signal});
+  sync();
+}
+
 function installWriteBesideResize(runtime) {
   const root = runtime.root;
   const doc = root.ownerDocument;
   const view = doc.defaultView;
   const host = root.getRootNode().host || root;
   const surface = host.closest(".st-key-care_writing_drawer_surface");
-  const panel = surface?.parentElement;
+  const panel = runtime.writeBesideHost || surface?.parentElement;
   if (!panel?.isConnected || !view) return;
   if (runtime.writeBesidePanel === panel) return panel;
   runtime.writeBesideResize?.abort();
@@ -6328,13 +7563,20 @@ function revealWriteBeside(runtime, nonce) {
   if (runtime.controller.signal.aborted || !runtime.root.isConnected) return false;
   const panel = installWriteBesideResize(runtime);
   if (!panel) return false;
+  installWriteBesideMinimize(runtime, panel);
+  if (runtime.writeBesideMinimize && runtime.writeBesideMinimize.request !== runtime.writingClipboardRequest) {
+    runtime.writeBesideMinimize.request = runtime.writingClipboardRequest;
+    setWriteBesideMinimized(runtime, false);
+  }
   const closing = runtime.pending?.type === "close" || runtime.queued?.type === "close";
   if (closing) panel.setAttribute("data-care-write-beside-closing", "");
   else panel.removeAttribute("data-care-write-beside-closing");
   if (runtime.writingClipboardRequest) panel.dataset.careWriteBesideRequest = runtime.writingClipboardRequest;
   else delete panel.dataset.careWriteBesideRequest;
   panel.setAttribute("data-care-write-beside-ready", nonce || "");
+  installWriteBesidePlacement(runtime, panel);
   if (nonce && nonce !== runtime.revealedWriteBeside) {
+    setWriteBesideMinimized(runtime, false);
     runtime.revealedWriteBeside = nonce;
     const view = runtime.root.ownerDocument.defaultView;
     view.dispatchEvent(new view.CustomEvent("care-write-beside-ready", {detail: {nonce}}));
@@ -6369,7 +7611,7 @@ function writingFitPercent(runtime) {
   const width = well.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight);
   const height = well.clientHeight - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom) - 8;
   if (!sheetWidth || width <= 0 || height <= 0) return 100;
-  const fit = runtime.continuous && !reading ? width / sheetWidth : Math.min(width / sheetWidth, height / (sheetWidth * 297 / 210));
+  const fit = runtime.continuous ? width / sheetWidth : Math.min(width / sheetWidth, height / (sheetWidth * 297 / 210));
   return Math.max(1, Math.min(100, Math.floor(fit * 100)));
 }
 
@@ -6425,7 +7667,7 @@ function applyWritingZoom(runtime, percent, preserveScroll) {
   } else {
     well.scrollTop = scrollTop ? well.scrollTop + source.getBoundingClientRect().top - viewport.top + relativeTop * scale : 0;
   }
-  if (runtime.find?.mode && !reading) paintWritingFindMatch(runtime);
+  if (runtime.find?.mode && (!reading || runtime.find.source?.book)) paintWritingFindMatch(runtime);
   runtime.peerReview?.refresh();
 }
 
@@ -6497,7 +7739,7 @@ function installWritingZoom(runtime) {
       paintControls();
     },
     refreshSurface() {
-      if (preference === "fit") percent = writingFitPercent(runtime);
+      if (preference === "fit" && transferredFit !== fitGeometry()) percent = writingFitPercent(runtime);
       applyWritingZoom(runtime, percent, false);
       paintControls();
     },
@@ -6565,7 +7807,7 @@ const writingPeerShortcutLifetime = 48 * 60 * 60 * 1000;
 function writingPeerReviewVersions(reviews) {
   const versions = new Map();
   for (const review of reviews || []) {
-    if (review.review_id && review.review_version) versions.set(review.review_id, review.review_version);
+    if (!review.own_review && review.review_id && review.review_version) versions.set(review.review_id, review.review_version);
   }
   return versions;
 }
@@ -6575,6 +7817,16 @@ function writingPeerHasUnread(versions, seen) {
     if (seen.get(identity) !== version) return true;
   }
   return false;
+}
+
+function writingPeerUnreadNotice(reviews, seen) {
+  const unread = (reviews || []).filter(review => !review.own_review && review.review_id &&
+    review.review_version && seen.get(review.review_id) !== review.review_version);
+  const names = [...new Set(unread.map(review => review.reviewer).filter(Boolean))];
+  if (!unread.length) return "";
+  const actor = names.length > 2 ? names.slice(0, 2).join(", ") + " and others" : names.join(" and ") || "A reader";
+  const axioms = unread.some(review => ["agree_use", "contest_use", "contest_axiom"].includes(review.kind));
+  return actor + (axioms ? " marked axioms in this text" : " added Reader marks to this text");
 }
 
 // Reader anchors use Unicode code points, include explicit line breaks and
@@ -6667,6 +7919,7 @@ function installWritingPeerReview(runtime) {
   const {root, paper, a4: {well}, controller: {signal}} = runtime;
   const toggle = root.querySelector("[data-peer-review-toggle]");
   const menu = root.querySelector("[data-peer-review-menu]");
+  const notice = root.querySelector("[data-peer-review-notice]");
   const librarian = root.querySelector('[data-action="peek-research"]');
   const unread = root.querySelector("[data-peer-review-unread]");
   const menuUnread = root.querySelector("[data-peer-review-menu-unread]");
@@ -6693,6 +7946,7 @@ function installWritingPeerReview(runtime) {
   let frame = 0;
   let signature = "";
   let currentDocument = "";
+  let currentAccount = "";
   let versions = new Map();
   let seen = new Map();
   let shortcutTimer = 0;
@@ -6703,6 +7957,7 @@ function installWritingPeerReview(runtime) {
   let opening = false;
   let indexRequested = false;
   let rebuild = false;
+  let reviews = [];
 
   function paintUnread() {
     const pending = writingPeerHasUnread(versions, seen);
@@ -6710,25 +7965,37 @@ function installWritingPeerReview(runtime) {
     menuUnread.hidden = !pending;
     librarian.setAttribute("aria-label", pending ? "CARE the Librarian, unread Reader review" : "CARE the Librarian");
     menu.setAttribute("aria-label", pending ? "Reader review, unread" : "Reader review");
+    if (notice) {
+      const message = writingPeerUnreadNotice(reviews, seen);
+      notice.hidden = !message;
+      notice.textContent = message ? message + " · Open marks" : "";
+    }
   }
 
   function loadSeen() {
     try {
-      seen = new Map(JSON.parse(view.localStorage.getItem(writingPeerSeenPrefix + currentDocument) || "[]"));
+      seen = new Map(JSON.parse(view.localStorage.getItem(seenKey()) || "[]"));
     } catch {
       seen = new Map();
     }
+  }
+
+  function seenKey() {
+    return writingPeerSeenPrefix + (currentAccount ? currentAccount + ":" : "") + currentDocument;
   }
 
   function markSeen() {
     if (!writingPeerHasUnread(versions, seen)) return;
     for (const [identity, version] of versions) seen.set(identity, version);
     try {
-      view.localStorage.setItem(writingPeerSeenPrefix + currentDocument, JSON.stringify([...seen]));
+      view.localStorage.setItem(seenKey(), JSON.stringify([...seen]));
     } catch {
       // Keep seen state for the open draft when browser storage is blocked.
     }
     paintUnread();
+    if (typeof writingSharedDocument === "function" && writingSharedDocument(currentDocument) && typeof send === "function") {
+      send(runtime, "peer-review-seen", {review_ids: [...versions.keys()]});
+    }
   }
 
   function hideShortcut() {
@@ -6983,16 +8250,20 @@ function installWritingPeerReview(runtime) {
     return {card, button, placement};
   }
 
-  function render(reviews) {
+  function render(incomingReviews) {
+    reviews = incomingReviews || [];
     menu.hidden = !runtime.docId;
-    if (runtime.docId !== currentDocument) {
+    const config = runtime.collaboration?.config;
+    const account = [config?.storage_scope, config?.account_id].filter(Boolean).join(":");
+    if (runtime.docId !== currentDocument || account !== currentAccount) {
       currentDocument = runtime.docId;
+      currentAccount = account;
       active = null;
       hideShortcut();
       loadSeen();
       list.scrollTop = 0;
     }
-    const next = JSON.stringify([currentDocument, runtime.revision, reviews]);
+    const next = JSON.stringify([currentAccount, currentDocument, runtime.revision, reviews]);
     if (signature !== next) {
       signature = next;
       versions = writingPeerReviewVersions(reviews);
@@ -7037,6 +8308,11 @@ function installWritingPeerReview(runtime) {
 
   runtime.peerReview = {
     render,
+    open(reviewId) {
+      openReview();
+      const entry = entries.find(entry => entry.review.review_id === reviewId);
+      if (entry) { indexRequested = true; reveal(entry); }
+    },
     close() {
       if (panel.hidden) return false;
       setVisible(false);
@@ -7045,6 +8321,7 @@ function installWritingPeerReview(runtime) {
     refresh: () => schedule(),
   };
   menu.addEventListener("click", openReview, {signal});
+  notice?.addEventListener("click", openReview, {signal});
   toggle.addEventListener("click", () => {
     if (panel.hidden) openReview();
     else setVisible(false, true);
@@ -7058,7 +8335,7 @@ function installWritingPeerReview(runtime) {
   root.addEventListener("pointerdown", keepShortcutActive, {passive: true, signal});
   root.addEventListener("keydown", keepShortcutActive, {signal});
   view.addEventListener("storage", event => {
-    if (event.key !== writingPeerSeenPrefix + currentDocument) return;
+    if (event.key !== seenKey()) return;
     loadSeen();
     paintUnread();
   }, {signal});
@@ -7640,7 +8917,7 @@ function normalizeWritingShared(state, draft) {
   normalizeBlocks(container);
   return {id: draft.id, title: draft.title, html: container.innerHTML, revision: draft.revision,
     role: draft.role, references: Array.isArray(draft.references) ? draft.references : [],
-    paragraph_styles: draft.paragraph_styles === 1 ? 1 : 0};
+    paragraph_styles: draft.paragraph_styles === 1 ? 1 : 0, line_spacing: draft.line_spacing === 1 ? 1 : 0};
 }
 
 function writingSharedDirty(state, local = writingSharedSnapshot(state.runtime)) {
@@ -7770,6 +9047,7 @@ async function syncWritingSharedOnce(state) {
       adoptWritingShared(state, latest, prior, writingSharedSnapshot(runtime));
     } else if (latest.revision !== state.base.revision || latest.role !== state.base.role ||
         latest.paragraph_styles !== state.base.paragraph_styles ||
+        latest.line_spacing !== state.base.line_spacing ||
         !writingSharedBodyEqual(state.base, latest) || JSON.stringify(latest.references) !== JSON.stringify(state.base.references)) {
       if (state.operation) throw new writingMerge.DraftMergeConflict();
       adoptWritingShared(state, latest, state.base, writingSharedSnapshot(runtime));
@@ -7804,6 +9082,12 @@ async function syncWritingSharedOnce(state) {
     if (error instanceof writingMerge.DraftMergeConflict) {
       setWritingSharedConflict(state, "Both versions changed the same part of this draft. Copy your version before loading the shared one.");
       return;
+    }
+    if (state.after?.leavingTab) {
+      // The tab stays open after a failed sync. Let the author keep typing
+      // while the same outgoing mutation retries in the background.
+      state.after = null;
+      setNavigationLock(runtime, Boolean(state.operation));
     }
     if (pending && [400, 413, 415, 422].includes(error.status)) {
       state.outgoing = null;
@@ -7917,7 +9201,7 @@ function startWritingCollaboration(runtime, config, document) {
   runtime.collaboration = state;
   try {
     state.base = normalizeWritingShared(state, {...document, id: config.id, role: config.role,
-      references: config.references, paragraph_styles: config.paragraph_styles});
+      references: config.references, paragraph_styles: config.paragraph_styles, line_spacing: config.line_spacing});
   } catch {
     runtime.collaboration = null;
     writingSharedNotice(runtime, "This shared draft could not open");
@@ -7949,14 +9233,17 @@ function startWritingCollaboration(runtime, config, document) {
   void updateWritingSharedPresence(state);
 }
 
-function deferWritingShared(state, run, lock = false) {
+function deferWritingShared(state, run, lock = false, {leavingTab = false} = {}) {
   const {runtime} = state;
-  if (state.conflict) {
+  const local = writingSharedSnapshot(runtime);
+  if (state.conflict || (state.rejected && same(state.rejected, local))) {
     runtime.collaborationPanel.scrollIntoView({block: "nearest"});
     return true;
   }
-  if (!writingSharedDirty(state) && !state.running) return false;
-  if (!state.after || lock && !state.after.lock) state.after = {run, lock};
+  // An in-flight write stays dirty until the server acknowledges its mutation.
+  // A clean background read has no local edits to protect when leaving a tab.
+  if (!writingSharedDirty(state, local) && (leavingTab || !state.running)) return false;
+  if (!state.after || lock && !state.after.lock) state.after = {run, lock, leavingTab};
   if (lock) setNavigationLock(runtime, true);
   setWritingSharedStatus(state, "Saving shared edits…");
   queueWritingShared(state, 0);
@@ -8106,9 +9393,19 @@ function sharedBinderBookMetadata(base, latest, local) {
     {title: latest.title, html: ""}, {title: local.title, html: ""});
   const layout = {};
   for (const key of new Set([...Object.keys(base.layout || {}), ...Object.keys(latest.layout || {}), ...Object.keys(local.layout || {})])) {
-    layout[key] = sharedBinderBookValue(base.layout?.[key], latest.layout?.[key], local.layout?.[key]);
+    const layoutValue = book => key === "subtitle" ? book.layout?.subtitle || "" : book.layout?.[key];
+    const value = sharedBinderBookValue(layoutValue(base), layoutValue(latest), layoutValue(local));
+    // An empty value is meaningful only while clearing a saved subtitle.
+    if (key !== "subtitle" || value || latest.layout?.subtitle) layout[key] = value;
   }
   return {title: merged.title, author: sharedBinderBookValue(base.author || "", latest.author || "", local.author || ""), layout};
+}
+
+function sharedBinderBookLayoutsEqual(left, right) {
+  left ||= {}; right ||= {};
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  return [...keys].every(key => key === "subtitle" ? (left.subtitle || "") === (right.subtitle || "") :
+    JSON.stringify(left[key]) === JSON.stringify(right[key]));
 }
 
 function sharedBinderBookReferenceLocation(reference) {
@@ -8260,9 +9557,9 @@ function sharedBinderBookRecovery(runtime, state, message) {
   notice.removeAttribute("data-success");
   const copy = makeButton("Copy unsaved text", () => {
     const recovered = state.recovery?.local;
-    const text = recovered ? [recovered.title, recovered.author, ...(recovered.edits || []).flatMap(edit =>
+    const text = recovered ? [recovered.title, recovered.layout?.subtitle, recovered.author, ...(recovered.edits || []).flatMap(edit =>
       [edit.title, writingProseText(writingSharedFragment(binder.reading.ownerDocument, edit.html || ""))])].filter(Boolean).join("\n\n") :
-      [binder.bookFields?.title?.textContent, binder.bookFields?.author?.textContent,
+      [binder.bookFields?.title?.textContent, binder.bookFields?.subtitle?.textContent, binder.bookFields?.author?.textContent,
         ...[...binder.bookBodies].flatMap(([identity, body]) => [binder.bookTitles.get(identity)?.textContent, writingProseText(body)])].filter(Boolean).join("\n\n");
     globalThis.navigator?.clipboard?.writeText(text).then(() => { copy.textContent = "Copied"; }).catch(() => { copy.textContent = "Select the text to copy"; });
   });
@@ -8350,7 +9647,7 @@ function acknowledgeSharedBinderBook(runtime, ack) {
       const saved = manuscript.sections.find(row => row.id === edit.id);
       return saved?.html === edit.html && saved?.title === edit.title;
     }) && latest.title === candidate.title && (latest.author || "") === candidate.author &&
-      JSON.stringify(latest.layout || {}) === JSON.stringify(candidate.layout || {});
+      sharedBinderBookLayoutsEqual(latest.layout, candidate.layout);
     if (committed) sent = candidate;
     else if (latest.revision !== candidate.book_revision) {
       replaceSharedBinderBookMetadata(binder, state.base);
@@ -8386,10 +9683,11 @@ function acknowledgeSharedBinderBook(runtime, ack) {
     replaceSharedBinderBookMetadata(binder, latest);
     binder.bookSent = null; binder.bookSaveError = false; state.conflict = false;
     binder.bookPreview = manuscript; binder.bookPreviewRequest = binderBookVersions(latest);
-    binder.bookMetaDirty = metadata.title !== latest.title || metadata.author !== (latest.author || "") || JSON.stringify(metadata.layout) !== JSON.stringify(latest.layout || {});
+    binder.bookMetaDirty = metadata.title !== latest.title || metadata.author !== (latest.author || "") || !sharedBinderBookLayoutsEqual(metadata.layout, latest.layout);
     if (binder.bookMetaDirty) {
       if (binder.bookFields.title) binder.bookFields.title.textContent = metadata.title;
       if (binder.bookFields.author) binder.bookFields.author.textContent = metadata.author;
+      if (binder.bookFields.subtitle) paintBinderBookSubtitle(binder.bookFields.subtitle, metadata.layout.subtitle || "");
       binder.bookLayoutDraft = metadata.layout;
     } else binder.bookLayoutDraft = null;
     for (const {section, merged, latest: after} of patches) {
@@ -8401,6 +9699,7 @@ function acknowledgeSharedBinderBook(runtime, ack) {
     }
     state.base = structuredClone(latest); state.manuscript = structuredClone(manuscript); state.recovery = null; state.deferred = null; state.failedSent = null;
     binder.bookEditRevision = binder.bookMetaDirty || binder.bookDirty.size ? latest.revision : null;
+    if (ack?.binder_book_outline && typeof finishBinderBookOutline === "function") finishBinderBookOutline(runtime, saved);
     binder.bookNotice.hidden = true;
     binderBookStatus(runtime, binder.bookDirty.size || binder.bookMetaDirty ? "Saving shared edits…" : "Saved to shared Book");
     journalSharedBinderBook(runtime);
@@ -8441,16 +9740,245 @@ function applySharedBinderBookAccess(runtime, book) {
   }
 }
 
+// Native view transitions suppress animation frames while their update
+// promise is pending. Layout preparation must run as a task in that phase;
+// otherwise waiting for a frame to release the promise deadlocks the switch.
+// The returned cancellation function works for both scheduling mechanisms.
+function scheduleWritingModeLayout(view, callback) {
+  let active = true;
+  const pending = view.careWritingModeTransition;
+  const run = () => {
+    if (!active) return;
+    active = false;
+    if (!pending?.superseded) callback();
+  };
+  const task = Boolean(pending?.transition && !pending.completed) ||
+    typeof view.requestAnimationFrame !== "function";
+  const handle = task ? view.setTimeout(run, 0) : view.requestAnimationFrame(run);
+  return () => {
+    if (!active) return;
+    active = false;
+    if (task) view.clearTimeout(handle);
+    else view.cancelAnimationFrame(handle);
+  };
+}
+
+// Keep the outgoing manuscript on screen until the other mode has restored
+// its real layout and reading position. Both component hosts share this record.
+function writingModeTransitionPending(view, mode, draft) {
+  const pending = view.careWritingModeTransition;
+  return Boolean(pending && !pending.completed && pending.mode === mode && pending.draft === draft);
+}
+
+function completeWritingModeTransition(view, mode, draft) {
+  const pending = view.careWritingModeTransition;
+  if (!pending || pending.completed || pending.mode !== mode || pending.draft !== draft) return false;
+  pending.completed = true;
+  view.clearTimeout(pending.timer);
+  pending.release();
+  if (!pending.transition && view.careWritingModeTransition === pending) delete view.careWritingModeTransition;
+  return true;
+}
+
+function cancelWritingModeTransition(view) {
+  const pending = view.careWritingModeTransition;
+  if (!pending) return;
+  completeWritingModeTransition(view, pending.mode, pending.draft);
+  pending.transition?.skipTransition();
+}
+
+// A captured root has the old viewport's paper and text coordinates. Never
+// blend it over a resized live manuscript. Retain the actual mode handoff so
+// its incoming layout and reading position can still finish normally.
+function invalidateWritingModeSnapshot(view) {
+  const pending = view.careWritingModeTransition;
+  if (!pending?.transition) return;
+  const transition = pending.transition;
+  pending.snapshotInvalidated = true;
+  pending.transition = null;
+  pending.capture();
+  pending.release();
+  transition.skipTransition();
+  if (pending.completed && view.careWritingModeTransition === pending) delete view.careWritingModeTransition;
+}
+
+function afterWritingModeSnapshot(view, navigate) {
+  const pending = view.careWritingModeTransition;
+  if (!pending || !pending.transition) return navigate();
+  pending.captured.then(() => {
+    if (!pending.superseded && (view.careWritingModeTransition === pending || pending.completed)) navigate();
+  });
+}
+
+function beginWritingModeTransition(view, mode, draft) {
+  if (!["studio", "reader"].includes(mode) || typeof draft !== "string" || !draft) return;
+  if (writingModeTransitionPending(view, mode, draft)) return;
+  const previous = view.careWritingModeTransition;
+  if (previous) {
+    previous.superseded = true;
+    cancelWritingModeTransition(view);
+  }
+  const doc = view.document;
+  if (!view.careWritingModeTransitionListener && doc) {
+    view.addEventListener("care-writing-mode-ready", event => {
+      completeWritingModeTransition(view, event.detail?.mode, event.detail?.draft);
+    });
+    const resized = () => invalidateWritingModeSnapshot(view);
+    view.addEventListener("resize", resized);
+    view.visualViewport?.addEventListener("resize", resized);
+    doc.addEventListener?.("fullscreenchange", resized);
+    if (typeof view.MutationObserver === "function" && doc.documentElement) {
+      new view.MutationObserver(resized).observe(doc.documentElement, {
+        attributes: true, attributeFilter: ["data-care-native-fullscreen", "data-care-writing-fullscreen"],
+      });
+    }
+    view.careWritingModeTransitionListener = true;
+  }
+  let release, captured;
+  const prepared = new Promise(resolve => { release = resolve; });
+  const snapshot = new Promise(resolve => { captured = resolve; });
+  const pending = {mode, draft, release, capture: captured, captured: snapshot, completed: false, transition: null, timer: null};
+  view.careWritingModeTransition = pending;
+  if (typeof doc?.startViewTransition === "function") {
+    if (!doc.querySelector("[data-care-mode-transition-style]")) {
+      const style = doc.createElement("style");
+      style.setAttribute("data-care-mode-transition-style", "");
+      style.textContent = `
+        ::view-transition-group(root) { animation: none; }
+        ::view-transition-old(root) { animation: care-mode-out 170ms ease-out both; mix-blend-mode: normal; }
+        ::view-transition-new(root) { animation: care-mode-in 170ms ease-out both; mix-blend-mode: normal; }
+        @keyframes care-mode-out { to { opacity: 0; } }
+        @keyframes care-mode-in { from { opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) {
+          ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .01ms; }
+        }
+      `;
+      doc.head.append(style);
+    }
+    try {
+      pending.transition = doc.startViewTransition(() => {
+        captured();
+        return prepared;
+      });
+      // A native transition can be skipped by a backgrounded WebView. Restore
+      // normal rendering in that case; the mode handoff remains authoritative.
+      pending.transition.finished.catch(() => {}).finally(() => {
+        captured();
+        if (pending.snapshotInvalidated) return;
+        if (!pending.completed) {
+          pending.completed = true;
+          view.clearTimeout(pending.timer);
+          pending.release();
+        }
+        if (view.careWritingModeTransition === pending) delete view.careWritingModeTransition;
+      });
+    } catch {
+      // Older WebViews keep the same restored geometry without a crossfade.
+      pending.transition = null;
+    }
+  }
+  pending.timer = view.setTimeout(() => {
+    if (pending.completed) return;
+    completeWritingModeTransition(view, mode, draft);
+    pending.transition?.skipTransition();
+  }, 4000);
+}
+
 // Match the visible prose across the editable and read-only renderers by block ID.
-function rememberWritingModePosition(view, mode, draft, scroller, blocks, attribute, {top = 0, zoom} = {}) {
+function writingModeSourceDocument(value) {
+  return typeof value === "string" ? value.replace(/^shared-([a-f0-9]{32})$/, "$1") : "";
+}
+
+const writingModeTextWidgets = "[data-a4-break],[data-writing-footnote],[data-book-pagination-pages],[data-book-pagination-probe],.writing-a4-pages,.reference-mark,button,input,select,textarea,[aria-hidden=true],[contenteditable=false]";
+
+function writingModeTextNodes(block) {
+  const doc = block?.ownerDocument;
+  if (!doc?.createTreeWalker) return [];
+  const nodes = [], walker = doc.createTreeWalker(block, 4);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.data && !node.parentElement?.closest(writingModeTextWidgets)) nodes.push(node);
+  }
+  return nodes;
+}
+
+function writingModeTextRect(block, offset) {
+  const doc = block?.ownerDocument;
+  if (!doc?.createRange || !Number.isInteger(offset) || offset < 0) return null;
+  for (const node of writingModeTextNodes(block)) {
+    if (offset >= node.length) { offset -= node.length; continue; }
+    const range = doc.createRange();
+    range.setStart(node, offset); range.setEnd(node, offset + 1);
+    return Array.from(range.getClientRects()).find(rect => rect.width > 0 && rect.height > 0) || null;
+  }
+  return null;
+}
+
+function writingModeTextAnchor(block, top) {
+  const doc = block?.ownerDocument;
+  if (!doc?.createRange || !(doc.caretRangeFromPoint || doc.caretPositionFromPoint)) return null;
+  const nodes = writingModeTextNodes(block), range = doc.createRange();
+  let prefix = 0;
+  for (const node of nodes) {
+    range.setStart(node, 0); range.setEnd(node, node.length);
+    const line = Array.from(range.getClientRects()).find(rect => rect.width > 0 && rect.height > 0 && rect.bottom > top + 1);
+    if (!line) { prefix += node.length; continue; }
+    const x = line.left + Math.min(1, line.width / 2);
+    const y = Math.min(line.bottom - .5, Math.max(line.top + .5, top + .5));
+    const caret = doc.caretRangeFromPoint?.(x, y) || doc.caretPositionFromPoint?.(x, y);
+    const target = caret?.startContainer || caret?.offsetNode;
+    const localOffset = caret?.startOffset ?? caret?.offset;
+    let offset = 0;
+    for (const candidate of nodes) {
+      if (candidate === target && Number.isInteger(localOffset)) {
+        offset += Math.min(Math.max(0, localOffset), candidate.length);
+        const rect = writingModeTextRect(block, offset);
+        if (rect) return {offset, ratio: (top - rect.top) / rect.height};
+        break;
+      }
+      offset += candidate.length;
+    }
+    // A hit in an inline wrapper or a page gap has no text caret. Measure the
+    // first character on the visible line directly, keeping native selection intact.
+    let low = 0, high = node.length - 1;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      range.setStart(node, 0); range.setEnd(node, middle + 1);
+      const boxes = Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0);
+      if (!boxes.length || boxes[boxes.length - 1].bottom <= top + 1) low = middle + 1;
+      else high = middle;
+    }
+    const rect = writingModeTextRect(block, prefix + low);
+    return rect ? {offset: prefix + low, ratio: (top - rect.top) / rect.height} : null;
+  }
+  return null;
+}
+
+function rememberWritingModePosition(view, mode, draft, scroller, blocks, attribute,
+  {top = 0, zoom, layout, documentOf, pageOf} = {}) {
   if (!draft || !scroller) return;
   const first = scroller.scrollTop > 1 && Array.from(blocks).find(block => block.getBoundingClientRect().bottom > top + 1);
   const rect = first && first.getBoundingClientRect();
   view.careWritingModePosition = {
     mode, draft, time: Date.now(), block: first ? first.getAttribute(attribute) : "",
+    document: first && documentOf ? writingModeSourceDocument(documentOf(first)) : "",
+    page: first && pageOf ? pageOf(first) || "" : "",
     ratio: rect && rect.height ? (top - rect.top) / rect.height : 0,
-    zoom,
+    text: first && first.getAttribute(attribute) ? writingModeTextAnchor(first, top) : null,
+    scrollTop: scroller.scrollTop,
+    progress: scroller.scrollHeight > scroller.clientHeight ? scroller.scrollTop / (scroller.scrollHeight - scroller.clientHeight) : 0,
+    zoom, layout,
   };
+}
+
+function findWritingModeBlock(position, blocks, attribute, {documentOf, pageOf} = {}) {
+  const source = writingModeSourceDocument(position?.document);
+  return Array.from(blocks).find(block => {
+    if (position.block) {
+      if (block.getAttribute(attribute) !== position.block) return false;
+      return !source || !documentOf || writingModeSourceDocument(documentOf(block)) === source;
+    }
+    return position.page && pageOf && pageOf(block) === position.page;
+  });
 }
 
 function takeWritingModePosition(view, mode, draft) {
@@ -8462,8 +9990,13 @@ function takeWritingModePosition(view, mode, draft) {
 
 function restoreWritingModePosition(position, scroller, block, top = 0) {
   const rect = block?.getBoundingClientRect();
+  const text = position.text && writingModeTextRect(block, position.text.offset);
   // A paragraph can wrap differently in the two modes. Keep the same part of it in view.
-  scroller.scrollTop = rect ? scroller.scrollTop + rect.top + rect.height * position.ratio - top : 0;
+  const extent = scroller.scrollHeight - scroller.clientHeight;
+  const fallback = Number.isFinite(extent) && extent > 0 && Number.isFinite(position.progress)
+    ? extent * position.progress : Number.isFinite(position.scrollTop) ? position.scrollTop : 0;
+  scroller.scrollTop = text ? scroller.scrollTop + text.top + text.height * position.text.ratio - top :
+    rect ? scroller.scrollTop + rect.top + rect.height * position.ratio - top : fallback;
 }
 
 /* Keep document controls with the full Studio format bar. The original nodes
@@ -8474,6 +10007,13 @@ function installWritingToolbarControls(runtime) {
   const binder = runtime.root.querySelector("[data-binder-edge]");
   const zoom = runtime.root.querySelector("[data-writing-zoom]");
   if (!tools || !binder) return;
+
+  const history = tools.querySelector(".history");
+  const versions = runtime.root.querySelector('[data-action="recovery-history"]');
+  if (history && versions) {
+    versions.setAttribute("aria-label", "Version history");
+    history.append(versions);
+  }
 
   const group = tools.ownerDocument.createElement("div");
   group.className = "format-group format-navigation-tools";
@@ -8523,6 +10063,277 @@ function installLibrarianFind(runtime) {
   if (!pane) return;
   pane.classList.add("librarian-find");
   paintLibrarianFind(runtime);
+}
+
+// Only locations the Library companion can reopen belong in this menu.
+function librarianRecentLibraryRoute(value) {
+  if (!value || typeof value !== "object") return null;
+  const route = {};
+  for (const key of ["view", "work", "chapter", "unit", "ref", "routes", "archived", "study_set",
+    "connection", "connection_ref", "connection_pane", "field", "member", "pane", "focus_axiom", "focus_passage",
+    "inspect_kind", "inspect_id", "inspect_surface", "inspect_scope", "source_original", "q"]) {
+    if (typeof value[key] === "string" && value[key] && value[key].length <= 2048) route[key] = value[key];
+  }
+  return ((route.view === "workspace" && route.work) || (route.view === "field" && route.field) ||
+    ["library", "landing", "saved"].includes(route.view)) ? route : null;
+}
+
+function localLibrarianRecents(host) {
+  const rows = [];
+  function add(params, title, kind, at = "") {
+    const route = librarianRecentLibraryRoute(params);
+    if (route && title) rows.push({route, title, kind, at});
+  }
+  const address = new URL(host.location.href);
+  const appRoot = address.pathname.replace(/\/(?:writing-studio|care-reader)\/?$/, "").replace(/\/$/, "");
+  function routeAt(value) {
+    if (!value) return null;
+    try {
+      const url = new URL(value, address);
+      if (url.origin === address.origin && [appRoot, ""].includes(url.pathname.replace(/\/$/, ""))) {
+        return Object.fromEntries(url.searchParams);
+      }
+    } catch {}
+    return null;
+  }
+  const kinds = {book:"Book", field:"Field", "study set":"Study set", axiom:"Axiom", passage:"Passage"};
+  for (const key of ["care-librarian-pane-readings-v1", "care-writing-book-history-v1", "care-writing-reference-history-v1",
+    "care-studio-reference-history-v1", "care-studio-embedded-reference-history-v1", "care-reference-history-v1"]) {
+    let saved;
+    try { saved = JSON.parse(host.sessionStorage.getItem(key) || "[]"); } catch { continue; }
+    if (!Array.isArray(saved)) continue;
+    for (const row of saved.slice(0, 60)) {
+      if (row?.id && Object.hasOwn(kinds, row.kind)) {
+        add(row.studio_route || row.route || routeAt(row.destination), row.title || row.id, kinds[row.kind], row.at);
+      }
+    }
+  }
+  for (const visit of host.careLibraryHistory?.recent(60) || []) {
+    const params = routeAt(visit.url);
+    // Shelf filters and collections recorded without a URL cannot be restored in the companion.
+    if (params && !visit.view) add(params, visit.title, visit.kind);
+  }
+  host.document.dispatchEvent(new host.CustomEvent("care:librarian-library-recents", {detail:{add}}));
+  const seen = new Set();
+  return rows.sort((a, b) => String(b.at).localeCompare(String(a.at))).filter(row => {
+    const key = new URLSearchParams(row.route).toString();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function installLibrarianRecents(trigger, menu, host, openLibrary, signal) {
+  const list = menu?.querySelector("[data-recent-list]");
+  if (!trigger || !list) return;
+  const doc = trigger.ownerDocument, view = doc.defaultView;
+  const popover = typeof menu.showPopover === "function";
+  if (popover) menu.setAttribute("popover", "manual");
+  trigger.setAttribute("aria-haspopup", "menu");
+  trigger.setAttribute("aria-controls", [trigger.getAttribute("aria-controls"), menu.id].filter(Boolean).join(" "));
+  trigger.setAttribute("aria-keyshortcuts", "ArrowDown Shift+F10");
+  trigger.setAttribute("aria-description", "Hold, or press Down Arrow, for recent Library items.");
+  trigger.title = "Open Library · Hold for recent items";
+  let press, timer, suppressClick = false, previousExpanded;
+
+  function cancelPress() {
+    view.clearTimeout(timer);
+    press = null;
+  }
+  function close(restoreFocus = false) {
+    cancelPress();
+    if (menu.hidden) return;
+    if (popover && menu.matches(":popover-open")) menu.hidePopover();
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", previousExpanded || "false");
+    if (restoreFocus) trigger.focus({preventScroll:true});
+  }
+  function show() {
+    if (!menu.hidden) return;
+    const choices = localLibrarianRecents(host).map(row => {
+      const choice = doc.createElement("button");
+      choice.type = "button";
+      choice.tabIndex = -1;
+      choice.setAttribute("role", "menuitem");
+      const title = doc.createElement("span"), kind = doc.createElement("small");
+      title.textContent = row.title;
+      kind.textContent = row.kind;
+      choice.append(title, kind);
+      choice.onclick = () => { close(true); openLibrary(row.route, row.title); };
+      return choice;
+    });
+    if (!choices.length) {
+      const empty = doc.createElement("p");
+      empty.setAttribute("role", "status");
+      empty.textContent = "No recent Library items.";
+      choices.push(empty);
+    }
+    list.replaceChildren(...choices);
+    previousExpanded = trigger.getAttribute("aria-expanded");
+    trigger.setAttribute("aria-expanded", "true");
+    menu.hidden = false;
+    if (popover) {
+      menu.showPopover();
+      const rect = trigger.getBoundingClientRect();
+      const width = Math.min(288, view.innerWidth - 16);
+      menu.style.width = width + "px";
+      menu.style.left = Math.max(8, Math.min(rect.left, view.innerWidth - width - 8)) + "px";
+      const height = menu.offsetHeight;
+      const top = rect.bottom + height + 5 < view.innerHeight ? rect.bottom + 5 : rect.top - height - 5;
+      menu.style.top = Math.max(8, Math.min(top, view.innerHeight - height - 8)) + "px";
+    }
+    (list.querySelector("button") || menu).focus({preventScroll:true});
+  }
+  const listen = (node, name, handler, capture = false) => node.addEventListener(name, handler, {capture, signal});
+  listen(trigger, "pointerdown", event => {
+    cancelPress();
+    suppressClick = false;
+    if (event.button !== 0 || event.isPrimary === false || trigger.disabled) return;
+    press = {id:event.pointerId, x:event.clientX, y:event.clientY};
+    timer = view.setTimeout(() => { suppressClick = true; show(); }, 420);
+  });
+  listen(doc, "pointermove", event => {
+    if (press?.id === event.pointerId && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) {
+      suppressClick = true;
+      cancelPress();
+    }
+  }, true);
+  const release = event => { if (press?.id === event.pointerId) cancelPress(); };
+  listen(doc, "pointerup", release, true);
+  listen(doc, "pointercancel", release, true);
+  listen(trigger, "pointerleave", release);
+  listen(trigger, "dragenter", () => close());
+  listen(trigger, "contextmenu", event => {
+    event.preventDefault();
+    cancelPress();
+    suppressClick = true;
+    show();
+  });
+  listen(trigger, "click", event => {
+    if (suppressClick) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      suppressClick = false;
+    } else close();
+  }, true);
+  listen(trigger, "keydown", event => {
+    if (event.key === "Escape" && press) {
+      event.preventDefault(); event.stopPropagation(); cancelPress(); suppressClick = true;
+      return;
+    }
+    suppressClick = false;
+    if (event.key === "ArrowDown" || event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      event.preventDefault(); event.stopPropagation(); cancelPress(); show();
+    }
+  });
+  listen(menu, "keydown", event => {
+    if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Escape") event.preventDefault();
+      event.stopPropagation(); close(true); return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const buttons = [...list.querySelectorAll("button")];
+    if (!buttons.length) return;
+    event.preventDefault(); event.stopPropagation();
+    const index = buttons.indexOf(event.target);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 :
+      (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+    buttons[next].focus();
+  });
+  listen(doc, "pointerdown", event => {
+    const path = event.composedPath();
+    if (!path.includes(trigger) && !path.includes(menu)) close();
+  }, true);
+  listen(view, "blur", () => close());
+  listen(view, "resize", () => close());
+  signal?.addEventListener("abort", () => close(), {once:true});
+  return close;
+}
+
+// A decorative activity wash, driven only by the existing search lifecycle.
+// There is no estimated percentage, animation timer, or manuscript observer.
+function beginWritingScanFeedback(runtime, scope = "query") {
+  runtime.scanFeedback = {
+    identity: runtime.binder?.bookOverviewId || runtime.docId || "",
+    kind: runtime.searchKind,
+    settings: typeof writingSearchOptions === "function" ? JSON.stringify(writingSearchOptions(runtime)) : null,
+    scope,
+    awaiting: true,
+  };
+  paintWritingScanFeedback(runtime);
+}
+
+function writingScanFeedbackNodes(runtime) {
+  const pane = runtime.suggestionPane;
+  const actions = pane?.querySelector?.(".scan-actions");
+  if (!actions) return null;
+  if (!runtime.scanFeedbackStatus?.isConnected) {
+    const status = document.createElement("p");
+    status.className = "scan-feedback-status";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    status.setAttribute("aria-atomic", "true");
+    const heading = document.createElement("span");
+    heading.className = "scan-feedback-heading";
+    const detail = document.createElement("span");
+    detail.className = "scan-feedback-detail";
+    detail.textContent = "The first scan can take a little longer while the Library gets ready.";
+    status.append(heading, detail);
+    status.hidden = true;
+    actions.after(status);
+    runtime.scanFeedbackStatus = status;
+    runtime.scanFeedbackHeading = heading;
+  }
+  return {pane, actions, status: runtime.scanFeedbackStatus, heading: runtime.scanFeedbackHeading};
+}
+
+function paintWritingScanFeedback(runtime, state = null) {
+  const nodes = writingScanFeedbackNodes(runtime);
+  if (!nodes) return;
+  const current = runtime.binder?.bookOverviewId || runtime.docId || "";
+  let feedback = runtime.scanFeedback;
+  if (feedback && (feedback.identity !== current || feedback.kind !== runtime.searchKind ||
+      (feedback.settings && typeof writingSearchOptions === "function" &&
+       feedback.settings !== JSON.stringify(writingSearchOptions(runtime))))) feedback = runtime.scanFeedback = null;
+  const progress = runtime.searchProgress;
+  const matches = state?.matchesSettings ?? (typeof matchingWritingSearchSettings !== "function" ||
+    matchingWritingSearchSettings(runtime, progress));
+  const action = [runtime.queued, runtime.pending].find(value =>
+    ["scan", "scan-deeper", "scan-poll"].includes(value?.type) &&
+    (!value.extra?.search_kind || value.extra.search_kind === runtime.searchKind) &&
+    (!value.extra?.search_mode || value.extra.search_mode === runtime.searchMode));
+  const running = matches && progress?.status === "running";
+  const observed = Boolean(action || running);
+  if (feedback && observed) feedback.awaiting = false;
+  const error = Boolean(runtime.error || (matches && progress?.error && !action && !feedback?.awaiting));
+  const busy = !error && Boolean(state ? state.waiting || state.deepening || state.running ||
+    feedback?.awaiting : observed || feedback?.awaiting);
+  const append = Boolean(state?.deepening || action?.type === "scan-deeper" ||
+    feedback?.scope === "deeper" || (running && progress.append));
+  const scope = append ? "deeper" : action?.extra?.studio_scan_scope || action?.extra?.scope ||
+    feedback?.scope || progress?.studio_scan_scope || runtime.lastSearchScope || "query";
+  const selected = scope === "passage" ? "scan-passage" : scope === "chapter" ? "scan-chapter" :
+    ["book", "document", "draft"].includes(scope) ? "scan-draft" : scope === "deeper" ? "scan-deeper" : "query";
+  if (nodes.pane.dataset.scanBusy !== String(busy)) nodes.pane.dataset.scanBusy = String(busy);
+  for (const button of nodes.pane.querySelectorAll(
+    '.scan-actions button, [data-search-submit], [data-action="scan-deeper"]')) {
+    const active = busy && (selected === "query" ? button.hasAttribute("data-search-submit") :
+      button.dataset.action === selected);
+    if (button.dataset.scanBusy !== String(active)) button.dataset.scanBusy = String(active);
+    if (button.getAttribute("aria-busy") !== String(active)) button.setAttribute("aria-busy", String(active));
+  }
+  nodes.status.hidden = !busy;
+  if (busy) {
+    const kind = runtime.searchKind === "passage" ? "source passages" : "Library ideas";
+    const heading = append ? "Looking further through the Library…" :
+      selected === "scan-passage" ? `Finding ${kind} for your passage…` :
+      selected === "scan-chapter" ? `Finding ${kind} for this chapter…` :
+      selected === "scan-draft" ? `Finding ${kind} for your ${scope === "book" ? "book" : "draft"}…` :
+      `Searching ${kind}…`;
+    if (nodes.heading.textContent !== heading) nodes.heading.textContent = heading;
+  } else if (feedback) {
+    feedback.awaiting = false;
+  }
 }
 
 const writingResumeLibraryIcon = '<svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M10 5C8 3.7 5.4 3.4 2.5 4.2v11c2.9-.8 5.5-.5 7.5.8m0-11c2-1.3 4.6-1.6 7.5-.8v11c-2.9-.8-5.5-.5-7.5.8m0-11v11"/></svg>';
@@ -8933,8 +10744,406 @@ function renderWritingOutlineTree(runtime) {
   paintWritingOutlineTreeActive(tree);
 }
 
-const instances = new WeakMap();
+const writingBrowserRecoveryPrefix = "care-private-draft-text-v1:";
+const writingBrowserRecoveryBudget = 1_500_000;
+const writingBrowserRecoveryCopies = 24;
+const writingRecoveryCheckpointInterval = 8_000;
+const writingRecoveryPostInterval = 750;
+const writingRecoveryChrome = "[data-a4-break], [data-writing-footnote]";
+
+function writingRecoveryProse(node) {
+  // Read authored nodes without a synchronous layout pass. Page dividers
+  // and generated citation numbers are not part of the author's prose.
+  if (node.nodeType === 3) return node.data;
+  if (node.matches?.(writingRecoveryChrome)) return "";
+  if (node.localName === "br") return "\n";
+  if (blockTags.has(node.localName) && node.childNodes?.length === 1 && node.childNodes[0].localName === "br") return "";
+  const pieces = [];
+  for (const child of node.childNodes || []) {
+    if (child.matches?.(writingRecoveryChrome)) continue;
+    const text = writingRecoveryProse(child);
+    const block = blockTags.has(child.localName) || ["li", "tr"].includes(child.localName);
+    if (block && pieces.length && !pieces.at(-1).endsWith("\n")) pieces.push("\n");
+    pieces.push(text);
+    if (block && child.nextSibling && !text.endsWith("\n")) pieces.push("\n");
+    if (["td", "th"].includes(child.localName) && child.nextSibling) pieces.push("\t");
+  }
+  return pieces.join("");
+}
+
+function storedWritingBrowserCopies(prefix = writingBrowserRecoveryPrefix) {
+  const copies = [];
+  try {
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(prefix)) continue;
+      const value = localStorage.getItem(key);
+      try {
+        const copy = JSON.parse(value);
+        if (Number.isFinite(copy?.at) && typeof copy.text === "string" && typeof copy.title === "string") {
+          copies.push({key, size: value.length, copy});
+        }
+      } catch { /* One invalid copy does not hide the others. */ }
+    }
+  } catch { /* Storage may be unavailable in a transient browser session. */ }
+  return copies.sort((left, right) => right.copy.at - left.copy.at);
+}
+
+function saveWritingBrowserCopy(key, copy) {
+  try {
+    localStorage.setItem(key, JSON.stringify(copy));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function pruneWritingBrowserCopies() {
+  let size = 0;
+  const retainedDocuments = new Set();
+  try {
+    for (const [index, row] of storedWritingBrowserCopies().entries()) {
+      const documentId = row.key.slice(writingBrowserRecoveryPrefix.length).split(":", 1)[0];
+      const removed = row.copy.acknowledged && retainedDocuments.has(documentId) &&
+        (index >= writingBrowserRecoveryCopies || size + row.size > writingBrowserRecoveryBudget);
+      if (removed) localStorage.removeItem(row.key);
+      else {
+        size += row.size;
+        retainedDocuments.add(documentId);
+      }
+    }
+  } catch { /* The successfully stored copy remains available. */ }
+}
+
+function writingBrowserCopyBase(documentId, copy) {
+  return writingBrowserRecoveryPrefix + documentId + ":" + copy.writer_id;
+}
+
+function writingCopyLosesText(before, after) {
+  for (const field of ["title", "text"]) {
+    const old = before[field], current = after[field];
+    if (old === current) continue;
+    let start = 0, end = old.length, other = current.length;
+    while (start < end && start < other && old[start] === current[start]) start++;
+    while (end > start && other > start && old[end - 1] === current[other - 1]) { end--; other--; }
+    if (end > start) return true;
+  }
+  return (before.footnotes || []).some((note, index) => {
+    const current = after.footnotes?.[index] || "";
+    return current !== note && !current.includes(note);
+  });
+}
+
+function readWritingBrowserCopy(key) {
+  try { return JSON.parse(localStorage.getItem(key)); }
+  catch { return null; }
+}
+
+function keepWritingBrowserCheckpoint(runtime, copy) {
+  const base = writingBrowserCopyBase(runtime.docId, copy);
+  const key = base + ":history:" + copy.sequence;
+  const live = readWritingBrowserCopy(base + ":live");
+  const verified = live?.sequence === copy.sequence ? live : copy;
+  queueWritingRecoveryCopy(runtime, verified, false);
+  return Boolean(readWritingBrowserCopy(key)) || saveWritingBrowserCopy(key, verified);
+}
+
+function isWritingRecoveryDraft(runtime) {
+  return Boolean(runtime.docId && !writingSharedDocument(runtime.docId) &&
+    !runtime.binder?.bookOverviewId && !runtime.bookCitationOwner);
+}
+
+function captureWritingBrowserRecovery(runtime, changedBlock = null, bodyUnchanged = false, provisional = false) {
+  if (!isWritingRecoveryDraft(runtime) || !runtime.paper) return;
+  const old = runtime.browserRecovery;
+  const samePaper = old?.docId === runtime.docId && old.paper === runtime.paper;
+  const children = runtime.paper.childNodes;
+  let content = samePaper ? old.content : null;
+  if (!content || !bodyUnchanged) {
+    if (changedBlock && content?.positions.has(changedBlock) &&
+        changedBlock.parentNode === runtime.paper && content.childCount === children.length) {
+      content.parts[content.positions.get(changedBlock)] = writingRecoveryProse(changedBlock);
+    } else {
+      const nodes = [...children].filter(node => !node.matches?.(writingRecoveryChrome));
+      content = {childCount: children.length, parts: nodes.map(writingRecoveryProse),
+        positions: new Map(nodes.map((node, index) => [node, index]))};
+    }
+  }
+  const title = runtime.title.value;
+  const text = content.parts.join("\n");
+  const notes = new Map((runtime.references || []).map(reference => [reference.id, reference.note || ""]));
+  for (const [identity, note] of runtime.footnoteNotes || []) notes.set(identity, note);
+  const footnotes = [...notes.values()].filter(Boolean);
+  const notesKey = JSON.stringify(footnotes);
+  if (samePaper && old.copy.title === title && old.copy.text === text && old.notesKey === notesKey &&
+      Boolean(old.copy.provisional) === provisional && old.saved) {
+    old.content = content;
+    return old.copy;
+  }
+  runtime.recoveryWriter ||= id();
+  runtime.recoverySequence = (runtime.recoverySequence || 0) + 1;
+  const copy = {
+    title, text, footnotes, at: Date.now(), writer_id: runtime.recoveryWriter,
+    sequence: runtime.recoverySequence, base_revision: runtime.revision,
+    ...(provisional && {provisional: true}),
+  };
+  const key = writingBrowserCopyBase(runtime.docId, copy) + ":live";
+  const durable = samePaper ? old.durable : readWritingBrowserCopy(key);
+  const previous = samePaper ? old.copy : durable;
+  const destructive = Boolean(previous && writingCopyLosesText(previous, copy));
+  let checkpointAt = samePaper ? old.checkpointAt : durable?.at ?? copy.at;
+  const stillDeleting = samePaper && old.destructive && old.saved;
+  const checkpoint = [previous, durable].filter(Boolean).filter(
+    (entry, index, source) => source.indexOf(entry) === index && !entry.provisional &&
+      (provisional || destructive && !stillDeleting || copy.at - checkpointAt >= writingRecoveryCheckpointInterval));
+  let canReplace = true;
+  for (const entry of checkpoint) {
+    if (!keepWritingBrowserCheckpoint(runtime, entry) && entry === durable) canReplace = false;
+  }
+  if (checkpoint.length) checkpointAt = copy.at;
+  const saved = canReplace && saveWritingBrowserCopy(key, copy);
+  runtime.browserRecovery = {
+    docId: runtime.docId, paper: runtime.paper, content, copy, notesKey, saved, destructive, checkpointAt,
+    durable: saved ? copy : durable,
+  };
+  if (saved && (!samePaper || checkpoint.length)) pruneWritingBrowserCopies();
+  queueWritingRecoveryCopy(runtime, copy);
+  updateWritingBrowserRecoveryButton(runtime);
+  updateWritingRecoveryWarning(runtime);
+  return copy;
+}
+
+function writingBrowserRecoveryFor(documentId) {
+  if (!documentId || writingSharedDocument(documentId)) return [];
+  const seen = new Set();
+  return storedWritingBrowserCopies(writingBrowserRecoveryPrefix + documentId + ":").filter(({key, copy}) => {
+    const identity = copy.writer_id ? copy.writer_id + ":" + copy.sequence : key;
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+    return true;
+  });
+}
+
+function writingRecoveryDocument(runtime) {
+  const binder = runtime.binder;
+  if (!binder?.bookOverviewId) return isWritingRecoveryDraft(runtime) ? runtime.docId : "";
+  const book = binder.contents.booksById.get(binder.bookOverviewId);
+  if (!book || book.shared) return "";
+  const identity = binder.activeBookBody?.dataset.bookSection;
+  const section = book.sections.find(row => row.id === identity && row.available);
+  return runtime.recoveryChapters?.[section?.document_id] ? section.document_id : "";
+}
+
+function updateWritingBrowserRecoveryButton(runtime) {
+  const button = runtime.root?.querySelector?.('[data-action="browser-recovery-copy"]');
+  if (!button) return;
+  const docId = writingRecoveryDocument(runtime);
+  const current = runtime.browserRecovery?.docId === docId ? runtime.browserRecovery : runtime.chapterRecovery?.get(docId)?.browserRecovery;
+  button.hidden = !(docId && (current?.saved || writingBrowserRecoveryFor(docId).length));
+}
+
+function writingRecoveryCopyText(copy) {
+  const notes = Array.isArray(copy.footnotes) && copy.footnotes.length
+    ? "\n\nFootnote notes\n" + copy.footnotes.join("\n") : "";
+  return copy.text + notes || copy.title;
+}
+
+function selectWritingBrowserCopy(runtime, index) {
+  const copy = runtime.browserRecoveryVersions?.[index]?.copy;
+  if (!copy) return;
+  runtime.clipboardField.value = writingRecoveryCopyText(copy);
+  runtime.clipboardField.focus();
+  runtime.clipboardField.select();
+}
+
+function openWritingBrowserRecovery(runtime) {
+  const rows = writingBrowserRecoveryFor(writingRecoveryDocument(runtime));
+  if (!rows.length || runtime.clipboardDialog.open) return;
+  runtime.browserRecoveryVersions = rows;
+  showClipboardDialog(runtime, null, "recovery-copy", writingRecoveryCopyText(rows[0].copy));
+  const dialog = runtime.clipboardDialog;
+  dialog.querySelector("[data-clipboard-title]").textContent = "Browser recovery copies";
+  const picker = dialog.querySelector("[data-browser-recovery-versions]");
+  picker.replaceChildren(...rows.map(({copy}, index) => {
+    const option = element("option", new Date(copy.at).toLocaleString() + " · " + copy.title);
+    option.value = String(index);
+    return option;
+  }));
+  picker.parentElement.hidden = rows.length < 2;
+}
+
+function updateWritingRecoveryWarning(runtime) {
+  const host = runtime.recoveryHost || runtime;
+  const warning = host.root?.querySelector?.("[data-recovery-warning]");
+  if (!warning) return;
+  const docId = writingRecoveryDocument(host);
+  const active = host.binder?.bookOverviewId ? host.chapterRecovery?.get(docId) : host;
+  const browser = active?.browserRecovery;
+  const transport = active?.recoveryTransport;
+  warning.hidden = !(browser?.docId === docId && !browser.saved && transport?.highestAcknowledged !== browser.copy.sequence &&
+    (!transport || transport.failures));
+}
+
+function writingRecoveryConnection(runtime, offered) {
+  if (!isWritingRecoveryDraft(runtime) || typeof offered?.capability !== "string" || !offered.capability) return;
+  try {
+    const url = new URL(offered.url, window.location.origin);
+    if (url.origin === window.location.origin && !url.username && !url.password && !url.search && !url.hash &&
+        ["/__care_studio_sync/drafts/private-recovery/", "/__care_private_recovery/drafts/"]
+          .some(prefix => url.pathname === prefix + encodeURIComponent(runtime.docId))) {
+      return {url: url.href, capability: offered.capability};
+    }
+  } catch { /* Invalid recovery endpoints are ignored. */ }
+}
+
+function configureWritingRecoveryTransport(runtime, offered) {
+  const old = runtime.recoveryTransport;
+  const connection = writingRecoveryConnection(runtime, offered);
+  if (old && (!connection || old.docId !== runtime.docId)) {
+    flushWritingRecoveryTransport(old, true);
+    old.detached = true;
+    runtime.recoveryTransport = null;
+  }
+  if (!connection) return;
+  const fresh = !runtime.recoveryTransport;
+  const state = runtime.recoveryTransport ||= {
+    runtime, docId: runtime.docId, lastAttempt: -Infinity, active: 0, failures: 0, waiting: new Map(),
+  };
+  state.connection = connection;
+  if (fresh) {
+    // The queue shares the browser's committed copy records. Reopening the
+    // draft after an outage replays its own outstanding records only.
+    for (const row of writingBrowserRecoveryFor(runtime.docId).reverse()) {
+      queueWritingRecoveryCopy(runtime, row.copy, row.key.endsWith(":live"), false);
+    }
+  }
+  scheduleWritingRecoveryTransport(state);
+  updateWritingRecoveryWarning(runtime);
+}
+
+function scheduleWritingRecoveryTransport(state) {
+  if (!state?.waiting.size || state.timer || state.active || state.detached) return;
+  const interval = writingRecoveryPostInterval * 2 ** state.failures;
+  const wait = Math.max(0, state.lastAttempt + interval - Date.now());
+  if (!wait) flushWritingRecoveryTransport(state);
+  else state.timer = setTimeout(() => flushWritingRecoveryTransport(state), wait);
+}
+
+function queueWritingRecoveryCopy(runtime, copy, live = true, schedule = true) {
+  const state = runtime.recoveryTransport;
+  if (!state || state.docId !== runtime.docId || copy.acknowledged || copy.provisional ||
+      typeof copy.writer_id !== "string" || !Number.isSafeInteger(copy.sequence) || copy.sequence < 1 ||
+      !Number.isSafeInteger(copy.base_revision) || copy.base_revision < 1) return;
+  const key = copy.writer_id + (live ? ":live" : ":" + copy.sequence);
+  const current = state.waiting.get(key);
+  if (!current || current.sequence <= copy.sequence) state.waiting.set(key, copy);
+  if (schedule) scheduleWritingRecoveryTransport(state);
+}
+
+function acknowledgeWritingRecoveryCopy(state, copy) {
+  const key = writingBrowserCopyBase(state.docId, copy);
+  for (const storageKey of [key + ":live", key + ":history:" + copy.sequence]) {
+    const persisted = readWritingBrowserCopy(storageKey);
+    if (persisted?.writer_id === copy.writer_id && persisted.sequence === copy.sequence) {
+      saveWritingBrowserCopy(storageKey, {...persisted, acknowledged: true});
+    }
+  }
+  for (const [waitingKey, candidate] of state.waiting) {
+    if (candidate.writer_id === copy.writer_id && candidate.sequence === copy.sequence) state.waiting.delete(waitingKey);
+  }
+  if (state.runtime.browserRecovery?.copy.writer_id === copy.writer_id &&
+      state.runtime.browserRecovery?.copy.sequence === copy.sequence) state.highestAcknowledged = copy.sequence;
+  pruneWritingBrowserCopies();
+  if (!state.detached) updateWritingRecoveryWarning(state.runtime);
+}
+
+function flushWritingRecoveryTransport(state, departing = false) {
+  if (!state) return;
+  clearTimeout(state.timer);
+  state.timer = null;
+  if (!state.waiting.size || state.detached || state.active && !departing) return;
+  const ordered = [...state.waiting.entries()].sort(([, a], [, b]) => a.at - b.at || a.sequence - b.sequence);
+  // Prioritise the last text the user saw on shutdown. Older pending
+  // checkpoints stay queued for replay and keep their original identities.
+  const [key, copy] = departing ? ordered.at(-1) : ordered[0];
+  state.waiting.delete(key);
+  state.active += 1;
+  state.lastAttempt = Date.now();
+  const {url, capability} = state.connection;
+  const {title, base_revision, writer_id, sequence} = copy;
+  const body = JSON.stringify({title, text: writingRecoveryCopyText(copy), base_revision, writer_id, sequence});
+  const launch = async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const response = await fetch(url, {
+        method: "POST", headers: {"Content-Type": "application/json", "X-Care-Recovery-Capability": capability},
+        body, credentials: "same-origin", redirect: "error", signal: controller.signal,
+        keepalive: departing && body.length * 3 < 60_000,
+      });
+      if (!response.ok || response.headers.get("X-Care-Recovery-Version") !== "1" ||
+          (await response.json()).saved !== true) throw new Error("Recovery copy was not acknowledged");
+      state.failures = 0;
+      acknowledgeWritingRecoveryCopy(state, copy);
+    } catch {
+      // Retry the identical sequence only if no later editor state superseded
+      // it. The local text and rich browser copies do not depend on the HTTP path.
+      const later = state.waiting.get(key);
+      if (!later || later.sequence <= copy.sequence) state.waiting.set(key, copy);
+      state.failures = Math.min(5, state.failures + 1);
+      if (!state.detached) updateWritingRecoveryWarning(state.runtime);
+    } finally {
+      clearTimeout(timeout);
+      state.active -= 1;
+      scheduleWritingRecoveryTransport(state);
+    }
+  };
+  void launch();
+}
+
+function captureWritingChapterRecovery(runtime, book, section, body, changedBlock) {
+  if (book?.shared || !section?.available || !body?.bookLoaded || !runtime.recoveryChapters?.[section.document_id]) return;
+  const docId = section.document_id;
+  const chapters = runtime.chapterRecovery ||= new Map();
+  const chapter = chapters.get(docId) || {docId, recoveryHost: runtime};
+  chapters.set(docId, chapter);
+  const citations = runtime.binder.bookCitations?.get(section.id);
+  chapter.paper = body;
+  chapter.title = {value: runtime.binder.bookTitles.get(section.id)?.textContent.trim() || section.title};
+  chapter.revision = body.bookBodyVersion ?? section.revision;
+  chapter.references = citations?.references.filter(reference => !citations.removed.has(reference.id));
+  chapter.footnoteNotes = citations?.editor.footnoteNotes;
+  configureWritingRecoveryTransport(chapter, runtime.recoveryChapters[docId]);
+  captureWritingBrowserRecovery(chapter, changedBlock, false, Boolean(runtime.binder.bookComposing));
+  updateWritingBrowserRecoveryButton(runtime);
+}
+
+function closeWritingChapterRecovery(runtime) {
+  for (const chapter of runtime.chapterRecovery?.values() || []) configureWritingRecoveryTransport(chapter, null);
+  runtime.chapterRecovery?.clear();
+}
+
+function flushWritingRecoveryTargets(runtime, departing = false, clear = false) {
+  if (clear) {
+    configureWritingRecoveryTransport(runtime, null);
+    closeWritingChapterRecovery(runtime);
+    return;
+  }
+  flushWritingRecoveryTransport(runtime.recoveryTransport, departing);
+  for (const chapter of runtime.chapterRecovery?.values() || []) flushWritingRecoveryTransport(chapter.recoveryTransport, departing);
+}
+
+function requestWritingRecoveryHistory(runtime) {
+  if (!runtime.recoveryHistoryAvailable) return false;
+  flushWritingRecoveryTargets(runtime, true);
+  runtime.api.setTriggerValue("request_recovery", {document_id: writingRecoveryDocument(runtime), nonce: id()});
+  return true;
+}
+
+const writingEditorMount = Symbol.for("care.studio.writing-editor.mount");
 const recovery = new Map();
+const privateDraftJournal = "care-private-draft-recovery-v1:";
+const privateDraftSaveLimit = 2000;
 const blockTags = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "ul", "ol", "hr", "table"]);
 const inlineTags = new Set(["b", "strong", "i", "em", "u", "s", "strike", "br", "code", "a", "li", "del", "mark", "sub", "sup", "tbody", "thead", "tr", "td", "th"]);
 const ignoredTags = new Set(["script", "style", "iframe", "object", "embed", "svg", "math", "img", "video", "audio", "form", "button"]);
@@ -8954,8 +11163,8 @@ const blockText = node => writingProseText(node).replace(/\s+/g, " ").trim();
 const id = () => globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
 const writingSharedDocument = id => typeof id === "string" && /^shared-[a-f0-9]{32}$/.test(id);
 const navigationActions = new Set([
-  "new", "open", "open-book", "close", "reload", "studio", "reading-open", "files", "import", "export", "compile",
-  "peer-review-import", "open-care-reader", "remote-share", "remote-review-request", "remote-connect", "remote-send", "open-archive", "unshare",
+  "new", "open", "open-book", "close", "reload", "studio", "reading-open", "files", "import", "export", "compile", "studio-backup",
+  "peer-review-import", "open-care-reader", "remote-share", "remote-review-request", "remote-connect", "remote-send", "discovery-publish", "open-archive", "unshare",
   "history-open", "axiom-notes", "axiom-footnote", "library-full", "library-draft", "binder",
   "open-use", "compact-axiom", "studio-axiom-return", "paste-cited", "manual-footnote", "delete-footnotes", "move-footnote", "history-footnotes", "clipboard-footnotes",
 ]);
@@ -8984,7 +11193,11 @@ const shellNavigation = [
   ".st-key-care_study_corpuses button",
   ".st-key-care_study_numo button",
   ".st-key-care_study_store button",
+  ".st-key-care_study_rooms_library button",
   ".st-key-care_study_rooms_add_book button",
+  ".st-key-care_study_rooms_peer_reader button",
+  ".st-key-care_study_rooms_run button",
+  ".st-key-care_study_rooms_saved button",
 ].join(",");
 
 function element(tag, text, className) {
@@ -9016,6 +11229,7 @@ function safeFragment(html, preserveIds = false) {
     if (!tag || ignoredTags.has(tag) || source.hasAttribute("data-writing-footnote")) return;
     const family = safeWritingFont(source.style?.fontFamily);
     const size = safeWritingSize(source.style?.fontSize);
+    const leading = typeof safeWritingLineHeight === "function" ? safeWritingLineHeight(source.style?.lineHeight) : "";
     const weight = {normal: "400", bold: "700", "400": "400", "500": "500", "600": "600", "700": "700", "800": "800", "900": "900"}[source.style?.fontWeight] || "";
     const slant = ["normal", "italic"].includes(source.style?.fontStyle) ? source.style.fontStyle : "";
     const decoration = ["none", "underline"].includes(source.style?.textDecorationLine) ? source.style.textDecorationLine : "";
@@ -9026,6 +11240,7 @@ function safeFragment(html, preserveIds = false) {
     }
     if (family && (blockTags.has(tag) || tag === "span")) node.style.fontFamily = family;
     if (size && (blockTags.has(tag) || tag === "span")) node.style.fontSize = size;
+    if (leading && blockTags.has(tag)) node.style.lineHeight = leading;
     if (blockTags.has(tag) || tag === "span") {
       if (weight) node.style.fontWeight = weight;
       if (slant) node.style.fontStyle = slant;
@@ -9033,6 +11248,9 @@ function safeFragment(html, preserveIds = false) {
     }
     if (preserveIds && top && blockTags.has(tag) && /^[\w-]{1,100}$/.test(source.dataset.blockId || "")) {
       node.dataset.blockId = source.dataset.blockId;
+    }
+    if (tag === "blockquote" && source.dataset.writingQuotation === "source") {
+      node.dataset.writingQuotation = "source";
     }
     if (preserveIds && top && blockTags.has(tag) && typeof encodedWritingParagraphStyles === "function") {
       const definitions = encodedWritingParagraphStyles(source.dataset.writingStyles);
@@ -9193,6 +11411,30 @@ function normalizeBlocks(paper, prior = new Map()) {
   }
 }
 
+function cleanWritingCaptureBlock(block) {
+  if (block.matches(a4PageStart)) clearWritingA4Start(block);
+  stripWritingA4Layout(block);
+  for (const marker of block.querySelectorAll("[data-writing-footnote]")) marker.remove();
+  block.classList.remove("jump-highlight", "writing-a4-citation");
+  if (!block.className) block.removeAttribute("class");
+  return block;
+}
+
+function captureWritingTextEdit(runtime, block, previous) {
+  const cached = runtime.authoredCapture;
+  // Only the native input path, after verifying characterData-only mutations,
+  // may reuse neighbouring paragraphs. Any other invalidation uses a complete
+  // capture, including formatting, composition, paste, footnotes and undo.
+  if (!previous || cached?.snapshot !== previous || cached.document !== runtime.docId ||
+      cached.paper !== runtime.paper || block.parentNode !== runtime.paper ||
+      cached.parts.length !== runtime.paper.childElementCount || !cached.positions.has(block)) return;
+  const clone = cleanWritingCaptureBlock(block.cloneNode(true));
+  cached.parts[cached.positions.get(block)] = clone.outerHTML;
+  runtime.snapshot = {title: runtime.title.value, html: cached.parts.join("")};
+  if (runtime.footnoteNotes?.size) runtime.snapshot.footnote_notes = Object.fromEntries(runtime.footnoteNotes);
+  cached.snapshot = runtime.snapshot;
+}
+
 function capture(runtime) {
   if (runtime.snapshot) return runtime.snapshot;
   if (typeof preserveWritingParagraphStyles === "function") preserveWritingParagraphStyles(runtime);
@@ -9205,11 +11447,87 @@ function capture(runtime) {
   }
   runtime.snapshot = {title: runtime.title.value, html: clone.innerHTML};
   if (runtime.footnoteNotes?.size) runtime.snapshot.footnote_notes = Object.fromEntries(runtime.footnoteNotes);
+  const originals = [...runtime.paper.children];
+  const copies = [...clone.children];
+  // normalizeBlocks normally guarantees this. Retain a full-capture fallback
+  // if a foreign editor introduces direct text nodes outside its paragraphs.
+  runtime.authoredCapture = originals.length === copies.length && clone.childNodes.length === copies.length ? {
+    paper: runtime.paper, document: runtime.docId, snapshot: runtime.snapshot,
+    positions: new Map(originals.map((block, index) => [block, index])),
+    parts: copies.map(block => block.outerHTML),
+  } : null;
   return runtime.snapshot;
 }
 
 const same = (a, b) => a?.title === b?.title && a?.html === b?.html &&
   JSON.stringify(a?.footnote_notes || {}) === JSON.stringify(b?.footnote_notes || {});
+
+function removePrivateDraftJournal(entry) {
+  if (!entry) return;
+  try {
+    // A different editor can still be writing this draft in another window.
+    if (localStorage.getItem(entry.key) === entry.value) localStorage.removeItem(entry.key);
+  } catch { /* The draft still has its ordinary database save. */ }
+}
+
+function clearPrivateDraftJournal(runtime) {
+  removePrivateDraftJournal(runtime.recoveryWrite);
+  removePrivateDraftJournal(runtime.recoveryOrigin);
+  runtime.recoveryWrite = null;
+  runtime.recoveryOrigin = null;
+}
+
+function writePrivateDraftJournal(runtime, snapshot) {
+  const inFlight = runtime.pending?.type === "save" ? runtime.pending.snapshot : null;
+  const sent = inFlight && !same(snapshot, inFlight) ? inFlight : null;
+  if (same(snapshot, runtime.base) && !sent) return;
+  const previous = runtime.recoveryWrite;
+  const revision = runtime.revision;
+  if (previous?.document === runtime.docId && previous.snapshot === snapshot &&
+      previous.sent === sent && previous.revision === revision) return;
+  try {
+    runtime.recoveryWriter ||= id();
+    const key = privateDraftJournal + runtime.docId + ":" + runtime.recoveryWriter;
+    const value = JSON.stringify({revision, snapshot, sent, at: Date.now()});
+    localStorage.setItem(key, value);
+    runtime.recoveryWrite = {key, value, document: runtime.docId, snapshot, sent, revision};
+  } catch { /* Continue database autosaving if device storage is unavailable. */ }
+}
+
+function savedPrivateDraftMatches(snapshot, saved, references) {
+  if (typeof snapshot?.html !== "string" || typeof snapshot.title !== "string") return false;
+  if ((snapshot.title.trim() || "Untitled") !== saved.title) return false;
+  if (snapshot.html !== saved.html) {
+    const body = element("div");
+    body.append(safeFragment(snapshot.html, true));
+    if (body.innerHTML !== saved.html) return false;
+  }
+  return Object.entries(snapshot.footnote_notes || {}).every(([identity, note]) =>
+    references.some(reference => reference.id === identity && (reference.note || "") === note));
+}
+
+function readPrivateDraftJournal(runtime, references) {
+  if (!runtime.docId) return null;
+  const prefix = privateDraftJournal + runtime.docId + ":";
+  let newest = null;
+  try {
+    const keys = Array.from({length: localStorage.length}, (_, index) => localStorage.key(index));
+    for (const key of keys) {
+      if (!key?.startsWith(prefix)) continue;
+      const value = localStorage.getItem(key);
+      let entry;
+      try { entry = JSON.parse(value); }
+      catch { continue; }
+      if (!Number.isInteger(entry?.revision) || !Number.isFinite(entry.at) ||
+          typeof entry.snapshot?.title !== "string" || typeof entry.snapshot.html !== "string") continue;
+      const record = {...entry, key, value};
+      if (savedPrivateDraftMatches(entry.snapshot, runtime.base, references)) {
+        removePrivateDraftJournal(record);
+      } else if (!newest || newest.at < entry.at) newest = record;
+    }
+  } catch { /* A private draft can open without a device journal. */ }
+  return newest;
+}
 
 function storeRecovery(runtime) {
   if (!runtime.docId) return;
@@ -9220,12 +11538,16 @@ function storeRecovery(runtime) {
   const snapshot = capture(runtime);
   if (same(snapshot, runtime.base) && !runtime.pending) {
     recovery.delete(runtime.docId);
+    clearPrivateDraftJournal(runtime);
     return;
   }
+  writePrivateDraftJournal(runtime, snapshot);
   recovery.delete(runtime.docId);
   recovery.set(runtime.docId, {
     snapshot, base: runtime.base, revision: runtime.revision, pending: runtime.pending, error: runtime.error,
+    retryableDraftError: runtime.retryableDraftError,
     clipboardEdit: runtime.clipboardEdit, manualFootnoteEdit: runtime.manualFootnoteEdit,
+    journal: runtime.recoveryWrite || runtime.recoveryOrigin,
   });
   while (recovery.size > 10) recovery.delete(recovery.keys().next().value);
 }
@@ -9261,7 +11583,8 @@ function setNavigationLock(runtime, locked) {
     manualNote.title = bookOpen ? "Footnotes are available in a chapter’s Studio draft" :
       writingSharedDocument(runtime.docId) ? "Insert footnotes in a private Studio draft" : "Insert footnote";
   }
-  for (const field of [runtime.alignment, runtime.fontFamily, runtime.fontSize]) if (field) field.disabled = readOnly;
+  for (const field of [runtime.alignment, runtime.fontFamily, runtime.fontSize, runtime.lineSpacing]) if (field) field.disabled = readOnly;
+  if (runtime.lineSpacing && !writingLineSpacingAvailable(runtime)) runtime.lineSpacing.disabled = true;
   lockWritingBinder(runtime, locked);
   if (!runtime.binder?.bookOverviewId && typeof paintWritingParagraphStyleMenu === "function") paintWritingParagraphStyleMenu(runtime);
 }
@@ -9271,18 +11594,43 @@ function writingActionLocksNavigation(type, extra = {}) {
     !(type === "binder" && ["book-save", "book-preview"].includes(extra?.operation));
 }
 
+// Streamlit's one-shot JSON triggers can be lost across overlapping reruns.
+// Retry once per navigation request, only while this exact save still needs an ack.
+function retryWritingNavigationSave(runtime) {
+  const pending = runtime.pending;
+  if (!pending?.savePacket || runtime.navigationSaveRetryTimer ||
+      !(runtime.externalNavigation || runtime.binder?.bookTabNavigation)) return;
+  const delay = Math.max(0, pending.sentAt + 8000 - Date.now());
+  runtime.navigationSaveRetryTimer = setTimeout(() => {
+    runtime.navigationSaveRetryTimer = 0;
+    if (runtime.pending !== pending || !runtime.root.isConnected ||
+        !(runtime.externalNavigation || runtime.binder?.bookTabNavigation)) return;
+    const packet = JSON.parse(pending.savePacket);
+    if (runtime.docId !== packet.document_id || (packet.book_id && runtime.binder?.bookOverviewId !== packet.book_id)) return;
+    pending.sentAt = Date.now();
+    runtime.api.setTriggerValue("action", packet);
+  }, delay);
+}
+
 function send(runtime, type, extra = {}, authoredSnapshot = null, sharedFlushed = false) {
+  const bookmark = type === "axiom-bookmark";
+  const studioBackup = type === "studio-backup";
+  const archiveOnly = studioBackup && (Boolean(extra.book_id) || writingSharedDocument(runtime.docId));
+  const remoteBook = studioBackup && runtime.binder?.contents?.booksById.get(extra.book_id)?.shared;
   const bookWrite = type === "binder" && (["book-save", "book-preview", "book-outline"].includes(extra.operation)
     || extra.book_manuscript === true);
   const bookSearch = ["scan", "scan-deeper", "scan-poll"].includes(type) && Boolean(extra.studio_book_id);
   const bookCitation = ["link", "read", "history-read", "reading-open", "axiom-footnote", "axiom-notes", "paste-cited"].includes(type) && Boolean(extra.studio_book_id);
-  const bookSend = type === "remote-send" && Boolean(extra.book_id);
-  if (!bookWrite && !bookCitation && typeof flushBinderBook === "function" &&
+  const bookSend = ["remote-send", "discovery-publish", "open-care-reader"].includes(type) && Boolean(extra.book_id);
+  if (type === "save" && runtime.binder?.bookOverviewId) {
+    // Save the visible chapters without queuing a hidden-draft save behind them.
+    flushBinderBook(runtime);
+    return;
+  }
+  if (!bookmark && !bookWrite && !bookCitation && !remoteBook && typeof flushBinderBook === "function" &&
       flushBinderBook(runtime, () => send(runtime, type, extra, authoredSnapshot, sharedFlushed))) return;
-  // A Book is already saved as a collection of drafts by its inline editor.
-  // The ordinary Save command must never write the hidden single-draft paper.
-  if (type === "save" && runtime.binder?.bookOverviewId) return;
-  if (!bookWrite && !bookSearch && !bookCitation && !bookSend && !sharedFlushed && type !== "axiom-bookmark" && writingSharedDocument(runtime.docId) && handleWritingSharedAction(runtime, type, extra, authoredSnapshot,
+  const includeDraft = !(bookWrite || bookSearch || bookCitation || bookSend || archiveOnly);
+  if (includeDraft && !sharedFlushed && type !== "axiom-bookmark" && writingSharedDocument(runtime.docId) && handleWritingSharedAction(runtime, type, extra, authoredSnapshot,
     (resumedExtra = extra) => send(runtime, type, resumedExtra, authoredSnapshot, true))) return;
   if (runtime.pending) {
     const navigation = writingActionLocksNavigation(type, extra);
@@ -9293,7 +11641,15 @@ function send(runtime, type, extra = {}, authoredSnapshot = null, sharedFlushed 
     }
     return;
   }
-  if (!runtime.docId && !bookSearch && !bookCitation && !bookSend && !["new", "open", "open-book", "close", "files", "import", "compile", "peer-review-import", "open-care-reader", "remote-connect", "open-archive", "unshare", "binder", "history-open", "history-load",
+  // Saved readings belong to the Library, not to the draft below the results.
+  // In Book view there may not be a single-draft editor to capture at all.
+  if (bookmark) {
+    const nonce = id();
+    runtime.pending = {type, nonce, snapshot: runtime.base, extra};
+    runtime.api.setTriggerValue("action", {type, nonce, ...extra});
+    return;
+  }
+  if (!runtime.docId && !bookSearch && !bookCitation && !bookSend && !["new", "open", "open-book", "close", "files", "import", "compile", "studio-backup", "peer-review-import", "open-care-reader", "remote-connect", "open-archive", "unshare", "binder", "history-open", "history-load",
     "library-close", "library-full", "library-draft", "open-use", "compact-axiom"].includes(type)) return;
   if (type === "scan-poll") {
     const nonce = id();
@@ -9303,8 +11659,12 @@ function send(runtime, type, extra = {}, authoredSnapshot = null, sharedFlushed 
   }
   clearTimeout(runtime.saveTimer);
   runtime.saveTimer = 0;
-  const snapshot = bookWrite || bookSearch || bookCitation || bookSend ? {title: "", html: ""} : authoredSnapshot || (runtime.docId ? capture(runtime) : {title: "", html: ""});
-  const positions = !bookWrite && !bookSearch && !bookCitation && !bookSend && runtime.docId && runtime.references?.length && type !== "history-footnotes" &&
+  runtime.saveQueuedAt = null;
+  const snapshot = includeDraft ? authoredSnapshot || (runtime.docId ? capture(runtime) : {title: "", html: ""}) : {title: "", html: ""};
+  if (includeDraft && !same(snapshot, runtime.base) &&
+      (authoredSnapshot && type !== "history-footnotes" || type === "paste-cited") &&
+      typeof captureWritingBrowserRecovery === "function") captureWritingBrowserRecovery(runtime);
+  const positions = includeDraft && runtime.docId && runtime.references?.length && type !== "history-footnotes" &&
     !Object.hasOwn(extra, "footnote_positions") ? footnotePositions(runtime, extra.reference_id) : null;
   const movedFootnotes = positions && Object.keys(positions).length > 0;
   if (type === "save" && same(snapshot, runtime.base) && !movedFootnotes && !runtime.error) {
@@ -9322,13 +11682,34 @@ function send(runtime, type, extra = {}, authoredSnapshot = null, sharedFlushed 
   }
   const searchStatus = extra.search_kind === "passage" ? "Finding passages…" : "Finding axioms…";
   status(runtime, ["scan", "scan-deeper"].includes(type) ? searchStatus : type === "read" ? "Opening reading…" :
-    type === "review-draft" ? "Preparing review…" : type === "review-poll" ? "Checking review…" : "Saving…");
-  if (!bookWrite && !bookSearch && !bookCitation && !bookSend) storeRecovery(runtime);
-  runtime.api.setTriggerValue("action", {
-    type, nonce, document_id: runtime.docId, revision: runtime.revision, ...snapshot, ...extra,
+    type === "review-draft" ? "Preparing review…" : type === "review-poll" ? "Checking review…" :
+      studioBackup ? "Backing up Studio…" : "Saving…");
+  if (includeDraft) storeRecovery(runtime);
+  const packet = {
+    type, nonce, document_id: archiveOnly ? "" : runtime.docId, revision: runtime.revision, ...snapshot, ...extra,
     ...(["export", "compile"].includes(type) ? {footnote_mode: runtime.footnotes?.dataset.mode} : {}),
     ...(movedFootnotes ? {footnote_positions: positions} : {}),
-  });
+  };
+  const savingBook = type === "binder" && extra.operation === "book-save" &&
+    runtime.binder?.contents?.booksById.get(extra.book_id);
+  if (runtime.privateSaveRedelivery && (type === "save" && !writingSharedDocument(runtime.docId) || savingBook && !savingBook.shared)) {
+    runtime.pending.savePacket = JSON.stringify(packet);
+    runtime.pending.sentAt = Date.now();
+    retryWritingNavigationSave(runtime);
+  }
+  runtime.api.setTriggerValue("action", packet);
+}
+
+function requestStudioBackup(runtime) {
+  if (runtime.pending?.type === "studio-backup" || runtime.queued?.type === "studio-backup") return;
+  const binder = runtime.binder;
+  const book = binder?.contents?.booksById.get(binder.bookOverviewId);
+  if (runtime.composing || runtime.composingFootnote || binder?.bookComposing) {
+    status(runtime, "Finish the current text input before backing up Studio.", true);
+    return;
+  }
+  const run = () => send(runtime, "studio-backup", book ? {book_id: book.id} : {});
+  if (!book || book.shared || !holdBinderBookNavigation(runtime, run)) run();
 }
 
 function scheduleSave(runtime, delay = 650) {
@@ -9343,23 +11724,53 @@ function scheduleSave(runtime, delay = 650) {
   }
   clearTimeout(runtime.saveTimer);
   runtime.saveTimer = 0;
-  if (!runtime.docId || runtime.error || runtime.composing || runtime.composingFootnote || runtime.pending) return;
+  if (!runtime.docId || runtime.error || runtime.composing || runtime.composingFootnote) return;
+  const now = Date.now();
+  runtime.saveQueuedAt ??= now;
+  if (runtime.pending) return;
+  const wait = Math.max(0, Math.min(delay, privateDraftSaveLimit - (now - runtime.saveQueuedAt)));
   runtime.saveTimer = setTimeout(() => {
     runtime.saveTimer = 0;
     send(runtime, "save");
-  }, delay);
+  }, wait);
 }
 
 function holdNavigation(runtime, resume) {
-  if (typeof flushBinderBook === "function" && flushBinderBook(runtime, resume)) return true;
-  if ((runtime.compact && !runtime.writingClipboardRequest) || !runtime.docId || !runtime.root.isConnected) return false;
+  if (!runtime.root.isConnected) return false;
+  // A search status poll hasn't changed the draft. A late reply is ignored
+  // by nonce, so it needn't keep a tab waiting or delay its final autosave.
+  if (runtime.pending?.type === "scan-poll" && !runtime.queued) runtime.pending = null;
+  if (runtime.binder?.bookOverviewId) {
+    const held = holdBinderBookNavigation(runtime, resume);
+    if (held) retryWritingNavigationSave(runtime);
+    return held;
+  }
+  if (!runtime.docId) return false;
+  if (runtime.compact && !runtime.writingClipboardRequest && writingSharedDocument(runtime.docId)) return false;
   if (runtime.pending?.type === "close" || runtime.queued?.type === "close") return false;
-  if (runtime.collaboration) return deferWritingShared(runtime.collaboration, () => requestAnimationFrame(resume), true);
+  if (runtime.collaboration) return deferWritingShared(runtime.collaboration, () => {
+    if (typeof scheduleWritingModeLayout === "function") scheduleWritingModeLayout(window, resume);
+    else requestAnimationFrame(resume);
+  }, true, {leavingTab: true});
   if (!runtime.pending && same(capture(runtime), runtime.base)) return false;
-  if (runtime.error || runtime.externalNavigation) return true;
+  if (runtime.externalNavigation) {
+    retryWritingNavigationSave(runtime);
+    return true;
+  }
+  if (runtime.error) {
+    if (!runtime.retryableDraftError) {
+      status(runtime, runtime.error, true);
+      return true;
+    }
+    // A fresh tab click retries the current prose at its original revision.
+    // A failed attempt never navigates on its own.
+    runtime.error = "";
+    runtime.retryableDraftError = false;
+  }
   runtime.externalNavigation = resume;
   if (!preserveQueuedDraftEdits.has(runtime.queued?.type)) runtime.queued = null;
   finishNavigation(runtime);
+  retryWritingNavigationSave(runtime);
   return true;
 }
 
@@ -9382,23 +11793,50 @@ function finishNavigation(runtime) {
     return;
   }
   runtime.externalNavigation = null;
-  requestAnimationFrame(resume);
+  if (typeof scheduleWritingModeLayout === "function") scheduleWritingModeLayout(window, resume);
+  else requestAnimationFrame(resume);
 }
 
 function onAck(runtime, ack, incoming) {
   if (!ack?.nonce || ack.nonce !== runtime.pending?.nonce) return false;
+  clearTimeout(runtime.navigationSaveRetryTimer);
+  runtime.navigationSaveRetryTimer = 0;
   const {type, snapshot, extra} = runtime.pending;
+  if (type === "open-care-reader" && (ack.error || ack.binder_error) && typeof cancelWritingModeTransition === "function") {
+    cancelWritingModeTransition(window);
+  }
   runtime.acknowledgedType = type;
   if (type === "paste-cited" && extra?.studio_book_id && typeof acknowledgeBinderBookQuotePaste === "function") {
     acknowledgeBinderBookQuotePaste(runtime, ack);
   }
   runtime.pending = null;
   setNavigationLock(runtime, false);
+  if (type === "binder" && extra?.operation === "book-outline" && (ack.error || ack.binder_error) &&
+      typeof finishBinderBookOutline === "function") finishBinderBookOutline(runtime, null);
+  if (type === "axiom-bookmark") {
+    if (runtime.bookmarkStatus) {
+      runtime.bookmarkStatus.textContent = ack.bookmark_error || ack.bookmark_notice || ack.error || "";
+      runtime.bookmarkStatus.toggleAttribute("data-error", Boolean(ack.bookmark_error || ack.error));
+    }
+    if (!ack.bookmark_error && !ack.error && typeof ack.bookmark_id === "string") {
+      runtime.savedAxiomIds ||= new Set();
+      if (ack.bookmark_active === true) runtime.savedAxiomIds.add(ack.bookmark_id);
+      else if (ack.bookmark_active === false) runtime.savedAxiomIds.delete(ack.bookmark_id);
+    }
+    syncResultBookmarks(runtime);
+    return false;
+  }
   // A progress poll never writes the draft. Its acknowledgement must not
   // declare text typed while it was in flight to have been saved.
   if (type === "scan-poll") return false;
-  if (type === "remote-send" && extra?.book_id) {
-    runtime.error = String(ack.error || "");
+  runtime.retryableDraftError = false;
+  if (type === "studio-backup" && (extra?.book_id || writingSharedDocument(runtime.docId))) {
+    if (ack.error) runtime.queued = null;
+    status(runtime, ack.error || "Studio backup saved", Boolean(ack.error));
+    return false;
+  }
+  if (["remote-send", "discovery-publish", "open-care-reader"].includes(type) && extra?.book_id) {
+    runtime.error = String(ack.error || ack.binder_error || "");
     if (runtime.error) status(runtime, runtime.error, true);
     return false;
   }
@@ -9424,7 +11862,10 @@ function onAck(runtime, ack, incoming) {
     runtime.removingFootnotes = null;
     acknowledgeWritingFootnoteDeletion(runtime, !ack.error);
   }
-  if (type === "history-footnotes") acknowledgeWritingFootnoteHistory(runtime, ack, snapshot);
+  if (type === "history-footnotes") {
+    acknowledgeWritingFootnoteHistory(runtime, ack, snapshot);
+    if (!ack.error && typeof captureWritingBrowserRecovery === "function") captureWritingBrowserRecovery(runtime);
+  }
   if (type === "clipboard-footnotes") acknowledgeWritingClipboard(runtime, ack);
   if (type === "paste-cited" && runtime.sourceQuoteEdit) {
     const edit = runtime.sourceQuoteEdit;
@@ -9445,10 +11886,6 @@ function onAck(runtime, ack, incoming) {
     });
   }
   if (["read", "history-read"].includes(type)) runtime.readingError = String(ack.error || "");
-  if (type === "axiom-bookmark" && runtime.bookmarkStatus) {
-    runtime.bookmarkStatus.textContent = ack.bookmark_error || ack.bookmark_notice || ack.error || "";
-    runtime.bookmarkStatus.toggleAttribute("data-error", Boolean(ack.bookmark_error || ack.error));
-  }
   if (ack.error) {
     if (runtime.queued?.type === "delete-footnotes") acknowledgeWritingFootnoteDeletion(runtime, false);
     if (type === "close" || runtime.queued?.type === "close") {
@@ -9457,6 +11894,7 @@ function onAck(runtime, ack, incoming) {
     runtime.queued = null;
     runtime.removingFootnotes = null;
     runtime.error = String(ack.error);
+    runtime.retryableDraftError = !ack.conflict && !writingSharedDocument(runtime.docId);
     // The server may have saved the draft before a secondary action failed.
     if (ack.saved && !writingSharedDocument(runtime.docId)) {
       runtime.revision = ack.revision ?? runtime.revision;
@@ -9470,6 +11908,7 @@ function onAck(runtime, ack, incoming) {
   const reloaded = type === "reload";
   if (reloaded) {
     recovery.delete(runtime.docId);
+    clearPrivateDraftJournal(runtime);
     runtime.docId = "";
   } else {
     if (writingSharedDocument(runtime.docId)) {
@@ -9485,19 +11924,35 @@ function onAck(runtime, ack, incoming) {
     storeRecovery(runtime);
   }
   if (!writingSharedDocument(runtime.docId) || ack.citation_error) {
-    status(runtime, ack.citation_error || "Saved privately", Boolean(ack.citation_error));
+    const unsaved = !writingSharedDocument(runtime.docId) && !same(capture(runtime), runtime.base);
+    status(runtime, ack.citation_error || (unsaved ? "Unsaved edits" :
+      type === "studio-backup" ? "Studio backup saved" : "Saved privately"), Boolean(ack.citation_error));
   }
   return reloaded;
 }
 
-function loadDocument(runtime, doc, blockId, initialQuery, acknowledgement) {
-  if (runtime.binder && runtime.docId !== String(doc?.id || "")) closeBinderReading(runtime, false);
+function showWritingRecovery(runtime, snapshot) {
+  runtime.snapshot = null;
+  runtime.footnoteNotes = new Map(Object.entries(snapshot.footnote_notes || {}));
+  runtime.title.value = snapshot.title;
+  runtime.paper.replaceChildren(safeFragment(snapshot.html, true));
+  if (typeof adoptWritingParagraphStyles === "function") adoptWritingParagraphStyles(runtime);
+}
+
+function loadDocument(runtime, doc, blockId, initialQuery, acknowledgement, references = [], {keepBinderPosition = false} = {}) {
+  clearTimeout(runtime.navigationSaveRetryTimer);
+  runtime.navigationSaveRetryTimer = 0;
+  if (runtime.binder && runtime.docId !== String(doc?.id || "")) {
+    closeBinderReading(runtime, false, {repaintBinder: !keepBinderPosition});
+  }
   if (runtime.docId) storeRecovery(runtime);
   runtime.clipboardEpoch += 1;
-  runtime.matchStylePasteTarget = null;
   if (runtime.clipboardDialog.open) runtime.clipboardDialog.close();
   runtime.docId = String(doc?.id || "");
   runtime.revision = doc?.revision ?? 0;
+  runtime.recoveryWrite = null;
+  runtime.recoveryOrigin = null;
+  if (runtime.browserRecovery) runtime.browserRecovery.content = null;
   runtime.pending = null;
   runtime.queued = null;
   runtime.clipboardEdit = null;
@@ -9506,6 +11961,7 @@ function loadDocument(runtime, doc, blockId, initialQuery, acknowledgement) {
   runtime.manualFootnoteFocus = null;
   runtime.pastedFootnoteCaret = null;
   runtime.error = "";
+  runtime.retryableDraftError = false;
   runtime.anchorId = "";
   runtime.range = null;
   runtime.lastScan = "";
@@ -9520,6 +11976,7 @@ function loadDocument(runtime, doc, blockId, initialQuery, acknowledgement) {
   runtime.root.classList.remove("has-selection");
   clearTimeout(runtime.saveTimer);
   runtime.saveTimer = 0;
+  runtime.saveQueuedAt = null;
   clearTimeout(runtime.scanTimer);
   runtime.snapshot = null;
   runtime.title.value = doc?.title || "";
@@ -9528,6 +11985,7 @@ function loadDocument(runtime, doc, blockId, initialQuery, acknowledgement) {
   if (typeof adoptWritingParagraphStyles === "function") adoptWritingParagraphStyles(runtime);
   runtime.base = capture(runtime);
   const savedDraft = writingSharedDocument(runtime.docId) ? null : recovery.get(runtime.docId);
+  const deviceJournal = !savedDraft && !writingSharedDocument(runtime.docId) && readPrivateDraftJournal(runtime, references);
   if (savedDraft) {
     const pending = savedDraft.pending;
     const acknowledged = pending && pending.nonce === acknowledgement?.nonce;
@@ -9536,12 +11994,10 @@ function loadDocument(runtime, doc, blockId, initialQuery, acknowledgement) {
     if (pending) scratch.append(safeFragment(pending.snapshot.html, true));
     const pendingWasSaved = pending && same({title: savedTitle, html: scratch.innerHTML}, runtime.base);
     const incomingBase = runtime.base;
-    runtime.snapshot = null;
-    runtime.footnoteNotes = new Map(Object.entries(savedDraft.snapshot.footnote_notes || {}));
-    runtime.title.value = savedDraft.snapshot.title;
-    runtime.paper.replaceChildren(safeFragment(savedDraft.snapshot.html, true));
-    if (typeof adoptWritingParagraphStyles === "function") adoptWritingParagraphStyles(runtime);
+    showWritingRecovery(runtime, savedDraft.snapshot);
+    runtime.recoveryOrigin = savedDraft.journal;
     runtime.error = savedDraft.error;
+    runtime.retryableDraftError = savedDraft.retryableDraftError;
     if (acknowledged) {
       runtime.pending = pending;
       runtime.clipboardEdit = savedDraft.clipboardEdit;
@@ -9552,12 +12008,21 @@ function loadDocument(runtime, doc, blockId, initialQuery, acknowledgement) {
       runtime.base = savedDraft.base;
       if (savedDraft.revision !== runtime.revision) {
         runtime.error = "This draft changed in another window. Copy your edits or reload the saved draft.";
+        runtime.retryableDraftError = false;
         runtime.revision = savedDraft.revision;
       }
     } else {
       // A navigation can remove the component before the server delivers its
       // acknowledgment. Keep any typing that happened after the saved snapshot.
       runtime.base = incomingBase;
+    }
+  } else if (deviceJournal) {
+    showWritingRecovery(runtime, deviceJournal.snapshot);
+    runtime.recoveryOrigin = deviceJournal;
+    const saveReachedDatabase = runtime.revision === deviceJournal.revision + 1 &&
+      savedPrivateDraftMatches(deviceJournal.sent, runtime.base, references);
+    if (runtime.revision !== deviceJournal.revision && !saveReachedDatabase) {
+      runtime.error = "Recovered edits from this device. The saved draft has changed. Copy these edits before reloading the saved draft.";
     }
   }
   runtime.blocks = new Map([...runtime.paper.children].map(block => [block.dataset.blockId, blockText(block)]));
@@ -9569,13 +12034,21 @@ function loadDocument(runtime, doc, blockId, initialQuery, acknowledgement) {
   if (runtime.error) status(runtime, runtime.error, true);
   else if (runtime.pending) status(runtime, "Saving…");
   else if (!same(capture(runtime), runtime.base)) {
-    status(runtime, "Unsaved edits");
+    status(runtime, deviceJournal ? "Recovered unsaved edits" : "Unsaved edits");
     scheduleSave(runtime, 100);
   } else status(runtime, writingSharedDocument(runtime.docId) ? "Connecting to shared draft…" : "Saved privately");
 }
 
 function findBlock(runtime, blockId) {
-  return [...runtime.paper.children].find(block => block.dataset.blockId === blockId);
+  const {paper, blocks} = runtime;
+  let index = runtime.blockElements;
+  if (index?.paper === paper && index.blocks === blocks && index.count === paper.childElementCount) {
+    const block = index.byId.get(blockId);
+    if (block?.parentNode === paper && block.dataset.blockId === blockId) return block;
+  }
+  index = runtime.blockElements = {paper, blocks, count: paper.childElementCount,
+    byId: new Map([...paper.children].map(block => [block.dataset.blockId, block]))};
+  return index.byId.get(blockId);
 }
 
 function activeBlock(runtime) {
@@ -9649,6 +12122,7 @@ function rememberSelection(runtime, hasText) {
   const alignValue = alignment(units[0]);
   runtime.format.value = units.every(unit => tag(unit) === formatValue) ? formatValue : "";
   if (runtime.alignment) runtime.alignment.value = units.every(unit => alignment(unit) === alignValue) ? alignValue : "";
+  if (typeof paintWritingLineSpacing === "function") paintWritingLineSpacing(runtime, units);
   const typography = range.collapsed ? [] : writingTextPortions(range).map(({node}) => writingTypographyAt(paper, node));
   const {font, size} = typography[0] || writingTypographyAt(paper, range.startContainer);
   if (runtime.fontFamily) runtime.fontFamily.value = typography.every(style => style.font === font) ? font : "";
@@ -9757,8 +12231,11 @@ function updatePaper(runtime, followCaret = false, typing = false) {
 
 function markEdited(runtime, updateBlocks = false, removedFootnotes = [], backspaceCaret = null, followCaret = true,
   {typing = false, textBlock = null} = {}) {
+  if (typeof captureWritingBrowserRecovery === "function") captureWritingBrowserRecovery(runtime, textBlock, !updateBlocks);
+  const previous = runtime.snapshot;
   runtime.snapshot = null;
   if (textBlock) {
+    captureWritingTextEdit(runtime, textBlock, previous);
     const text = blockText(textBlock);
     runtime.blocks.set(textBlock.dataset.blockId, text);
     const hasText = Boolean(text) || [...runtime.blocks.values()].some(Boolean);
@@ -9780,7 +12257,10 @@ function markEdited(runtime, updateBlocks = false, removedFootnotes = [], backsp
     rememberWritingEdit(runtime, removedFootnotes);
   }
   if (writingSharedDocument(runtime.docId)) writingSharedEdited(runtime);
-  else if (!runtime.error && runtime.status?.textContent !== "Unsaved edits") status(runtime, "Unsaved edits");
+  else {
+    storeRecovery(runtime);
+    if (!runtime.error && runtime.status?.textContent !== "Unsaved edits") status(runtime, "Unsaved edits");
+  }
   scheduleSave(runtime);
   if (updateBlocks && !runtime.panel.hidden && runtime.live.checked && !runtime.composing && !runtime.error) {
     clearTimeout(runtime.scanTimer);
@@ -9889,9 +12369,9 @@ function paintWritingSearchSettings(runtime) {
   runtime.searchSettingSummary.textContent = `${names[options.search_mode]} · ${scopeName}`;
   runtime.searchSettingHelp.textContent = {
     classic: "The original search: matches phrases and distinctive words, with wider passes on request.",
-    deep: "Weighs wording, related concepts and recorded connections to find the strongest matches.",
-    explore: "Looks further across related concepts and recorded connections. Check each connection beside your draft.",
-    wild: "Follows unlikely trails across the Library, including recorded routes, Numogram correspondences and structural analogies. Each result shows the bridge it used.",
+    deep: "Finds close matches to your main ideas, using the Library’s wording and relevant authors named in your text.",
+    explore: "Starts with close matches, then follows vocabulary and recorded connections across the Library. Each result explains its connection.",
+    wild: "Follows unlikely trails through recorded routes, Numogram correspondences and structural analogies. Draft scans keep close matches first; precise NUMO searches can lead with their recorded connections.",
     challenge: "Tests a claim against the Library. Look for counterclaims, exceptions and rival explanations, with the source wording shown beside each lead.",
   }[options.search_mode];
   paintWritingSearchBooks(runtime);
@@ -10127,6 +12607,7 @@ function scan(runtime, scope, live = false) {
   runtime.hasSearched = true;
   selectTab(runtime, "suggestions");
   if (["scan", "scan-deeper"].includes(runtime.queued?.type)) runtime.queued = null;
+  if (typeof beginWritingScanFeedback === "function") beginWritingScanFeedback(runtime, scope);
   send(runtime, "scan", {query, block_id: blockId, scope, search_kind: kind, ...settings,
     ...(runtime.asyncSearch ? {background_search: true} : {})});
   paintResults(runtime);
@@ -10138,6 +12619,7 @@ function deepenWritingSearch(runtime) {
       !writingSearchReady(runtime) ||
       !matchingWritingSearchSettings(runtime, progress) ||
       ["scan", "scan-deeper"].includes(runtime.pending?.type) || navigationActions.has(runtime.pending?.type)) return;
+  if (typeof beginWritingScanFeedback === "function") beginWritingScanFeedback(runtime, "deeper");
   send(runtime, "scan-deeper", {
     search_id: progress.id, search_depth: progress.depth, search_kind: runtime.searchKind, ...writingSearchOptions(runtime),
     ...(progress.studio_book_id ? binderBookSearchProgressFields(progress) : {}),
@@ -10235,6 +12717,7 @@ function renderPanel(runtime) {
   const librarianOpen = !runtime.panel.hidden;
   if (!runtime.compact && runtime.librarianOpen !== librarianOpen) {
     runtime.librarianOpen = librarianOpen;
+    if (!librarianOpen) runtime.closeRecentChoices?.();
     const doc = runtime.root.ownerDocument;
     doc.dispatchEvent(new doc.defaultView.CustomEvent("care:librarian-visibility", {detail:{open:librarianOpen}}));
   }
@@ -10280,15 +12763,17 @@ function renderLayout(runtime, immediate = false) {
   }
 }
 
-function libraryBase() {
-  // Studio can remain on a clean book/chapter URL. The embedded Library must
-  // always use its app entry point, which also enables the companion handshake.
-  return new URL("/library.html", window.location.href);
+function libraryBase(runtime) {
+  const base = new URL(window.location.href);
+  base.pathname = runtime?.libraryEntryPath || base.pathname.replace(/\/writing-studio\/?$/, "/");
+  base.search = "";
+  base.hash = "";
+  return base;
 }
 
-function libraryFrameLocation(frame, request) {
+function libraryFrameLocation(frame, request, runtime) {
   try {
-    const base = libraryBase();
+    const base = libraryBase(runtime);
     const url = new URL(frame.contentWindow.location.href);
     if (url.origin === base.origin && url.pathname === base.pathname &&
         url.searchParams.get("care_studio_embed") === "1" &&
@@ -10302,9 +12787,206 @@ function libraryFrameLocation(frame, request) {
 }
 
 function libraryLocation(runtime) {
-  const route = libraryFrameLocation(runtime.libraryFrame, runtime.libraryFrameRequest);
+  const route = libraryFrameLocation(runtime.libraryFrame, runtime.libraryFrameRequest, runtime);
   if (route && runtime.libraryReportedWorkId) route.work = runtime.libraryReportedWorkId;
   return route;
+}
+
+function openWritingLibrary(runtime) {
+  if (runtime.compact) return false;
+  if (setLibraryMinimized(runtime, false)) return true;
+  if (!runtime.libraryRequest) return false;
+  // Use the normal save/queue path before leaving the current draft.
+  send(runtime, "library-full", {route: libraryLocation(runtime)});
+  return true;
+}
+
+function openWritingBookReader(runtime, book) {
+  if (flushBinderBook(runtime, () => openWritingBookReader(runtime, book))) return;
+  runtime.measureWritingScroll?.();
+  const well = runtime.a4?.well;
+  if (well) {
+    rememberWritingModePosition(window, "reader", "book:" + book.id, well,
+    writingBookModeBlocks(runtime), "data-block-id", {
+      top: well.getBoundingClientRect().top + writingViewportInset(well),
+      zoom: runtime.documentZoom?.snapshot(),
+      layout: {binderOpen: runtime.root.classList.contains("binder-open"), pageLayout: runtime.continuous ? "continuous" : "paper",
+        footnotes: writingModeFootnotes(runtime)},
+      documentOf: block => writingBookModeDocument(runtime, block),
+      pageOf: block => writingBookModePage(block),
+    });
+    if (typeof beginWritingModeTransition === "function") beginWritingModeTransition(window, "reader", "book:" + book.id);
+  }
+  const navigate = () => send(runtime, "open-care-reader", {book_id: book.id, reader_choice: "current",
+    section_id: runtime.binder.activeBookBody?.dataset.bookSection || ""});
+  if (typeof afterWritingModeSnapshot === "function") afterWritingModeSnapshot(window, navigate);
+  else navigate();
+}
+
+function writingModeFootnoteParts(content) {
+  const parts = [];
+  const visit = (node, inherited = {}) => {
+    const style = {...inherited};
+    const tag = node.localName?.toLowerCase();
+    if (tag === "em" || tag === "i") style.italic = true;
+    if (node.classList?.contains("footnote-id")) style.identity = true;
+    if (node.classList?.contains("footnote-unavailable")) style.unavailable = true;
+    if (node.nodeType === 3) {
+      const text = node.data ?? node.textContent ?? "";
+      if (text) parts.push({text, ...style});
+    } else {
+      for (const child of node.childNodes || []) visit(child, style);
+    }
+  };
+  if (content) visit(content);
+  return parts;
+}
+
+function writingModeFootnotes(runtime) {
+  const mode = runtime.footnotes?.dataset.mode || "citation";
+  const documents = [];
+  const append = (identity, editor) => {
+    if (!identity || !editor?.footnoteList) return;
+    const rows = [...editor.footnoteList.children].flatMap((row, index) => {
+      const id = row.dataset.footnoteId;
+      if (!id) return [];
+      const field = row.querySelector("[data-footnote-note]");
+      return [{id, number: Number.isInteger(row.value) && row.value > 0 ? row.value : index + 1,
+        parts: writingModeFootnoteParts(row.querySelector(".footnote-content")),
+        note: field ? (typeof readFootnoteNote === "function" ? readFootnoteNote(field) : field.textContent.replaceAll("\u200b", "")) : "",
+        manual: Boolean(field?.hasAttribute("data-manual-footnote"))}];
+    });
+    documents.push({document: typeof writingModeSourceDocument === "function" ? writingModeSourceDocument(identity) : identity, rows});
+  };
+  const binder = runtime.binder;
+  const book = binder?.bookOverviewId && !binder.reading.hidden && binder.contents?.booksById.get(binder.bookOverviewId);
+  if (book && typeof binderBookCitationEditor === "function") {
+    for (const section of book.sections) append(section.document_id, binderBookCitationEditor(runtime, section.id));
+  } else append(runtime.docId, runtime);
+  return {mode, documents};
+}
+
+function restoreWritingModeFootnotes(runtime, snapshot) {
+  const modes = ["compact", "detailed", "citation", "citation_id", "citation_id_text"];
+  if (!runtime.footnotes || !modes.includes(snapshot?.mode)) return;
+  runtime.footnotes.dataset.mode = snapshot.mode;
+  if (runtime.footnoteModeButton) runtime.footnoteModeButton.value = snapshot.mode;
+  runtime.footnoteSignature = null;
+  for (const state of runtime.binder?.bookCitations?.values() || []) {
+    state.editor.footnotes.dataset.mode = snapshot.mode;
+    state.editor.footnoteSignature = null;
+  }
+}
+
+function writingBookModeBlocks(runtime) {
+  return [...runtime.binder.reading.querySelectorAll(".binder-book-cover, .binder-book-contents, [data-block-id], [data-book-section-title]")]
+    .filter(block => !block.closest?.("[data-book-pagination-pages], [data-book-pagination-probe]"));
+}
+
+function writingBookModePage(block) {
+  const section = block.closest?.("[data-book-section], [data-book-section-host]");
+  if (section) return section.dataset.bookSection || section.dataset.bookSectionHost || "";
+  if (block.matches?.(".binder-book-cover")) return "title";
+  if (block.matches?.(".binder-book-contents")) return "contents";
+  return "";
+}
+
+function writingBookModeDocument(runtime, block) {
+  const sectionId = writingBookModePage(block);
+  return runtime.binder.contents?.booksById.get(runtime.binder.bookOverviewId)?.sections
+    .find(section => section.id === sectionId)?.document_id || "";
+}
+
+function completeWritingStudioHandoff(runtime, pending) {
+  pending.cancelSettle?.();
+  pending.cancelSettle = null;
+  runtime.bookModePosition = null;
+  runtime.draftModePosition = null;
+  const doc = runtime.root.ownerDocument;
+  const view = doc?.defaultView;
+  if (view && typeof completeWritingModeTransition === "function") {
+    completeWritingModeTransition(view, "studio", pending.identity || "book:" + pending.bookId);
+  } else if (doc && view?.CustomEvent) {
+    doc.dispatchEvent(new view.CustomEvent("care-writing-mode-ready", {
+      detail: {mode: "studio", draft: pending.identity || "book:" + pending.bookId},
+    }));
+  }
+  runtime.bookTabs?.publish(false);
+}
+
+function settleWritingStudioHandoff(runtime, pending, restore) {
+  if (pending.cancelSettle) return;
+  const settled = () => {
+    pending.cancelSettle = null;
+    if (runtime.root.isConnected === false || runtime.controller?.signal?.aborted) return;
+    if (runtime.bookModePosition === pending || runtime.draftModePosition === pending) restore(runtime, true);
+  };
+  const view = runtime.root.ownerDocument?.defaultView;
+  if (view && typeof scheduleWritingModeLayout === "function") {
+    pending.cancelSettle = scheduleWritingModeLayout(view, settled);
+  } else if (typeof requestAnimationFrame === "function") {
+    const frame = requestAnimationFrame(settled);
+    pending.cancelSettle = () => cancelAnimationFrame(frame);
+  } else completeWritingStudioHandoff(runtime, pending);
+}
+
+function restoreWritingBookModePosition(runtime, settled = false) {
+  const pending = runtime.bookModePosition;
+  if (!pending || runtime.binder?.bookOverviewId !== pending.bookId) return;
+  if (Date.now() - pending.position.time > 30_000) {
+    completeWritingStudioHandoff(runtime, pending);
+    return;
+  }
+  const book = runtime.binder.contents?.booksById.get(pending.bookId);
+  // Every preceding chapter contributes to the target's position. Restore only
+  // after their saved bodies have arrived, then paginate synchronously.
+  const received = new Map((runtime.binder.bookPreview?.sections || []).map(section => [section.id, section]));
+  if (book?.sections.some(section => section.available && !runtime.binder.bookBodies?.get(section.id)?.bookLoaded &&
+      received.get(section.id)?.html !== null)) return;
+  const fonts = runtime.root.ownerDocument?.fonts;
+  if (fonts?.status === "loading") {
+    if (!pending.waitingForFonts) {
+      pending.waitingForFonts = true;
+      fonts.ready.then(() => { pending.waitingForFonts = false; restoreWritingBookModePosition(runtime); });
+    }
+    return;
+  }
+  const blocks = writingBookModeBlocks(runtime);
+  const block = typeof findWritingModeBlock === "function" ? findWritingModeBlock(pending.position, blocks, "data-block-id", {
+    documentOf: candidate => writingBookModeDocument(runtime, candidate), pageOf: writingBookModePage,
+  }) : blocks.find(node => node.dataset.blockId === pending.position.block);
+  if (pending.position.block && !block && !book) return;
+  const well = runtime.a4?.well;
+  if (!well) return;
+  runtime.measureWritingScroll?.();
+  if (typeof refreshBookPagination === "function") refreshBookPagination(runtime, true);
+  runtime.measureWritingScroll?.();
+  restoreWritingModePosition(pending.position, well, block,
+    well.getBoundingClientRect().top + writingViewportInset(well));
+  if (settled) completeWritingStudioHandoff(runtime, pending);
+  else settleWritingStudioHandoff(runtime, pending, restoreWritingBookModePosition);
+}
+
+function restoreWritingDraftModePosition(runtime, settled = false) {
+  const pending = runtime.draftModePosition;
+  if (!pending || runtime.docId !== pending.identity) return;
+  const fonts = runtime.root.ownerDocument?.fonts;
+  if (fonts?.status === "loading") {
+    if (!pending.waitingForFonts) {
+      pending.waitingForFonts = true;
+      fonts.ready.then(() => { pending.waitingForFonts = false; restoreWritingDraftModePosition(runtime); });
+    }
+    return;
+  }
+  const well = runtime.a4?.well;
+  if (!well) return;
+  runtime.measureWritingScroll?.();
+  refreshWritingA4(runtime, true);
+  runtime.measureWritingScroll?.();
+  restoreWritingModePosition(pending.position, well, findBlock(runtime, pending.position.block),
+    well.getBoundingClientRect().top + writingViewportInset(well));
+  if (settled) completeWritingStudioHandoff(runtime, pending);
+  else settleWritingStudioHandoff(runtime, pending, restoreWritingDraftModePosition);
 }
 
 function setLibraryExpanded(runtime, expanded) {
@@ -10348,8 +13030,14 @@ function setWritingFullscreen(runtime, active) {
     const style = runtime.writingFullscreenStyle = doc.createElement("style");
     style.textContent = `
       html[data-care-writing-fullscreen] { overflow: hidden !important; }
-      html[data-care-writing-fullscreen] :is(.st-key-care_studio_navigation_host, .beta-workbench, .app-header, #open-books) {
+      html[data-care-writing-fullscreen] :is(.beta-workbench, .app-header, #open-books) {
         display: none !important;
+      }
+      html[data-care-writing-fullscreen] .st-key-care_studio_navigation_host {
+        position: fixed !important; inset: 0 auto auto 0 !important;
+        inline-size: 100% !important; block-size: 0 !important; min-height: 0 !important;
+        overflow: visible !important; z-index: 999981 !important;
+        visibility: hidden !important; pointer-events: none !important;
       }
       html[data-care-writing-fullscreen] :is(.st-key-care_writing_studio_surface, [data-testid="stLayoutWrapper"]:has(> .st-key-care_writing_studio_surface)) {
         overflow: visible !important;
@@ -10375,8 +13063,8 @@ function minimizeWritingFullscreenCompanion(runtime) {
     return true;
   }
   const doc = runtime.root.ownerDocument;
-  if (doc.querySelector?.('.care-numo-companion')?.careNumoDockState?.mode === 'open') {
-    doc.dispatchEvent(new doc.defaultView.CustomEvent('care:numogram-companion-minimize'));
+  if (doc.querySelector?.(".care-numo-companion")?.careNumoDockState?.mode === "open") {
+    doc.dispatchEvent(new doc.defaultView.CustomEvent("care:numogram-companion-minimize"));
     return true;
   }
   return false;
@@ -10442,14 +13130,35 @@ function paintLibraryRun(runtime, run) {
 }
 
 function paintLibraryDockHeading(runtime, dock) {
-  const modes = {sheet: "Reading pane", axiom: "Axiom", route: "Evidence route", source: "Source passage", notes: "Axiom notes", library: "Bookshelf", "study-set": "Study set", search: "Search", run: "Saved run"};
+  const modes = {sheet: "Reading pane", axiom: "Axiom", route: "Evidence route", source: "Source passage", notes: "Axiom notes", library: "Bookshelf", "study-set": "Study set", search: "Search", run: "Saved run", manuscript: "Manuscript"};
   const label = dock.mode === "notes" && String(dock.layer).toLowerCase() === "source"
     ? "Passage notes" : modes[dock.mode] || "CARE Library";
   const title = dock.title || "CARE Library";
-  runtime.libraryDock.querySelector("[data-library-title]").textContent = dock.mode === "study-set" ? title : title.replaceAll("_", " ");
+  runtime.libraryDock.querySelector("[data-library-title]").textContent = ["study-set", "manuscript"].includes(dock.mode) ? title : title.replaceAll("_", " ");
   runtime.libraryDock.querySelector("[data-library-label]").textContent =
     [label, dock.reference].filter(Boolean).join(" · ");
   runtime.libraryDock.dataset.libraryLayer = String(dock.layer || "").toLowerCase();
+}
+
+function trackWritingLibraryRoute(runtime, dock) {
+  const history = runtime.libraryPaneHistory;
+  if (!history) return;
+  history.watch(runtime.libraryFrame, libraryBase(runtime), dock.request, (route, fragment) => {
+    if (history.matches({route, fragment})) return;
+    const title = runtime.searchBooks?.find(book => book.work_id === route.work)?.title || "CARE Library";
+    const mode = ({library: route.study_set ? "study-set" : "library", landing: "search",
+      workspace: route.source_original ? "source" : "sheet"})[route.view] || "sheet";
+    const entry = {route, fragment, mode, title, reference: route.ref || route.connection_ref};
+    history.visit(entry);
+    runtime.libraryReportedWorkId = "";
+    paintLibraryDockHeading(runtime, entry);
+  });
+}
+
+function confirmWritingLibraryHeading(runtime, heading) {
+  paintLibraryDockHeading(runtime, heading);
+  const current = runtime.libraryPaneHistory?.current();
+  if (!runtime.libraryPending && current?.route) runtime.libraryPaneHistory.visit({...current, ...heading});
 }
 
 function finishLibraryFrame(runtime, pending, reveal = false) {
@@ -10470,6 +13179,7 @@ function finishLibraryFrame(runtime, pending, reveal = false) {
   pending.frame.removeAttribute("aria-hidden");
   pending.frame.inert = false;
   paintLibraryDockHeading(runtime, pending.dock);
+  trackWritingLibraryRoute(runtime, pending.dock);
 }
 
 function stageLibraryFrame(runtime, dock, url) {
@@ -10486,7 +13196,7 @@ function stageLibraryFrame(runtime, dock, url) {
     if (runtime.libraryPending === pending) runtime.libraryLoading.hidden = false;
   }, 500);
   frame.addEventListener("load", () => {
-    const location = libraryFrameLocation(frame, dock.request);
+    const location = libraryFrameLocation(frame, dock.request, runtime);
     if (!location) return;
     const child = frame.contentDocument;
     child?.addEventListener("keydown", event => {
@@ -10530,13 +13240,13 @@ function handleLibraryFrameMessage(runtime, event) {
     if (event.source === runtime.libraryFrame?.contentWindow && event.data.request === runtime.libraryFrameRequest) {
       if (typeof event.data.shelfTitle === "string") {
         const title = event.data.shelfTitle.trim().slice(0, 300);
-        paintLibraryDockHeading(runtime, {title: title || "CARE Library", mode: title ? "study-set" : "library"});
+        confirmWritingLibraryHeading(runtime, {title: title || "CARE Library", mode: title ? "study-set" : "library"});
       }
       if (typeof event.data.workTitle === "string") {
         const title = event.data.workTitle.trim().slice(0, 300);
         runtime.libraryReportedWorkId = runtime.searchBooks?.some(book => book.work_id === event.data.workId)
           ? event.data.workId : "";
-        paintLibraryDockHeading(runtime, {title: title || "CARE Library",
+        confirmWritingLibraryHeading(runtime, {title: title || "CARE Library",
           mode: event.data.readingKind === "passage" ? "source" : title ? "sheet" : "library",
           layer: typeof event.data.readingLayer === "string" ? event.data.readingLayer.slice(0, 24) : "",
           reference: typeof event.data.readingReference === "string" ? event.data.readingReference.slice(0, 300) : ""});
@@ -10553,12 +13263,16 @@ function handleLibraryFrameMessage(runtime, event) {
   send(runtime, "library-draft", {target_document: event.data.document, reference_id: event.data.reference});
 }
 
-function paintLibraryDock(runtime, dock) {
+function paintLibraryDock(runtime, dock, replay = false) {
   if (!runtime.libraryDock || !runtime.libraryFrame) return;
   const run = dock?.mode === "run" ? dock.run : null;
-  if (!(dock?.request && (dock.route || run))) {
+  const manuscript = dock?.mode === "manuscript" ? dock.manuscript : null;
+  if (!(dock?.request && (dock.route || run || manuscript))) {
+    runtime.libraryPaneHistory?.clear();
+    runtime.libraryServerRequest = "";
     if (runtime.libraryRequest) {
       finishLibraryFrame(runtime, runtime.libraryPending);
+      runtime.libraryFrame.removeAttribute("srcdoc");
       runtime.libraryFrame.removeAttribute("src");
       requestAnimationFrame(() => {
         if (!runtime.libraryRequest && runtime.docId && !runtime.a4?.active) restoreSelection(runtime);
@@ -10572,7 +13286,12 @@ function paintLibraryDock(runtime, dock) {
     if (runtime.libraryExpanded) setLibraryExpanded(runtime, false);
     return;
   }
-  if (runtime.libraryRequest === dock.request) return;
+  if (!replay) {
+    if (runtime.libraryServerRequest === dock.request) return;
+    runtime.libraryServerRequest = dock.request;
+    runtime.libraryPaneHistory?.visit(dock);
+  }
+  runtime.libraryPaneHistory?.disconnect();
   runtime.libraryRequest = dock.request;
   runtime.libraryReportedWorkId = "";
   runtime.libraryMinimized = false;
@@ -10581,17 +13300,27 @@ function paintLibraryDock(runtime, dock) {
   runtime.activePane = "";
   runtime.peerReview?.close();
   if (runtime.compact) runtime.libraryDock.querySelector('[data-action="close-library"]').focus({preventScroll: true});
-  runtime.libraryDock.querySelector('[data-action="library-full"]').hidden = Boolean(run);
+  runtime.libraryDock.querySelector('[data-action="library-full"]').hidden = Boolean(run || manuscript);
   runtime.libraryFrame.hidden = Boolean(run) || !runtime.libraryFrameRequest;
   if (run || !runtime.libraryFrameRequest) paintLibraryDockHeading(runtime, dock);
   if (run) {
+    runtime.libraryFrame.removeAttribute("srcdoc");
     runtime.libraryFrame.removeAttribute("src");
     runtime.libraryFrameRequest = "";
     paintLibraryRun(runtime, run);
     return;
   }
   if (runtime.libraryRun) runtime.libraryRun.hidden = true;
-  const url = libraryBase();
+  if (manuscript) {
+    const frame = createManuscriptPaneFrame(runtime.root.ownerDocument, manuscript);
+    frame.dataset.libraryFrame = "";
+    runtime.libraryFrame.replaceWith(frame);
+    runtime.libraryFrame = frame;
+    runtime.libraryFrameRequest = dock.request;
+    paintLibraryDockHeading(runtime, dock);
+    return;
+  }
+  const url = libraryBase(runtime);
   for (const [key, value] of Object.entries(dock.route)) url.searchParams.set(key, value);
   if (typeof dock.fragment === "string") url.hash = dock.fragment;
   url.searchParams.set("care_studio_embed", "1");
@@ -11192,7 +13921,7 @@ function resultCard(record, {fullPassage = false, showSearchMatch = false, bookm
   const passage = target.kind === "passage";
   const layer = passage ? "source" : String(target.layer || target.label || "").toLowerCase().match(/^(source|raw|ch|cl|mc|wb|numo)(?=[\s_.:/-]|$)/)?.[1];
   if (layer) card.dataset.layer = layer === "raw" ? "source" : layer;
-  let meta = target.metadata || [target.work_title, target.label || target.item_id, target.version].filter(Boolean).join(" · ");
+  let meta = target.display_metadata || target.metadata || [target.work_title, target.label || target.item_id, target.version].filter(Boolean).join(" · ");
   if (passage) {
     const page = target.citation?.page;
     const location = page ? `${target.citation.page_kind === "pdf" ? "PDF page" : "Page"} ${page}` : "";
@@ -11201,19 +13930,21 @@ function resultCard(record, {fullPassage = false, showSearchMatch = false, bookm
   }
   const identity = bookmark ? element("div", undefined, "result-identity") : card;
   if (meta) identity.append(element("span", meta, "eyebrow"));
-  identity.append(element("strong", target.title || target.label || target.item_id || (passage ? "Source passage" : "CARE axiom")));
+  identity.append(element("strong", target.display_title || target.title || target.label || target.item_id || (passage ? "Source passage" : "CARE axiom")));
   if (bookmark) {
     const header = element("header", undefined, "result-head");
     header.append(identity, bookmark);
     card.append(header);
   }
-  const excerpt = passage && !fullPassage ? shortenWritingPassage(target.text, 520) : target.text;
+  const shownText = passage ? target.text : target.display_text ?? target.text;
+  const excerpt = passage && !fullPassage ? shortenWritingPassage(shownText, 520) : shownText;
   if (excerpt) {
     const prose = element("p", excerpt);
     if (passage && target.target_key && target.work_id && !target.preserved &&
         (!target.rendition_type || target.rendition_type === "canonical")) prose.dataset.sourceQuoteKey = target.target_key;
     card.append(prose);
   }
+  if (target.display_language_note) card.append(element("p", String(target.display_language_note), "result-language-note"));
   const match = record.search_match || target.search_match;
   if (showSearchMatch && match?.reason) {
     const note = element("p", undefined, "search-match");
@@ -11404,7 +14135,9 @@ function restorePastedFootnoteCaret(runtime, acknowledgement) {
   const identity = acknowledgement?.citation_reference_id;
   const marker = identity && [...paper.querySelectorAll(inlineFootnote)]
     .find(item => item.dataset.writingFootnote === identity);
-  const range = marker ? footnoteBoundary(marker, true) : claim.range;
+  const continuation = claim.continuationBlockId && findBlock(runtime, claim.continuationBlockId);
+  const range = continuation ? paper.ownerDocument.createRange() : marker ? footnoteBoundary(marker, true) : claim.range;
+  if (continuation) { range.selectNodeContents(continuation); range.collapse(true); }
   if (!rangeInPaper(paper, range)) return;
   restoreSelection(runtime, range);
   runtime.range = range.cloneRange();
@@ -11632,6 +14365,7 @@ function recordFootnoteNote(runtime, field) {
     footnoteNoteSelection(field);
   }
   runtime.footnoteNotes.set(field.dataset.footnoteNote, text);
+  if (typeof captureWritingBrowserRecovery === "function") captureWritingBrowserRecovery(runtime, null, true);
   runtime.snapshot = null;
   const original = runtime.footnoteList.querySelector(
     `[data-footnote-note="${CSS.escape(field.dataset.footnoteNote)}"]`);
@@ -12870,6 +15604,7 @@ function paintResults(runtime) {
   const running = matchesSettings && runtime.searchProgress?.status === "running";
   const waiting = isWaiting("scan") || (running && !runtime.searchProgress.append);
   const deepening = isWaiting("scan-deeper") || (running && runtime.searchProgress.append);
+  if (typeof paintWritingScanFeedback === "function") paintWritingScanFeedback(runtime, {waiting, deepening, running, matchesSettings});
   const progress = !waiting && matchesSettings && runtime.suggestionKind === kind ? runtime.searchProgress : null;
   const suggestions = waiting || !matchesSettings ? [] : runtime.suggestions.filter(record =>
     (targetOf(record).kind === "passage") === passage);
@@ -12938,8 +15673,19 @@ function citationDetails(target) {
   details.append(element("summary", "Saved citation"));
   const passage = target.kind === "passage";
   const source = passage ? target.citation || {} : {};
+  const bibliography = target.academic_citation || {};
+  const dateBasis = {
+    reviewed_original_work: "Reviewed date of the original work",
+    catalogued_original_work: "Date of the original work",
+    recorded_composition_period: "Recorded writing period",
+    saved_original_work: "Saved date of the original work",
+    unknown: "Historical date not recorded",
+  }[bibliography.historical_date_basis] || "";
   const fields = [
     [passage ? "Source passage ID" : "Reading", passage ? target.item_id : target.label || target.item_id],
+    ["Work date", bibliography.historical_date_label],
+    ["Date basis", dateBasis],
+    ["Edition details", bibliography.edition_details],
     ["Chapter", source.chapter],
     ["Section", source.section],
     [source.page_kind === "pdf" ? "PDF page" : "Printed page", source.page],
@@ -13074,18 +15820,38 @@ function clipboardEdit(command, value = null) {
   }
 }
 
+async function readWritingPlainClipboard(runtime) {
+  // A deliberate Paste action in the Mac app can use AppKit directly. WebKit's
+  // asynchronous clipboard permission gate must not turn it into another form.
+  const view = runtime.paper.ownerDocument.defaultView;
+  const native = view?.webkit?.messageHandlers?.carePasteMatch;
+  if (native?.postMessage) {
+    try {
+      const text = await native.postMessage({command: "paste-match-style"});
+      if (typeof text === "string") return text;
+    } catch { /* A browser or older app can use the standard clipboard API. */ }
+  }
+  return (view?.navigator || globalThis.navigator).clipboard.readText();
+}
+
 function showClipboardDialog(runtime, target, mode, text = "") {
-  if (!currentClipboardTarget(runtime, target) || runtime.clipboardDialog.open) return;
+  const recoveryCopy = mode === "recovery-copy";
+  if ((!recoveryCopy && !currentClipboardTarget(runtime, target)) || !runtime.root.isConnected || runtime.clipboardDialog.open) return;
+  if (recoveryCopy) mode = "copy";
   runtime.clipboardTarget = target;
+  runtime.clipboardMatchStyle = mode === "paste-match";
   runtime.clipboardField.value = text;
   runtime.clipboardField.readOnly = mode === "copy";
   runtime.clipboardField.setAttribute("aria-label", mode === "copy" ? "Text to copy" : "Text to paste");
-  runtime.clipboardDialog.querySelector("[data-clipboard-title]").textContent = mode === "copy" ? "Copy text" : "Paste text";
+  runtime.clipboardDialog.querySelector("[data-clipboard-title]").textContent = mode === "copy" ? "Copy text" :
+    mode === "paste-match" ? "Paste and Match Style" : "Paste text";
   runtime.clipboardDialog.querySelector("[data-clipboard-hint]").textContent = mode === "copy"
     ? "Press ⌘C to copy the selected text."
     : "Press ⌘V here, then choose Insert text.";
   runtime.clipboardDialog.querySelector("[data-clipboard-insert]").hidden = mode === "copy";
   runtime.clipboardDialog.querySelector("[data-clipboard-cancel]").textContent = mode === "copy" ? "Done" : "Cancel";
+  const versions = runtime.clipboardDialog.querySelector("[data-browser-recovery-versions]");
+  if (versions?.parentElement) versions.parentElement.hidden = true;
   runtime.clipboardDialog.showModal();
   runtime.clipboardField.focus();
   if (mode === "copy") runtime.clipboardField.select();
@@ -13640,6 +16406,10 @@ function formatText(runtime, command, value = null) {
     return;
   }
   if (runtime.paper.contentEditable !== "true" || runtime.composing) return;
+  if (command === "lineSpacing" && !writingLineSpacingAvailable(runtime)) {
+    status(runtime, "Restart CARE Remote on the host Mac to enable shared line spacing.");
+    return;
+  }
   if (command === "updateParagraphStyle" && !writingParagraphStylesAvailable(runtime)) {
     status(runtime, "Save shared edits, then restart CARE Remote on the host Mac to enable shared paragraph styles.");
     return;
@@ -13665,6 +16435,8 @@ function formatText(runtime, command, value = null) {
   } else if (command === "align" && paragraphAlignments.has(value)) {
     for (const block of writingParagraphUnits(runtime.paper, range)) block.style.textAlign = value;
     markEdited(runtime, true);
+  } else if (command === "lineSpacing") {
+    if (writingLineSpacing(runtime, range, value)) markEdited(runtime, true);
   } else if (["fontFamily", "fontSize", "clearTypography"].includes(command)) {
     if (writingTypography(runtime, range, command, value)) markEdited(runtime, true);
   } else if (!range.collapsed && writingInlineMarks.has(command)) {
@@ -13709,6 +16481,7 @@ function rememberBinderBookFormatSelection(runtime) {
   const alignValue = alignment(units[0]);
   runtime.format.value = units.every(unit => tag(unit) === formatValue) ? formatValue : "";
   if (runtime.alignment) runtime.alignment.value = units.every(unit => alignment(unit) === alignValue) ? alignValue : "";
+  if (typeof paintWritingLineSpacing === "function") paintWritingLineSpacing(Object.assign(Object.create(runtime), {paper: body}), units);
   const typography = range.collapsed ? [] : writingTextPortions(range).map(({node}) => writingTypographyAt(body, node));
   const {font, size} = typography[0] || writingTypographyAt(body, range.startContainer);
   if (runtime.fontFamily) runtime.fontFamily.value = typography.every(style => style.font === font) ? font : "";
@@ -13734,6 +16507,10 @@ function formatBinderBookText(runtime, command, value = null) {
       binderBookChapterHistoryCommand(runtime, command)) return;
   const body = typeof binderBookEditingTarget === "function" && binderBookEditingTarget(runtime);
   if (!body || body.contentEditable !== "true" || runtime.binder.bookComposing) return;
+  if (command === "lineSpacing" && !writingLineSpacingAvailable(runtime)) {
+    status(runtime, "Restart CARE Remote on the host Mac to enable shared line spacing.");
+    return;
+  }
   const active = writingSelectionRange(body);
   const saved = rangeInPaper(body, active) ? active : runtime.binder.bookRange;
   const editing = Object.assign(Object.create(runtime), {
@@ -13741,6 +16518,9 @@ function formatBinderBookText(runtime, command, value = null) {
     anchorId: topBlock(body, saved?.startContainer)?.dataset.blockId || "",
   });
   const range = restoreSelection(editing, saved?.cloneRange(), editing.rangeReversed);
+  const context = typeof binderBookCitationContext === "function" && binderBookCitationContext(runtime, body.dataset.bookSection);
+  const before = context && ["lineSpacing", "fontFamily", "fontSize", "clearTypography"].includes(command) &&
+    typeof binderBookQuoteSnapshot === "function" ? binderBookQuoteSnapshot(runtime, context) : null;
   let changed = false;
   if (command === "formatBlock") changed = styleWritingBlocks(editing, range, value);
   else if (command === "resetParagraphFont") changed = resetWritingParagraphTypography(editing, range);
@@ -13761,6 +16541,8 @@ function formatBinderBookText(runtime, command, value = null) {
   else if (command === "align" && paragraphAlignments.has(value)) {
     for (const block of writingParagraphUnits(body, range)) block.style.textAlign = value;
     changed = true;
+  } else if (command === "lineSpacing") {
+    changed = writingLineSpacing(editing, range, value);
   } else if (["fontFamily", "fontSize", "clearTypography"].includes(command)) {
     changed = writingTypography(editing, range, command, value);
   } else if (!range.collapsed && writingInlineMarks.has(command)) {
@@ -13772,6 +16554,11 @@ function formatBinderBookText(runtime, command, value = null) {
   if (typeof preserveWritingParagraphStyles === "function") preserveWritingParagraphStyles(editing);
   runtime.binder.bookRange = writingSelectionRange(body)?.cloneRange() || editing.range;
   markBinderBookChanged(runtime, body);
+  if (before) {
+    runtime.binder.bookQuoteHistory = {bookId: context.book.id, sectionId: context.section.id,
+      documentId: context.section.document_id, before, after: binderBookQuoteSnapshot(runtime, context), applied: true};
+    runtime.binder.chapterHistory = null;
+  }
   rememberBinderBookFormatSelection(runtime);
 }
 
@@ -13811,7 +16598,7 @@ async function pasteBinderBookFromMenu(runtime, providedText = null) {
   const target = binderBookClipboardTarget(runtime);
   if (!target) return;
   let text = providedText;
-  try { if (text == null) text = await navigator.clipboard.readText(); }
+  try { if (text == null) text = await readWritingPlainClipboard(runtime); }
   catch {
     status(runtime, "Press Paste with the insertion point in your Book.", true);
     return;
@@ -13951,42 +16738,55 @@ function tabInBinderBook(runtime, body, event) {
 }
 
 function selectWritingDocument(runtime) {
-  if (runtime.binder?.bookOverviewId) return selectBinderBookBody(runtime);
+  if (runtime.binder?.bookOverviewId) {
+    const selected = selectBinderBookBody(runtime);
+    if (selected) runtime.scheduleWritingSelection?.();
+    return selected;
+  }
   const {paper} = runtime;
   if (paper.contentEditable !== "true") return;
+  const range = selectWritingEditableContents(runtime, paper);
+  if (!range) return;
+  runtime.range = range.cloneRange();
+  rememberSelection(runtime);
+  runtime.scheduleWritingSelection?.();
+}
+
+function selectWritingEditableContents(runtime, field) {
   const well = runtime.a4?.well;
   const viewport = well && {top: well.scrollTop, left: well.scrollLeft};
-  const range = paper.ownerDocument.createRange();
-  range.selectNodeContents(paper);
-  restoreSelection(runtime, range);
-  const selection = selectionFor(paper);
+  const range = field.ownerDocument.createRange();
+  range.selectNodeContents(field);
+  const editing = field === runtime.paper ? runtime : Object.assign(Object.create(runtime), {paper: field});
+  writingExplicitSelections.delete(field);
+  const selection = selectionFor(field);
   try {
-    if (selection?.setBaseAndExtent) selection.setBaseAndExtent(paper, 0, paper, paper.childNodes.length);
-    else selection?.selectAllChildren?.(paper);
+    restoreSelection(editing, range);
+    if (selection?.setBaseAndExtent) selection.setBaseAndExtent(field, 0, field, field.childNodes.length);
+    if (!selection?.setBaseAndExtent || (selection.isCollapsed && !range.collapsed)) selection?.selectAllChildren?.(field);
   } catch {
     // Some WebKit releases reject cross-shadow ranges through one Selection
     // API while accepting the editable-root operation through another.
-    try { selection?.selectAllChildren?.(paper); } catch {}
+    try { selection?.selectAllChildren?.(field); } catch {}
   }
-  runtime.range = range.cloneRange();
-  if (selection?.isCollapsed === false) writingExplicitSelections.set(paper, {
+  if (selection?.isCollapsed === false) writingExplicitSelections.set(field, {
     range: range.cloneRange(), selection, text: range.toString(),
     anchorNode: selection.anchorNode, anchorOffset: selection.anchorOffset,
     focusNode: selection.focusNode, focusOffset: selection.focusOffset,
   });
-  rememberSelection(runtime);
   if (well) {
     well.scrollTop = viewport.top;
     well.scrollLeft = viewport.left;
   }
-  runtime.scheduleWritingSelection?.();
+  return selection?.isCollapsed === true && !range.collapsed ? null : range;
 }
 
 function writingSelectAllAtFocus(runtime, event, target) {
   if (runtime.binder?.bookOverviewId && !runtime.binder.reading.hidden) {
     if (event.defaultPrevented || runtime.composing || runtime.composingFootnote ||
-        !runtime.root.isConnected || !selectBinderBookChapter(runtime, target)) return false;
+        !runtime.root.isConnected || !selectBinderBookEditable(runtime, target)) return false;
     event.preventDefault();
+    runtime.scheduleWritingSelection?.();
     if (runtime.anchor) paintAnchor(runtime);
     return true;
   }
@@ -14002,7 +16802,11 @@ function writingSelectAllAtFocus(runtime, event, target) {
 function installWritingSelectAll(runtime) {
   const {paper, controller: {signal}} = runtime;
   const doc = paper.ownerDocument;
-  const clear = () => writingExplicitSelections.delete(paper);
+  const clear = () => {
+    writingExplicitSelections.delete(paper);
+    const field = runtime.binder?.bookClipboardField;
+    if (field) writingExplicitSelections.delete(field);
+  };
   // AppKit handles menu key equivalents before WebKit's DOM keydown. Claim
   // only a focused manuscript; inputs and embedded readers keep native Select All.
   doc.addEventListener("care-native-edit-command", event => {
@@ -14055,9 +16859,7 @@ function writingFormatShortcut(runtime, event) {
       runtime.composingFootnote || (!runtime.binder?.bookOverviewId && runtime.paper.contentEditable !== "true")) return false;
   const key = String(event.key || "").toLowerCase();
   if (!event.altKey && !event.shiftKey && key === "a") {
-    event.preventDefault();
-    selectWritingDocument(runtime);
-    return true;
+    return writingSelectAllAtFocus(runtime, event, writingShortcutTarget(runtime, event));
   }
   if (event.altKey) {
     if (event.shiftKey) return false;
@@ -14243,22 +17045,20 @@ function insertSourceQuotation(runtime, target, source) {
   const before = writingClipboardState(runtime);
   try {
     runtime.applyingClipboard = true;
-    const quotation = document.createTextNode(binderBookQuotedText(source.quote));
-    range.deleteContents();
-    range.insertNode(quotation);
+    const inserted = insertWritingSourceQuote(runtime, range, source.quote);
     normalizeBlocks(runtime.paper, runtime.blocks);
     runtime.blocks = new Map([...runtime.paper.children].map(block => [block.dataset.blockId, blockText(block)]));
-    range.selectNodeContents(quotation);
-    const anchor = passageSelection(runtime, range, studioReferenceSelectionLimit);
+    const anchor = passageSelection(runtime, inserted.quotedRange, studioReferenceSelectionLimit);
     if (!anchor) throw new Error("Place the cursor in a paragraph to paste this quotation.");
-    range.collapse(false);
-    restoreSelection(runtime, range);
+    const caret = inserted.nextRange;
+    restoreSelection(runtime, caret);
     runtime.snapshot = null;
     rememberSelection(runtime);
     runtime.sourceQuoteEdit = {before, after: {
-      ...capture(runtime), bookmark: writingHistoryBookmark(runtime, range), positions: writingHistoryPositions(runtime),
+      ...capture(runtime), bookmark: writingHistoryBookmark(runtime, caret), positions: writingHistoryPositions(runtime),
     }};
-    runtime.pastedFootnoteCaret = {documentId: runtime.docId, range: range.cloneRange(), spaces: ""};
+    runtime.pastedFootnoteCaret = {documentId: runtime.docId, range: caret.cloneRange(),
+      continuationBlockId: inserted.continuation.dataset.blockId, spaces: ""};
     runtime.queued = null;
     send(runtime, "paste-cited", {source, block_id: anchor.blockId, selection: anchor.selection});
   } catch (error) {
@@ -14340,7 +17140,7 @@ function setup(root, api) {
     title: get("[data-title]"), paper: get("[data-paper]"),
     status: get("[data-status]"), count: get("[data-count]"), format: get("[data-format]"),
     alignment: get("[data-alignment]"),
-    fontFamily: get("[data-font-family]"), fontSize: get("[data-font-size]"),
+    fontFamily: get("[data-font-family]"), fontSize: get("[data-font-size]"), lineSpacing: get("[data-line-spacing]"),
     panel: get("[data-research]"), suggestionPane: get("[data-suggestions]"), referencePane: get("[data-references]"),
     readingPane: get("[data-reading]"), readingContent: get("[data-reading-content]"),
     libraryDock: get("[data-library-dock]"), libraryFrame: get("[data-library-frame]"),
@@ -14383,6 +17183,9 @@ function setup(root, api) {
   installFootnoteNotes(runtime);
   installFootnoteFocusReturn(runtime);
   installWritingSearchScroll(runtime);
+  runtime.libraryPaneHistory = createLibraryPaneHistory(runtime.libraryDock, entry => {
+    paintLibraryDock(runtime, {...entry, request: id(), draft_reference: ""}, true);
+  });
   function on(node, name, handler) {
     node.addEventListener(name, handler, {signal: runtime.controller.signal});
   }
@@ -14474,6 +17277,9 @@ function setup(root, api) {
     const nativeEdit = finishNativeTextEdit(event.inputType);
     if (runtime.applyingClipboard) return;
     if (writingHistoryInput(runtime, event)) return;
+    if ((event.isComposing || runtime.composing) && typeof captureWritingBrowserRecovery === "function") {
+      captureWritingBrowserRecovery(runtime, nativeEdit?.textBlock, false, true);
+    }
     if (!event.isComposing && !runtime.composing && !runtime.applyingStarter) {
       const selection = runtime.selectedFootnotes;
       runtime.selectedFootnotes = null;
@@ -14520,6 +17326,7 @@ function setup(root, api) {
     cancelWritingFormatDismissal(runtime);
     if (runtime.binder) cancelWritingBinderDismissal(runtime);
     clearTimeout(runtime.saveTimer);
+    runtime.saveTimer = 0;
     clearTimeout(runtime.paperSummaryTimer);
   });
   on(runtime.paper, "compositionend", event => {
@@ -14539,13 +17346,17 @@ function setup(root, api) {
     event.preventDefault();
     const target = runtime.clipboardTarget;
     const text = runtime.clipboardField.value;
+    const matchStyle = runtime.clipboardMatchStyle;
     runtime.clipboardDialog.close();
-    if (target) insertClipboard(runtime, target, text);
+    if (target) {
+      if (matchStyle) insertWritingMatchStyle(runtime, target, text);
+      else insertClipboard(runtime, target, text);
+    }
   });
   on(runtime.clipboardField, "paste", event => {
     const clipboard = event.clipboardData;
     const target = runtime.clipboardTarget;
-    if (!clipboard || !target || runtime.clipboardField.readOnly) return;
+    if (!clipboard || !target || runtime.clipboardField.readOnly || runtime.clipboardMatchStyle) return;
     const source = studioClipboardSource(runtime,
       clipboard.getData("text/plain"), clipboard.getData("text/html"), clipboard.getData(studioSourceMime), clipboard.getData(studioFragmentMime));
     if (!source) return;
@@ -14554,9 +17365,12 @@ function setup(root, api) {
     runtime.clipboardDialog.close();
     insertCitedClipboard(runtime, target, source);
   });
+  const recoveryVersions = get("[data-browser-recovery-versions]");
+  if (recoveryVersions) on(recoveryVersions, "change", () => selectWritingBrowserCopy(runtime, Number(recoveryVersions.value)));
   on(runtime.clipboardDialog, "close", () => {
     const target = runtime.clipboardTarget;
     runtime.clipboardTarget = null;
+    runtime.clipboardMatchStyle = false;
     runtime.clipboardField.value = "";
     if (target && currentClipboardTarget(runtime, target) && !runtime.paper.matches(":focus")) {
       restoreSelection(runtime, target.range);
@@ -14590,6 +17404,10 @@ function setup(root, api) {
   on(window, "care-writing-file-command", event => {
     if (runtime.compact || !root.isConnected) return;
     const command = event.detail?.command;
+    if (command === "studio-backup") return requestStudioBackup(runtime);
+    if (command === "recovery-history" && typeof requestWritingRecoveryHistory === "function") {
+      return requestWritingRecoveryHistory(runtime);
+    }
     if (command === "export" && runtime.binder?.bookOverviewId) {
       const bookId = runtime.binder.bookOverviewId;
       const prepare = () => {
@@ -14625,16 +17443,20 @@ function setup(root, api) {
     if (command === "open-recent-book" && typeof event.detail.target_id === "string") {
       return send(runtime, "open-book", {target_id: event.detail.target_id});
     }
-    if (!["new", "files", "import", "save", "export", "peer-review-import", "open-care-reader", "remote-share", "remote-review-request", "remote-connect"].includes(command)) return;
+    if (!["new", "files", "import", "save", "export", "peer-review-import", "open-care-reader", "remote-share", "remote-review-request", "remote-connect", "discovery-publish"].includes(command)) return;
     const visibleBook = runtime.binder?.bookOverviewId && !runtime.binder.reading.hidden &&
       runtime.binder.contents.booksById.get(runtime.binder.bookOverviewId);
+    if (command === "discovery-publish") {
+      return send(runtime, command, visibleBook ? {book_id: visibleBook.id} : {});
+    }
     if (visibleBook && ["remote-share", "remote-review-request"].includes(command)) {
       return send(runtime, "remote-send", {book_id: visibleBook.id, initial_mode: command === "remote-review-request" ? "reader" : "editor"});
     }
     if (visibleBook && command === "export") return prepareBinderBook(runtime, "book-export");
-    if (visibleBook && command === "open-care-reader") {
-      return visibleBook.shared ? send(runtime, "remote-send", {book_id: visibleBook.id, initial_mode: "reader"}) :
-        binderBookAction(runtime, visibleBook.id, "book-library");
+    if (visibleBook && command === "open-care-reader" &&
+        (!event.detail.reader_choice || event.detail.reader_choice === "current")) {
+      event.preventDefault();
+      return openWritingBookReader(runtime, visibleBook);
     }
     if (command === "new") {
       runtime.focusNewDraft = true;
@@ -14648,12 +17470,19 @@ function setup(root, api) {
         (reader_choice === "open" && reader_target === `draft:${runtime.docId}`);
       if (sameDraft && runtime.a4?.well) {
         const well = runtime.a4.well;
+        runtime.measureWritingScroll?.();
         rememberWritingModePosition(window, "reader", runtime.docId, well, runtime.paper.children, "data-block-id", {
           top: well.getBoundingClientRect().top + writingViewportInset(well),
           zoom: runtime.documentZoom?.snapshot(),
+          layout: {binderOpen: runtime.root.classList.contains("binder-open"), pageLayout: runtime.continuous ? "continuous" : "paper",
+            footnotes: writingModeFootnotes(runtime)},
+          documentOf: () => runtime.docId,
         });
+        if (typeof beginWritingModeTransition === "function") beginWritingModeTransition(window, "reader", runtime.docId);
       }
-      return send(runtime, command, {reader_choice, reader_target});
+      const navigate = () => send(runtime, command, {reader_choice, reader_target});
+      if (sameDraft && typeof afterWritingModeSnapshot === "function") return afterWritingModeSnapshot(window, navigate);
+      return navigate();
     }
     send(runtime, command);
   });
@@ -14661,7 +17490,7 @@ function setup(root, api) {
     if (!root.isConnected || runtime.replayingNavigation) return;
     const target = event.target.closest?.(shellNavigation);
     if (!target) return;
-    if (target.matches(".st-key-care_study_library button") && setLibraryMinimized(runtime, false)) {
+    if (target.matches(".st-key-care_study_library button") && openWritingLibrary(runtime)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
@@ -14704,8 +17533,21 @@ function setup(root, api) {
     const draftDirty = runtime.docId && (runtime.collaboration ? writingSharedDirty(runtime.collaboration) :
       !same(capture(runtime), runtime.base));
     if (!bookDirty && !draftDirty) return;
+    if (draftDirty) storeRecovery(runtime);
     event.preventDefault();
     event.returnValue = "";
+  });
+  const preserveOnHide = () => {
+    if (!root.isConnected) return;
+    storeRecovery(runtime);
+    if (typeof flushWritingRecoveryTargets === "function") flushWritingRecoveryTargets(runtime, true);
+  };
+  on(window, "pagehide", preserveOnHide);
+  on(document, "visibilitychange", () => {
+    if (document.visibilityState === "hidden") preserveOnHide();
+  });
+  on(window, "online", () => {
+    if (typeof flushWritingRecoveryTargets === "function") flushWritingRecoveryTargets(runtime);
   });
   on(runtime.paper, "focusout", () => scheduleSave(runtime, 0));
   on(runtime.paper, "focusin", () => {
@@ -14731,6 +17573,7 @@ function setup(root, api) {
   on(runtime.alignment, "change", () => formatText(runtime, "align", runtime.alignment.value));
   on(runtime.fontFamily, "change", () => formatText(runtime, "fontFamily", runtime.fontFamily.value));
   on(runtime.fontSize, "change", () => formatText(runtime, "fontSize", runtime.fontSize.value));
+  on(runtime.lineSpacing, "change", () => formatText(runtime, "lineSpacing", runtime.lineSpacing.value));
   on(runtime.fontSize, "keydown", event => {
     if (event.key !== "Enter" || event.isComposing || !runtime.fontSize.validity.valid) return;
     event.preventDefault();
@@ -14763,7 +17606,7 @@ function setup(root, api) {
     if (runtime.formatMore?.open && !runtime.formatMore.contains(event.target)) runtime.formatMore.open = false;
     if (!runtime.compact && !runtime.outlineWide && runtime.outlineDisclosure.open &&
         !runtime.navigator.contains(event.target)) runtime.outlineDisclosure.open = false;
-    if (event.target.closest('[data-command], [data-link-passage], [data-action="manual-footnote"]')) event.preventDefault();
+    if (event.target.closest('[data-command], [data-link-passage], [data-action="manual-footnote"], [data-action="minimize-writing"], [data-action="place-writing"]')) event.preventDefault();
   });
   on(root, "keydown", event => {
     if (typeof handleBinderBookFootnoteEvent === "function" &&
@@ -14855,6 +17698,14 @@ function setup(root, api) {
       setDrawerTools(!drawerToolsOpen());
       return;
     }
+    if (action === "recovery-history" && typeof requestWritingRecoveryHistory === "function") {
+      setDrawerTools(false);
+      return requestWritingRecoveryHistory(runtime);
+    }
+    if (action === "browser-recovery-copy" && typeof openWritingBrowserRecovery === "function") {
+      setDrawerTools(false);
+      return openWritingBrowserRecovery(runtime);
+    }
     if (action === "new") {
       runtime.focusNewDraft = true;
       if (runtime.compact) setDrawerTools(false);
@@ -14914,12 +17765,12 @@ function setup(root, api) {
     }
     if (action === "panel") togglePane(runtime, "research");
     if (action === "peek-research") togglePane(runtime, "research");
-    if (["history-library", "library-shelf", "resume-library"].includes(action)) {
+    if (["history-library", "resume-library"].includes(action)) {
       const doc = runtime.root.ownerDocument;
       doc.dispatchEvent(new doc.defaultView.CustomEvent("care:library-companion-open"));
     }
-    if (action === "history-library" || action === "library-shelf") {
-      if (action === "history-library" && setLibraryMinimized(runtime, false)) return;
+    if (action === "history-library") {
+      if (setLibraryMinimized(runtime, false)) return;
       send(runtime, "history-open", {kind: "library", beside: !runtime.compact});
     }
     if (action === "numogram-companion") {
@@ -14934,8 +17785,12 @@ function setup(root, api) {
     if (action === "minimize-library") setLibraryMinimized(runtime, true);
     if (action === "resume-library") setLibraryMinimized(runtime, false);
     if (action === "close-library") send(runtime, "library-close");
-    if (action === "library-full") send(runtime, "library-full", {route: libraryLocation(runtime)});
-    if (action === "compact-axiom") send(runtime, "compact-axiom");
+    if (action === "library-shelf" || action === "library-full") send(runtime, "library-full", {route: libraryLocation(runtime)});
+    if (action === "compact-axiom") {
+      if (!resumeCompareAxiom(runtime)) send(runtime, "compact-axiom");
+    }
+    if (action === "place-writing") runtime.writeBesidePlacement?.toggle();
+    if (action === "minimize-writing" && runtime.compact) setWriteBesideMinimized(runtime, true);
     if (action === "studio-axiom-return") send(runtime, "studio-axiom-return");
     if (action === "library-width") {
       setLibraryExpanded(runtime, !runtime.libraryExpanded);
@@ -14950,53 +17805,102 @@ function setup(root, api) {
 }
 
 export default function(component) {
-  const {parentElement, data, setTriggerValue} = component;
-  const root = parentElement.querySelector("[data-writing-studio]");
+  const root = component.parentElement.querySelector("[data-writing-studio]");
   if (!root) return;
-  let runtime = instances.get(root);
-  if (!runtime) {
-    runtime = setup(root, {setTriggerValue});
-    runtime.compact = Boolean(data.compact);
-    installWritingToolbarControls(runtime);
-    installWritingResumeStack(runtime);
-    installWritingCompanionVisibility(runtime);
-    installWritingFormatBar(runtime);
-    installWritingFind(runtime);
-    installWritingScrollViewport(runtime);
-    installWritingCollaboration(runtime);
-    if (data.compact) {
-      root.setAttribute("aria-label", "Write beside");
-      const back = root.querySelector('[data-action="close-library"]');
-      back.title = "Back to draft";
-      back.setAttribute("aria-label", "Back to draft");
-      for (const action of ["library-shelf", "library-width", "minimize-library"]) {
-        root.querySelector(`[data-action="${action}"]`).hidden = true;
-      }
-    } else {
-      installOutline(runtime);
-      installWritingBinder(runtime);
-      installWritingBookTabs(runtime);
-      installWritingZoom(runtime);
-      installWritingPeerReview(runtime);
-      selectTab(runtime, "suggestions");
-      observeLibraryShell(runtime);
-      try {
-        runtime.continuous = localStorage.getItem("care-writing-layout") === "continuous";
-      } catch {
-        // Fall back to paper view.
-      }
-    }
-    instances.set(root, runtime);
+  // An asset update can load a new module against the same live manuscript.
+  // Its original renderer owns the DOM, listeners and pending acknowledgements
+  // until the host genuinely detaches that root.
+  if (!root[writingEditorMount]) {
+    const runtime = mountWritingEditor(root, component);
+    const render = next => {
+      updateWritingEditor(runtime, next);
+      return () => queueMicrotask(() => {
+        if (root.isConnected || root[writingEditorMount] !== render) return;
+        delete root[writingEditorMount];
+        unmountWritingEditor(runtime);
+      });
+    };
+    root[writingEditorMount] = render;
   }
+  return root[writingEditorMount](component);
+}
+
+function mountWritingEditor(root, {data, setTriggerValue}) {
+  const runtime = setup(root, {setTriggerValue});
+  runtime.compact = Boolean(data.compact);
+  installWritingToolbarControls(runtime);
+  installWritingResumeStack(runtime);
+  installWritingCompanionVisibility(runtime);
+  installWritingFormatBar(runtime);
+  installWritingFind(runtime);
+  installWritingScrollViewport(runtime);
+  installWritingCollaboration(runtime);
+  if (data.compact) {
+    root.setAttribute("aria-label", "Write beside");
+    onWriteBesideEscape(runtime);
+    const back = root.querySelector('[data-action="close-library"]');
+    back.title = "Back to draft";
+    back.setAttribute("aria-label", "Back to draft");
+    for (const action of ["library-shelf", "library-width", "minimize-library"]) {
+      root.querySelector(`[data-action="${action}"]`).hidden = true;
+    }
+  } else {
+    if (data.librarian_recents_available) {
+      runtime.closeRecentChoices = installLibrarianRecents(root.querySelector('[data-action="history-library"]'),
+        root.querySelector("[data-librarian-recents]"), window,
+        (route, title) => send(runtime, "history-open", {kind:"book", route, reading_title:title, beside:true}),
+        runtime.controller.signal);
+    }
+    installOutline(runtime);
+    installWritingBinder(runtime);
+    installWritingBookTabs(runtime);
+    installWritingZoom(runtime);
+    installWritingPeerReview(runtime);
+    selectTab(runtime, "suggestions");
+    observeLibraryShell(runtime);
+    try {
+      runtime.continuous = localStorage.getItem("care-writing-layout") === "continuous";
+    } catch {
+      // Fall back to paper view.
+    }
+  }
+  return runtime;
+}
+
+function updateWritingEditor(runtime, component) {
+  const {root} = runtime;
+  const {data, setTriggerValue} = component;
   runtime.api = {setTriggerValue};
+  runtime.libraryEntryPath = data.library_entry_path || "";
+  runtime.writeBesideHost = component.writeBesideHost || null;
+  runtime.privateSaveRedelivery = Boolean(data.private_save_redelivery);
+  runtime.recoveryHistoryAvailable = Boolean(data.recovery_history_available);
+  runtime.recoveryChapters = data.recovery_chapters || {};
   updateWritingSearchBooks(runtime, data.search_books);
   updateWritingSearchWork(runtime, data.search_work_id || data.context?.work_id || "");
   runtime.writingClipboardRequest = data.compact ? data.writing_clipboard_request || "" : "";
   const incoming = data.document || null;
   const incomingId = String(incoming?.id || "");
+  const trash = data.trash || [];
+  const trashPosition = captureWritingBinderTrashPosition(runtime, trash);
   // A selected shared row can stay in the Binder while its draft is unavailable.
   runtime.selectedDraftId = String(data.selected_id || incomingId);
   const changedDocument = runtime.docId !== incomingId;
+  const incomingModeBook = !data.compact && data.initial_book;
+  const incomingModeIdentity = incomingModeBook ? "book:" + incomingModeBook : incomingId;
+  const incomingModePosition = !data.compact && !data.initial_block && !data.initial_reference && incomingModeIdentity &&
+    takeWritingModePosition(window, "studio", incomingModeIdentity);
+  if (runtime.bookModePosition && runtime.bookModePosition.bookId !== incomingModeBook) runtime.bookModePosition = null;
+  if (runtime.draftModePosition && runtime.draftModePosition.identity !== incomingModeIdentity) runtime.draftModePosition = null;
+  if (incomingModePosition) {
+    const pending = {identity: incomingModeIdentity, bookId: incomingModeBook || "", position: incomingModePosition};
+    if (incomingModeBook) runtime.bookModePosition = pending;
+    else runtime.draftModePosition = pending;
+    const pageLayout = incomingModePosition.layout?.pageLayout;
+    if (["paper", "continuous"].includes(pageLayout)) runtime.continuous = pageLayout === "continuous";
+    restoreWritingModeFootnotes(runtime, incomingModePosition.layout?.footnotes);
+  }
+  runtime.initialBookManuscript = data.initial_book_manuscript || null;
   if (changedDocument) {
     cancelWritingFormatDismissal(runtime);
     if (runtime.binder) cancelWritingBinderDismissal(runtime);
@@ -15011,7 +17915,8 @@ export default function(component) {
   const focusNewDraft = runtime.focusNewDraft && incomingId && changedDocument;
   if (focusNewDraft || acknowledgement?.error) runtime.focusNewDraft = false;
   const reloaded = onAck(runtime, acknowledgement, incoming);
-  const newerSavedVersion = !shared && incoming && incoming.revision !== runtime.revision &&
+  const staleSavedVersion = !reloaded && !shared && !changedDocument && incoming && incoming.revision < runtime.revision;
+  const newerSavedVersion = !shared && incoming && incoming.revision > runtime.revision &&
     !runtime.pending && !runtime.error && same(capture(runtime), runtime.base);
   runtime.suggestionKind = data.search_kind === "passage" ? "passage" : "axiom";
   const contextSearchTarget = data.context?.target_key || "";
@@ -15025,19 +17930,21 @@ export default function(component) {
   }
   runtime.contextSearchTarget = contextSearchTarget;
   if (changedDocument || reloaded || newerSavedVersion) {
-    loadDocument(runtime, incoming, data.initial_block, data.initial_query, acknowledgement);
+    const options = {keepBinderPosition: Boolean(trashPosition)};
+    loadDocument(runtime, incoming, data.initial_block, data.initial_query, acknowledgement, data.references, options);
     // A remount may recover a save or reload that was already acknowledged.
     if (onAck(runtime, acknowledgement, incoming)) {
-      loadDocument(runtime, incoming, data.initial_block, data.initial_query, acknowledgement);
+      loadDocument(runtime, incoming, data.initial_block, data.initial_query, acknowledgement, data.references, options);
     }
   }
+  if (typeof configureWritingRecoveryTransport === "function") configureWritingRecoveryTransport(runtime, data.recovery_connection);
   if (runtime.externalNavigation) {
     finishNavigation(runtime);
   } else if (runtime.queued && !runtime.pending) {
     const {type, extra} = runtime.queued;
     runtime.queued = null;
     send(runtime, type, extra);
-  } else if (runtime.docId && !runtime.error && !same(capture(runtime), runtime.base) && !runtime.saveTimer) {
+  } else if (!runtime.binder?.bookOverviewId && runtime.docId && !runtime.error && !same(capture(runtime), runtime.base) && !runtime.saveTimer) {
     scheduleSave(runtime);
   }
   const current = Boolean(incoming && incomingId);
@@ -15052,14 +17959,17 @@ export default function(component) {
   root.classList.toggle("compact", Boolean(data.compact));
   root.querySelector('[data-action="studio-axiom-return"]').hidden = !current || runtime.compact || !data.axiom_return_available;
   root.querySelector('[data-action="close"]').hidden = !data.compact;
+  root.querySelector('[data-action="minimize-writing"]').hidden = !data.compact;
   root.querySelector('[data-action="studio"]').hidden = !data.compact || !current;
   const drawerTools = root.querySelector('[data-action="drawer-tools"]');
   drawerTools.hidden = !data.compact;
   const layout = root.querySelector('[data-action="layout"]');
   if (layout) layout.hidden = Boolean(data.compact) || !editableSurface;
   const drawerReading = runtime.compact && Boolean(data.library_dock?.route && data.library_dock.request);
-  drawerTools.disabled = !current || drawerReading;
+  drawerTools.disabled = (!current && !runtime.recoveryHistoryAvailable) || drawerReading;
   if (drawerTools.disabled) drawerTools.setAttribute("aria-expanded", "false");
+  const recoveryHistory = root.querySelector('[data-action="recovery-history"]');
+  if (recoveryHistory) recoveryHistory.hidden = !runtime.recoveryHistoryAvailable || drawerReading;
   for (const action of ["focus", "panel", "outline", "formatting", "copy", "paste", "save"]) {
     const button = root.querySelector(`[data-action="${action}"]`);
     if (button) button.hidden = !editableSurface || drawerReading || (!runtime.compact && ["focus", "panel", "outline"].includes(action));
@@ -15068,7 +17978,7 @@ export default function(component) {
   const files = root.querySelector('[data-action="files"]');
   if (files) files.hidden = Boolean(data.compact);
   root.querySelector('[data-action="compact-axiom"]').hidden = !runtime.compact || !data.context?.target_key;
-  if (!shared || !runtime.collaboration) {
+  if (!staleSavedVersion && (!shared || !runtime.collaboration)) {
     runtime.references = (data.references || []).filter(reference => !runtime.removingFootnotes?.has(reference.id));
     if (!shared) reconcileFootnoteNotes(runtime, data.references || []);
   }
@@ -15076,12 +17986,14 @@ export default function(component) {
   paintDocuments(runtime, data.documents || []);
   if (!runtime.compact) {
     runtime.showUnavailableArchive = data.show_unavailable_archive === true;
-    paintWritingBinder(runtime, data.documents || [], data.folders || [], data.trash || [], acknowledgement,
-      data.archived || [], data.books || [], data.initial_book || "", data.editing_book || null);
+    paintWritingBinder(runtime, data.documents || [], data.folders || [], trash, acknowledgement,
+      data.archived || [], data.books || [], data.initial_book || "", data.editing_book || null, trashPosition);
     updateWritingBookTabs(runtime, data);
     paintWritingShareButton(runtime);
     setNavigationLock(runtime, Boolean(runtime.navigationLocked));
   }
+  if (typeof updateWritingBrowserRecoveryButton === "function") updateWritingBrowserRecoveryButton(runtime);
+  if (typeof updateWritingRecoveryWarning === "function") updateWritingRecoveryWarning(runtime);
   const matchingSearch = matchingWritingSearchSettings(runtime, data.search_progress);
   runtime.suggestions = matchingSearch ? data.suggestions || [] : [];
   runtime.savedAxiomIds = new Set(data.saved_axiom_ids || []);
@@ -15109,15 +18021,36 @@ export default function(component) {
     selectTab(runtime, "reading");
   }
   if (focusNewDraft && !data.compact) runtime.activePane = "";
+  const paneEpoch = data.library_history_epoch || "";
+  if (runtime.libraryHistoryEpoch !== undefined && runtime.libraryHistoryEpoch !== paneEpoch) {
+    paintLibraryDock(runtime, null);
+  }
+  runtime.libraryHistoryEpoch = paneEpoch;
   paintLibraryDock(runtime, data.library_dock);
   renderPanel(runtime);
   renderLayout(runtime);
-  const modePosition = !jumpToReference && !focusNewDraft && current && !runtime.compact &&
-    takeWritingModePosition(window, "studio", incomingId);
-  if (modePosition) runtime.documentZoom?.restore(modePosition.zoom);
+  runtime.measureWritingScroll?.();
+  const modeBookId = runtime.binder?.bookOverviewId;
+  const modePosition = !jumpToReference && !focusNewDraft && incomingModePosition;
+  if (modePosition) {
+    // Restore the shared document layout before measuring zoom and the page.
+    if (modePosition.layout?.binderOpen === true) openWritingBinder(runtime, false);
+    else if (modePosition.layout?.binderOpen === false) closeWritingBinder(runtime, false);
+    runtime.documentZoom?.restore(modePosition.zoom);
+    if (modeBookId && !runtime.bookModePosition) runtime.bookModePosition = {identity: "book:" + modeBookId, bookId: modeBookId, position: modePosition};
+  }
   if (current) updatePaper(runtime);
+  if (runtime.bookModePosition) restoreWritingBookModePosition(runtime);
+  if (runtime.draftModePosition) restoreWritingDraftModePosition(runtime);
   if (current && shared) startWritingCollaboration(runtime, data.collaboration, incoming);
   runtime.peerReview?.render(data.peer_reviews);
+  if (data.peer_review_request?.document_id === incomingId) {
+    const request = JSON.stringify(data.peer_review_request);
+    if (runtime.lastPeerReviewRequest !== request) {
+      runtime.lastPeerReviewRequest = request;
+      runtime.peerReview?.open(data.peer_review_request.review_id);
+    }
+  }
   if (pastedFootnote) restorePastedFootnoteCaret(runtime, acknowledgement);
   if (runtime.manualFootnoteFocus) {
     const claim = runtime.manualFootnoteFocus;
@@ -15129,15 +18062,8 @@ export default function(component) {
     });
   }
   if (jumpToReference) requestAnimationFrame(() => jump(runtime, initialBlock, initialReference));
-  else if (!runtime.binder?.bookOverviewId && (modePosition || focusNewDraft || (changedDocument && current && !runtime.compact))) {
+  else if (!modePosition && !runtime.draftModePosition && !runtime.binder?.bookOverviewId && (focusNewDraft || (changedDocument && current && !runtime.compact))) {
     requestAnimationFrame(() => {
-      const well = runtime.a4?.well;
-      if (modePosition && well && runtime.docId === incomingId && root.isConnected) {
-        refreshWritingA4(runtime, true);
-        restoreWritingModePosition(modePosition, well, findBlock(runtime, modePosition.block),
-          well.getBoundingClientRect().top + writingViewportInset(well));
-        return;
-      }
       if (focusNewDraft || !runtime.a4?.active) restoreSelection(runtime);
     });
   }
@@ -15148,23 +18074,29 @@ export default function(component) {
   component.setSnapshotReader?.(() => ({
     ...capture(runtime), footnote_positions: footnotePositions(runtime),
   }));
-  return () => queueMicrotask(() => {
-    if (root.isConnected) return;
-    setWritingFullscreen(runtime, false);
-    storeRecovery(runtime);
-    clearTimeout(runtime.scanTimer);
-    clearTimeout(runtime.searchPollTimer);
-    clearTimeout(runtime.saveTimer);
-    clearTimeout(runtime.highlightTimer);
-    clearTimeout(runtime.typingTimer);
-    cancelWritingFormatDismissal(runtime);
-    if (runtime.binder) cancelWritingBinderDismissal(runtime);
-    clearTimeout(runtime.paperSummaryTimer);
-    finishLibraryFrame(runtime, runtime.libraryPending);
-    runtime.shellObserver?.disconnect();
-    runtime.controller.abort();
-    instances.delete(root);
-  });
+}
+
+function unmountWritingEditor(runtime) {
+  runtime.bookModePosition?.cancelSettle?.();
+  runtime.draftModePosition?.cancelSettle?.();
+  runtime.bookModePosition = null;
+  runtime.draftModePosition = null;
+  setWritingFullscreen(runtime, false);
+  storeRecovery(runtime);
+  if (typeof flushWritingRecoveryTargets === "function") flushWritingRecoveryTargets(runtime, true, true);
+  clearTimeout(runtime.scanTimer);
+  clearTimeout(runtime.searchPollTimer);
+  clearTimeout(runtime.saveTimer);
+  clearTimeout(runtime.navigationSaveRetryTimer);
+  clearTimeout(runtime.highlightTimer);
+  clearTimeout(runtime.typingTimer);
+  cancelWritingFormatDismissal(runtime);
+  if (runtime.binder) cancelWritingBinderDismissal(runtime);
+  clearTimeout(runtime.paperSummaryTimer);
+  finishLibraryFrame(runtime, runtime.libraryPending);
+  runtime.libraryPaneHistory?.clear();
+  runtime.shellObserver?.disconnect();
+  runtime.controller.abort();
 }
 
 export function rememberStudioModePosition(parentElement, draft) {

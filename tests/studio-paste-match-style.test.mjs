@@ -6,7 +6,10 @@ import {runInNewContext} from 'node:vm';
 const editor = readFileSync(new URL('../native/writing-editor.mjs', import.meta.url), 'utf8');
 const start = editor.indexOf('function insertWritingMatchStyle(');
 const end = editor.indexOf('const writeBesidePanelOwners', start);
+const readStart = editor.indexOf('async function readWritingPlainClipboard(');
+const readEnd = editor.indexOf('\nfunction showClipboardDialog(', readStart);
 assert.ok(start >= 0 && end > start);
+assert.ok(readStart >= 0 && readEnd > readStart);
 
 function fixture(readText) {
   const listeners = new Map();
@@ -29,7 +32,7 @@ function fixture(readText) {
     },
   };
   const {installWritingPasteMatch, pasteWritingAndMatchStyle} = runInNewContext(
-    editor.slice(start, end) + '\n({installWritingPasteMatch, pasteWritingAndMatchStyle})',
+    editor.slice(readStart, readEnd) + editor.slice(start, end) + '\n({installWritingPasteMatch, pasteWritingAndMatchStyle})',
     {
       clipboardTarget: runtime => ({documentId: runtime.docId, range}),
       currentClipboardTarget: (runtime, target) => runtime.docId === target.documentId,
@@ -74,7 +77,7 @@ test('permission denial falls back to a single plain paste inside the editor', a
   const studio = fixture(async () => { throw Error('Clipboard permission denied'); });
   await studio.invoke();
   assert.deepEqual(studio.focus, [studio.range]);
-  assert.match(studio.messages[0], /at the cursor/);
+  assert.match(studio.messages[0], /paste and match style/i);
   const event = studio.paste();
   assert.equal(event.defaultPrevented, true);
   assert.equal(event.stopped, true);

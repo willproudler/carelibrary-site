@@ -51,6 +51,9 @@
     inset 0 -1px 0 #070c104a,
     0 2px 3px #070a0e73,
     0 1.05rem 2.6rem #05080b4d;
+  --companion-control-finish: linear-gradient(165deg, #f0f4e40c, #f0f4e400 55%, #07100c18);
+  --companion-raised-edge: inset 0 1px #f1f4df2e, inset 0 -1px #080e135c, 0 1px 2px #060b0e55;
+  --companion-inset-edge: inset 0 1px 3px #080d1180, 0 1px #d4e5dc17;
 }
 @media(forced-colors:none) {
   .studio-picker-panel {

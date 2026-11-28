@@ -649,8 +649,10 @@ export function createStudioWorkspace({
     const {mount, root} = editor;
     editor.cleanup = mount({
       parentElement: root,
+      writeBesideHost: mode === 'beside' ? host : null,
       data: {
         compact: mode === 'beside',
+        library_entry_path: '/library.html',
         writing_clipboard_request: besideRequest,
         write_beside_nonce: besideNonce,
         document: nativeStudioDocument(active),

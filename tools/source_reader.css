@@ -369,6 +369,15 @@ body[data-aq="true"] .aq-overlay { visibility: visible; }
   letter-spacing: -.025em;
   text-wrap: balance;
 }
+.reader-studio-layout[data-reader-book] .folio .reader-book-subtitle {
+  inline-size: min(100%, 31rem);
+  margin: .48rem 0 .2rem;
+  color: color-mix(in srgb, var(--ink) 64%, var(--muted));
+  font: 450 clamp(1.04rem, calc(var(--reader-measure) * .026), 1.45rem)/1.36 var(--serif);
+  letter-spacing: .005em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
 .reader-studio-layout .folio .reader-book-author,
 .source-reader .book-author {
   min-inline-size: 6rem;

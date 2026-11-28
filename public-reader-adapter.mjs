@@ -24,7 +24,7 @@ function publicSourceDetailHint(canonical, passage) {
  * This module has no fetch, storage, generation or private-library fallback.
  * Source alignments and item references are the only edges in a route.
  */
-import {ancestors, indexLibrary, incoming, selectionFor} from './library-core.mjs?v=32f384dde278b05a';
+import {ancestors, indexLibrary, incoming, selectionFor} from './library-core.mjs?v=1bb7afc95a3015bb';
 import * as publicReadingViews from './native/reading-views.mjs?v=9c8696364f758716';
 import {publicSourceFormatting as sourceOpeningFormatting, publicSourceDisplayTitle as sourceOpeningTitle} from './native/source-opening-views.mjs?v=cc067bd2323f9b67';
 const {
@@ -41,7 +41,7 @@ function publicSourceFormatting(source, reading) {
 function publicSourceDisplayTitle(source, workId) {
   return sourceOpeningTitle(source, workId) || existingSourceTitle(source, workId);
 }
-import {ORIGINAL, selectedVariant, originalLabels, paneTitle, paneReadingTitle, bookTitle, paneIdentity, sourceReadingText, paneLanguages as describePaneLanguages, bookLanguages as describeBookLanguages} from './saved-translations.mjs?v=32f384dde278b05a';
+import {ORIGINAL, selectedVariant, originalLabels, paneTitle, paneReadingTitle, bookTitle, paneIdentity, sourceReadingText, paneLanguages as describePaneLanguages, bookLanguages as describeBookLanguages} from './saved-translations.mjs?v=1bb7afc95a3015bb';
 
 const array = value => Array.isArray(value) ? value : [];
 const unique = values => [...new Set(values)];

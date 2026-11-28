@@ -21,7 +21,7 @@ def export(workspace: Path, check: bool) -> None:
     studio_panel = '.studio-picker-panel[data-picker-mode="studio"]'
     studio_material = declarations(
         (workspace / MATERIAL).read_text(encoding="utf-8"),
-        f".studio, .reader-studio-layout, {studio_panel}",
+        f".studio, .reader-studio-layout, .source-reader, {studio_panel}",
     )
     rules = [
         line for line in base.splitlines()

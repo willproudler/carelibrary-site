@@ -30,3 +30,15 @@
 #search-dialog .search-controls input{flex:1;min-width:0;width:auto;margin:0}
 #search-dialog .search-controls button{flex:0 0 32px}
 #search-status:empty,#search-results:empty{display:none}
+
+#desktop-room { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+#desktop-room[hidden] { display: none; }
+.desktop-room-controls { display: flex; align-items: center; gap: .75rem; padding: .55rem 1rem; flex-wrap: wrap; }
+.desktop-room-controls h1 { font: 500 1.12rem Georgia, serif; margin: 0; }
+.desktop-room-controls label { display: flex; align-items: center; gap: .4rem; min-width: 0; font-size: .8rem; }
+.desktop-room-controls select { max-width: min(60vw, 24rem); background: #292d33; color: #eee8db; }
+.desktop-room-controls p { margin: 0; font-size: .78rem; color: #b0bec0; }
+.desktop-room-stage { min-width: 0; min-height: 65vh; flex: 1; }
+body[data-workbench-view="compare"] .desktop-room-stage { height: calc(100dvh - 9rem); overflow: hidden; }
+.rooms-menu [data-care-room="lineage"] { --room-accent: #a593f0; --room-surface: #35333d; --room-active: #5b47b8; }
+.rooms-menu [data-care-room="compare"] { --room-accent: #c186df; --room-surface: #30243b; --room-active: #382647; }

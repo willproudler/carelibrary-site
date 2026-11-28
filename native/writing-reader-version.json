@@ -2,8 +2,8 @@
   "source": "care_platform/writing_review_browser_assets.py",
   "mode_position_source": "care_platform/writing_editor/mode_position.js",
   "assets": {
-    "template": "7ad42a7ca5bc835ed7b763faefda612ca554913bba6563b6b458f77809e124b2",
-    "css": "17409ec54d3596fe65a6911b4a6859c138ed30a6a3d1303398aac9e33719288b",
-    "js": "5049a8d44a555c6647a96f273e4abb7766cbe2da636aae154f015781b264b1f4"
+    "template": "748b3507a66f0bd636856be18324154d20159518831e929021bd412fcb33d35a",
+    "css": "a7b7094e88acac53174eee3da91dc769a9be2f9542a4618a0cc7243e5db6c57e",
+    "js": "7c0e542b53316ecaf24a0532b573d36d393a7e18e61d52e2783ae48ae9952ff8"
   }
 }

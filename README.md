@@ -117,3 +117,19 @@ git diff --exit-code -- data server render.yaml
 ```
 
 The exporter uses the Mac renderer for the shelf, reading panes, Laterals, Corpora, and the axiom viewer. The Beta adapters continue to supply published editions and handle browser navigation. Run the production build and regression checks above in a disposable copy of the candidate. Check a book and a direct source link in a desktop and mobile browser before releasing the branch.
+
+### Update the wider Mac workspace
+
+Use the same desktop source directory with these exporters to sync Studio, its manuscript Reader, the document picker, the toolbar, and the components for the other rooms.
+
+```sh
+care_desktop=/path/to/care_machine
+for exporter in export_native_writing_editor export_native_draft_reader export_native_studio_picker export_native_spotlight export_reader_material export_desktop_rooms; do
+  "$care_desktop/.venv/bin/python" "tools/$exporter.py" "$care_desktop"
+done
+"$care_desktop/.venv/bin/python" tools/export_desktop_chrome.py "$care_desktop" --css-only
+```
+
+The Beta supplies published books to the Mac Lineage map and saved translations to Compare. The Import desk opens published sources for review. Run Room displays its terminal preview. Studio uses the Beta draft store and loads its editor only when opened.
+
+Open `Open-Web-Beta-Preview.command` after building this checkout. This candidate uses port 8877 so it can run alongside the previous preview.

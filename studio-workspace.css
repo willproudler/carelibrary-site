@@ -96,6 +96,16 @@
   overflow: hidden;
   border-radius: inherit;
 }
+.studio-web[data-mode="beside"][data-care-write-beside-source] {
+  position: fixed;
+  inset: var(--write-source-top) auto auto var(--write-source-left);
+  inline-size: var(--write-source-width);
+  block-size: var(--write-source-height);
+  min-inline-size: 0;
+  max-inline-size: none;
+  border-radius: .65rem;
+}
+.studio-web[data-care-write-beside-source] [data-care-write-beside-resize] { display: none; }
 .studio-web[data-mode="beside"] [data-care-write-beside-resize] {
   position: absolute;
   inset: .75rem auto .75rem -.4rem;

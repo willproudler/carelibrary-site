@@ -12229,7 +12229,7 @@ function renderCompareDesk(component){
   const versionChoices=arr(data.compare_version_choices).filter(option=>option.work_id&&option.available===true&&!activeReadings.has(String(option.work_id)))
   if(data.compare_source?.raw_unit_id)models.set('source',compareSourceModel(data.compare_source))
   const order=[...models.keys()];if(models.has('source'))order.unshift(order.pop())
-  const scope=model=>`compare:${model.unit.work_id}:${model.unit.id||model.unit.raw_unit_id}`
+  const scope=model=>model.unit.compare_scope||`compare:${model.unit.work_id}:${model.unit.id||model.unit.raw_unit_id}`
   const arrival=data.compare_route_arrival
   const arriving=arrival?.nonce&&arrival.nonce!==state.arrival
   if(arriving){state.selected.clear();state.selected.set(arrival.scope,arrival.id);state.arrival=arrival.nonce}

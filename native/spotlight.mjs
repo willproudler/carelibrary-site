@@ -244,7 +244,9 @@ function installDisplayPreference(view,{name,property,dataset,nativeHandler,defa
   const apply=visible=>{
     view[property]=visible
     doc.documentElement.dataset[dataset]=String(visible)
-    doc.querySelectorAll(quickSelector).forEach(button=>button.setAttribute("aria-pressed",String(visible)))
+    doc.querySelectorAll(quickSelector).forEach(button=>{
+      button.setAttribute(button.getAttribute("role")==="switch"?"aria-checked":"aria-pressed",String(visible))
+    })
   }
   const publish=visible=>view.dispatchEvent(new view.CustomEvent(changedEvent,{detail:{visible}}))
   const storedPreference=value=>value==="true" || (value!=="false" && defaultVisible)

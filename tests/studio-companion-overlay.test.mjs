@@ -162,17 +162,18 @@ test('the native Library companion opens its app entry from clean book and chapt
     const window = {location: new URL(path, 'https://care.example')};
     const functions = new Function('window', nativeFunction(source, 'libraryBase') + '\n' +
       nativeFunction(source, 'libraryFrameLocation') + '\nreturn {libraryBase, libraryFrameLocation};')(window);
-    const url = functions.libraryBase();
+    const runtime = {libraryEntryPath: '/library.html'};
+    const url = functions.libraryBase(runtime);
     assert.equal(url.href, 'https://care.example/library.html');
     url.searchParams.set('view', 'library');
     url.searchParams.set('care_studio_embed', '1');
     url.searchParams.set('care_studio_request', 'saved-request');
     url.searchParams.set('care_studio_pane_reading', '1');
     const frame = {contentWindow: {location: url}};
-    assert.equal(functions.libraryFrameLocation(frame, 'saved-request')?.view, 'library');
-    assert.equal(functions.libraryFrameLocation(frame, 'another-request'), null);
+    assert.equal(functions.libraryFrameLocation(frame, 'saved-request', runtime)?.view, 'library');
+    assert.equal(functions.libraryFrameLocation(frame, 'another-request', runtime), null);
     frame.contentWindow.location = new URL(url.href.replace('care.example', 'other.example'));
-    assert.equal(functions.libraryFrameLocation(frame, 'saved-request'), null);
+    assert.equal(functions.libraryFrameLocation(frame, 'saved-request', runtime), null);
     assert.equal(window.location.href, new URL(path, 'https://care.example').href, 'Opening a companion preserves the draft route');
   }
 });
@@ -184,6 +185,7 @@ test('the Library ready handshake reveals only the requested same-origin compani
   const runtime = {libraryRequest: dock.request, libraryFrameRequest: '', libraryPending: pending,
     libraryFrame: previous, libraryLoading: {hidden: false}};
   const handle = new Function('window', 'paintLibraryDockHeading', 'updateWritingSearchWork', 'paintResults', 'paintDraftReview',
+    nativeFunction(source, 'trackWritingLibraryRoute') + '\n' + nativeFunction(source, 'confirmWritingLibraryHeading') + '\n' +
     nativeFunction(source, 'finishLibraryFrame') + '\n' + nativeFunction(source, 'handleLibraryFrameMessage') +
     '\nreturn handleLibraryFrameMessage;')({location: {origin: 'https://care.example'}}, () => {}, () => {}, () => {}, () => {});
   const ready = {type: 'care-studio-reader-ready', request: dock.request};

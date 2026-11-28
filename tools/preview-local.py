@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import secrets
 import socket
 import subprocess
@@ -19,7 +20,7 @@ from server.config import Settings
 
 
 HOST = "127.0.0.1"
-PORT = 8876
+PORT = int(os.environ.get("CARE_BETA_PREVIEW_PORT", "8876"))
 URL = f"http://{HOST}:{PORT}/library.html"
 PREVIEW_HOST = b"care-preview.test"
 PREVIEW_ORIGIN = "https://care-preview.test"
