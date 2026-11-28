@@ -840,6 +840,12 @@ function readingFileControls(data){
   return `<span class="desk-menu-heading">Language · all panes &amp; Routes</span>${choices.map(({code,label})=>`<button type="button" class="desk-tab" data-reading-language="${esc(code)}" aria-pressed="${code===language.selected}">${esc(label)}</button>`).join('')}<div class="desk-menu-rule"></div>`
 }
 function readingSourceEditControl(){return ""}
+const lineageMenuIcon='<path d="M10 6v3m0 0L5 13m5-4 5 4"/><circle cx="10" cy="4" r="2"/><circle cx="4" cy="15" r="2"/><circle cx="16" cy="15" r="2"/>'
+function readingLineageUnit(runtime,paneId){
+  const stack=runtime.data?.stack
+  if(paneId==='source')return stack?.active_chapter?.raw_unit_id||''
+  return arr(stack?.care_path).some(unit=>unit.id===paneId)?paneId:''
+}
 function readerMenuBar(data,tabs,options={}){
   const book=options.file??(data?.studio_book_file?'':data?.corpus_sheet?'<span class="desk-menu-heading">Saved reading</span><span class="desk-sheet-version-slot" data-sheet-version-slot></span>':`<span class="desk-menu-heading">Book versions</span>${buildVersionControl(data)||'<span class="desk-menu-empty">Current reading</span>'}<div class="desk-menu-rule"></div>${readerMenuLabel(originalFormatControl(data),'Original reading format')}${readerMenuLabel(originalDownloadControl(data),'Download original')}<span class="desk-sheet-version-slot" data-sheet-version-slot></span>`)
   const navigate=options.navigate??`${readerMenuLabel(bookmarkControl(data),'Bookmarks')}<div class="desk-menu-rule"></div><button type="button" class="desk-tab" data-reader-layers aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m3 6 7-3 7 3-7 3-7-3Zm0 4 7 3 7-3M3 14l7 3 7-3"/></svg><span>Reading layers</span><span class="desk-submenu-arrow" aria-hidden="true">›</span></button>`
@@ -1906,17 +1912,25 @@ function sheetVersionControl(unit,stack){
 }
 function setupSheetVersionMenu(runtime){
   const root=runtime.root,doc=root.ownerDocument,view=doc.defaultView
+  runtime.sourceVersionForTitle=anchor=>{
+    const pane=anchor.closest(".desk-window[data-pane]")
+    if(pane?.dataset.pane!=="source"||pane.closest("[data-connection-book],[data-connection-field]"))return null
+    const unit=runtime.translationUnit?.(anchor)??activeTranslationSheet(runtime.data,"source")
+    const versions=unit?.sheet_versions
+    return arr(versions?.options).some(option=>option.available!==false&&
+      (runtime.data.mode!=="compare"||String(option.id)!==String(versions.selected_id)))?unit:null
+  }
   runtime.closeSheetVersionMenu=({restoreFocus=false}={})=>{const popup=runtime.sheetVersionPopover;if(!popup)return;runtime.sheetVersionPopover=null;popup.anchor.setAttribute("aria-expanded","false");popup.element.remove();if(restoreFocus&&popup.anchor.isConnected!==false)popup.anchor.focus({preventScroll:true})}
   runtime.positionSheetVersionMenu=()=>{
     const popup=runtime.sheetVersionPopover;if(!popup)return
     const bounds=root.getBoundingClientRect(),anchor=popup.anchor.getBoundingClientRect(),width=Math.max(0,Math.min(360,bounds.width-16)),top=Math.max(8,Math.min(bounds.height-160,anchor.bottom-bounds.top+8))
     Object.assign(popup.element.style,{width:width+"px",left:Math.max(8,Math.min(bounds.width-width-8,anchor.right-bounds.left-width))+"px",top:top+"px",maxHeight:Math.max(80,bounds.height-top-8)+"px"})
   }
-  runtime.openSheetVersionMenu=(anchor,{restore=false}={})=>{
+  runtime.openSheetVersionMenu=(anchor,{restore=false,sourceTitle=false}={})=>{
     const pane=anchor?.closest?.(".desk-window[data-pane]")
     const referencedPane=pane?.dataset.pane==="source"?"source":anchor?.dataset.sheetVersionMenu
-    const unit=runtime.translationUnit?.(anchor)??activeTranslationSheet(runtime.data,pane?referencedPane:runtime.focused)
-    if(!unit||String(unit.id)!==anchor?.dataset.sheetVersionMenu)return
+    const unit=sourceTitle?runtime.sourceVersionForTitle(anchor):runtime.translationUnit?.(anchor)??activeTranslationSheet(runtime.data,pane?referencedPane:runtime.focused)
+    if(!unit||(!sourceTitle&&String(unit.id)!==anchor?.dataset.sheetVersionMenu))return
     const same=runtime.sheetVersionPopover?.anchor===anchor;runtime.closeSheetVersionMenu();if(same&&!restore)return
     runtime.closeBuildVersionMenu?.();runtime.closeConnectionDiscovery?.()
     const canSwitch=canSwitchSheetBuilds(runtime.data)&&unit.type!=="SOURCE",availableOnly=runtime.data.mode==="compare",readingModes=canSwitch||availableOnly,buildChoices=canSwitch?sheetBuildVersionChoices(unit):[]
@@ -2468,7 +2482,9 @@ function setupSliderJumpMenu(runtime){
     const element=doc.createElement("section"),id=`slider-jump-${++sliderJumpSequence}`,label=input.getAttribute("aria-label")||"Chapter or sheet"
     element.id=id;element.className="slider-jump-menu";element.setAttribute("role","dialog");element.setAttribute("tabindex","-1");element.setAttribute("aria-label",`Choose ${label.toLowerCase()}`)
     element.style.setProperty("--pane-accent",view?.getComputedStyle?.(anchor).getPropertyValue("--pane-accent")||"#8ca9bd")
-    element.innerHTML=`<div class="slider-jump-search-row"><label for="${id}-search">Choose ${esc(label.toLowerCase())}</label><input id="${id}-search" data-slider-jump-search type="search" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="${id}-list" autocomplete="off" spellcheck="false" placeholder="Search by title or number…"></div><div class="slider-jump-options" id="${id}-list" role="listbox" aria-label="${esc(label)}"></div><p class="slider-jump-status" role="status" aria-live="polite"></p>`
+    const sourceLanguage=input.dataset.sheetSlider==="SOURCE"&&runtime.sourceVersionForTitle?.(anchor)
+      ?'<button type="button" class="slider-jump-language" data-slider-jump-language aria-haspopup="dialog">Language &amp; translation <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4.5 3 3 3-3 3"/></svg></button>':""
+    element.innerHTML=`<div class="slider-jump-search-row"><label for="${id}-search">Choose ${esc(label.toLowerCase())}</label><input id="${id}-search" data-slider-jump-search type="search" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="${id}-list" autocomplete="off" spellcheck="false" placeholder="Search by title or number…"></div>${sourceLanguage}<div class="slider-jump-options" id="${id}-list" role="listbox" aria-label="${esc(label)}"></div><p class="slider-jump-status" role="status" aria-live="polite"></p>`
     root.append(element)
     const popup={anchor,input,options,element,id,selected:sliderIndex(input.value,options.length),search:element.querySelector("[data-slider-jump-search]"),list:element.querySelector(".slider-jump-options"),status:element.querySelector(".slider-jump-status"),matches:[],highlight:0}
     runtime.sliderJumpMenu=popup;anchor.setAttribute("aria-expanded","true");anchor.setAttribute("aria-controls",id)
@@ -2487,6 +2503,10 @@ function setupSliderJumpMenu(runtime){
   runtime.onClick=event=>{
     const anchor=event.target?.closest?.("[data-slider-jump]")
     if(anchor){event.preventDefault();runtime.openSliderJumpMenu(anchor,{focusSearch:["touch","pen"].includes(event.pointerType)?false:undefined});return}
+    const language=event.target?.closest?.("[data-slider-jump-language]"),popup=runtime.sliderJumpMenu
+    if(language&&popup?.element.contains(language)){
+      event.preventDefault();runtime.closeSliderJumpMenu();runtime.openSheetVersionMenu(popup.anchor,{sourceTitle:true});return
+    }
     const choice=event.target?.closest?.("[data-slider-jump-choice]")
     if(choice&&runtime.sliderJumpMenu?.element.contains(choice)){event.preventDefault();choose(Number(choice.dataset.sliderJumpChoice));return}
     return click(event)
@@ -2499,10 +2519,14 @@ function setupSliderJumpMenu(runtime){
     if(event.key==="Escape"){event.preventDefault();event.stopPropagation?.();runtime.closeSliderJumpMenu({restoreFocus:true});return}
     if(event.key==="Tab"){
       if(event.target===popup.element&&!event.shiftKey){event.preventDefault();popup.search.focus({preventScroll:true});return}
+      const language=popup.element.querySelector("[data-slider-jump-language]")
+      if(language&&event.target===popup.search&&!event.shiftKey){event.preventDefault();language.focus({preventScroll:true});return}
+      if(language&&event.target===language&&event.shiftKey){event.preventDefault();popup.search.focus({preventScroll:true});return}
       runtime.closeSliderJumpMenu({restoreFocus:true});return
     }
     if(!popup.element.contains(event.target))return key(event)
     event.stopPropagation?.()
+    if(event.target?.matches?.("[data-slider-jump-language]"))return
     if(event.isComposing||event.metaKey||event.ctrlKey||event.altKey||event.shiftKey)return
     if(event.key==="ArrowDown"||event.key==="ArrowUp"){event.preventDefault();runtime.highlightSliderJump(popup.highlight+(event.key==="ArrowDown"?1:-1));return}
     if(event.key==="Enter"){event.preventDefault();const row=popup.matches[popup.highlight];if(row)choose(row.index)}
@@ -11134,7 +11158,7 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
       button.dataset.paneReader = '';
       button.title = 'Open in CARE Reader';
       button.setAttribute('aria-label', 'Open in CARE Reader');
-      button.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.1 2.4c1.6-.3 3-.1 4.35.8v6.25C4 8.65 2.6 8.5 1.1 8.85Zm9.8 0c-1.6-.3-3-.1-4.35.8v6.25C8 8.65 9.4 8.5 10.9 8.85Z"/></svg>';
+      button.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 6C8 4.4 6 4 3 4.5v10c3-.5 5 0 7 1.5 2-1.5 4-2 7-1.5v-10c-3-.5-5 0-7 1.5Zm0 0v10"/></svg>';
       const pin = bar.querySelector(':scope > [data-pane-pin]');
       const bookmark = bar.querySelector(':scope > .pane-bookmark');
       const count = bar.querySelector(':scope > [data-drawer-count]');

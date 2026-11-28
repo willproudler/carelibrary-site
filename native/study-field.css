@@ -1375,12 +1375,9 @@ div:has(>.field-desk[data-library-book-panes][data-compare-desk]),div:has(>div>.
 :is(.window-titlebar,.pane-top)>[data-pane-reader]{
   display:grid;place-items:center;align-self:center;flex:0 0 auto;
   inline-size:1.5rem;block-size:1.5rem;min-width:0;min-height:0;padding:0;border:0;border-radius:.3rem;
-  background:transparent;color:inherit;opacity:.72;cursor:pointer;
+  background:transparent;color:inherit;opacity:.7;cursor:pointer;
 }
-:is(.window-titlebar,.pane-top)>[data-pane-reader] svg{width:.9rem;height:.9rem;fill:currentColor;pointer-events:none}
-@media(forced-colors:none){
-  :where(.field-desk[data-library-book-panes][data-skin],.field-desk) :where([data-layer="SOURCE"])>:is(.window-titlebar,.pane-top)>[data-pane-reader]{color:#c9e3b8;opacity:.92}
-}
+:is(.window-titlebar,.pane-top)>[data-pane-reader] svg{width:1rem;height:1rem;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 :is(.window-titlebar,.pane-top)>[data-pane-reader]:is(:hover,:focus-visible){opacity:1;background:color-mix(in srgb,currentColor 12%,transparent)}
 :is(.window-titlebar,.pane-top)>[data-pane-reader]:focus-visible{outline:1px solid currentColor;outline-offset:1px}
 .care-pane-minimized>:is(.window-titlebar,.pane-top)>[data-pane-reader]{display:none!important}
@@ -2401,6 +2398,10 @@ div:has(>.field-desk[data-library-book-panes][data-compare-desk]),div:has(>div>.
 .slider-jump-search-row label{display:block;margin-bottom:.4rem;font-size:.62rem;font-weight:750}
 .slider-jump-search-row input{display:block;box-sizing:border-box;width:100%;min-width:0;padding:.55rem .65rem;border:1px solid color-mix(in srgb,currentColor 30%,transparent);border-radius:5px;background:color-mix(in srgb,var(--desk-paper) 92%,var(--desk-ink));color:inherit;font-size:.72rem}
 .slider-jump-search-row input:focus{outline:2px solid var(--pane-accent);outline-offset:1px}
+.slider-jump-language{display:flex;flex:0 0 auto;align-items:center;justify-content:space-between;gap:.65rem;margin:.3rem .3rem 0;padding:.5rem .6rem;border:0;border-radius:5px;background:transparent;color:inherit;font-size:.72rem;font-weight:600;text-align:left;cursor:pointer}
+.slider-jump-language:is(:hover,:focus-visible){background:color-mix(in srgb,var(--pane-accent) 20%,transparent)}
+.slider-jump-language:focus-visible{outline:1px solid currentColor;outline-offset:-1px}
+.slider-jump-language svg{width:.7rem;height:.7rem;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;opacity:.7}
 .slider-jump-options{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:.3rem;scrollbar-width:thin}
 .slider-jump-option{display:flex;align-items:center;gap:.65rem;width:100%;padding:.6rem;border:0;border-radius:5px;background:transparent;color:inherit;text-align:left;cursor:pointer}
 .slider-jump-option:hover,.slider-jump-option[data-highlighted]{background:color-mix(in srgb,var(--pane-accent) 20%,transparent)}
@@ -5566,12 +5567,9 @@ button.unit-drawer-tab:focus-visible{outline:1px solid currentColor;outline-offs
 :is(.window-titlebar,.pane-top)>[data-pane-reader]{
   display:grid;place-items:center;align-self:center;flex:0 0 auto;
   inline-size:1.5rem;block-size:1.5rem;min-width:0;min-height:0;padding:0;border:0;border-radius:.3rem;
-  background:transparent;color:inherit;opacity:.72;cursor:pointer;
+  background:transparent;color:inherit;opacity:.7;cursor:pointer;
 }
-:is(.window-titlebar,.pane-top)>[data-pane-reader] svg{width:.9rem;height:.9rem;fill:currentColor;pointer-events:none}
-@media(forced-colors:none){
-  :where(.study-desk[data-skin],.field-desk) :where([data-layer="SOURCE"])>:is(.window-titlebar,.pane-top)>[data-pane-reader]{color:#c9e3b8;opacity:.92}
-}
+:is(.window-titlebar,.pane-top)>[data-pane-reader] svg{width:1rem;height:1rem;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 :is(.window-titlebar,.pane-top)>[data-pane-reader]:is(:hover,:focus-visible){opacity:1;background:color-mix(in srgb,currentColor 12%,transparent)}
 :is(.window-titlebar,.pane-top)>[data-pane-reader]:focus-visible{outline:1px solid currentColor;outline-offset:1px}
 .care-pane-minimized>:is(.window-titlebar,.pane-top)>[data-pane-reader]{display:none!important}

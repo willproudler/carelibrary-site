@@ -6,11 +6,11 @@ async function openLibrary() {
  let resourcesLoaded = false;
  try {
   const [app, loader, [css, scope]] = await Promise.all([
-   import('./public-app.mjs?v=1bb7afc95a3015bb'),
+   import('./public-app.mjs?v=e43e98ab82533844'),
    import('./library-loader.mjs?v=20261018').then(module => module.loadLibrary()),
    import('./resource-loader.mjs?v=20261018').then(({loadText}) => Promise.all([
-    loadText('./native/study-desk.css?v=1bb7afc95a3015bb'),
-    loadText('./native/public-scope.css?v=1bb7afc95a3015bb'),
+    loadText('./native/study-desk.css?v=e43e98ab82533844'),
+    loadText('./native/public-scope.css?v=e43e98ab82533844'),
    ])),
   ]);
   resourcesLoaded = true;
