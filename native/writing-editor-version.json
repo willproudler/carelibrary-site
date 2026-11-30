@@ -1,9 +1,9 @@
 {
-  "version": "folio_126",
+  "version": "folio_129",
   "source": "care_platform/writing_editor_assets.py",
   "assets": {
     "writing-editor.html": "030f2a3b97aa517c2f1283edd09b6cef4f8bd6b97e22dcbfff294f4aa7969fb5",
-    "writing-editor.css": "284226315c8a82dd498be10b7296ba9112b78d6db70dbdc348cfe07bd29d697b",
-    "writing-editor.mjs": "bf282b48555209a1c6e0e26b97e3bfc47f96e86d98a8578faafc68fbedd48866"
+    "writing-editor.css": "a0f3f3b0639c675000c7db0d4b5d2d00510064898918d48e69d269d54e850ccb",
+    "writing-editor.mjs": "578d982ac9dc99b9e0816ba3bf31cb751bfaa1d2d86d05e4e46df09dba556443"
   }
 }

@@ -107,7 +107,8 @@ test('both reader layouts retain an image-only Camillo table as a selectable pas
     const start = code.indexOf('function beautifulTypesetSource(');
     const end = code.indexOf('function setupBeautifulText(', start);
     assert.ok(end > start && start >= 0, reader);
-    const typeset = new Function(`${code.slice(start,end)}\nreturn beautifulTypesetSource;`)();
+    const labelledBlock = code.match(/^const BEAUTIFUL_LABELLED_BLOCK=.*$/m)[0];
+    const typeset = new Function(`${labelledBlock}\n${code.slice(start,end)}\nreturn beautifulTypesetSource;`)();
     const element = (attributes = {}) => ({
       style:{}, dataset:{}, textContent:'', childElementCount:1, append(){}, remove(){},
       getAttribute:name => attributes[name] ?? null,

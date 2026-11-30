@@ -1,6 +1,7 @@
 
 const OWNERS = new WeakMap(), OWNER = Symbol.for('care.run.terminal.owner');
 const REVEALED = Symbol.for('care.run.terminal.revealed');
+const OPEN_HISTORY = Symbol.for('care.run.terminal.open-history');
 function node(doc, tag, cls, text) {
   const element = doc.createElement(tag);
   if (cls) element.className = cls;
@@ -119,6 +120,11 @@ function receive(runtime, previousLines, lines, displayLines) {
 }
 function paintState(runtime) {
   runtime.root.dataset.expanded = String(runtime.expanded);
+  if (runtime.variant === 'utility') {
+    const host = runtime.root.getRootNode?.()?.host;
+    const slot = host?.closest('.st-key-room_utility_detail_log');
+    if (slot && slot.dataset.logExpanded !== String(runtime.expanded)) slot.dataset.logExpanded = String(runtime.expanded);
+  }
   runtime.inspect.hidden = runtime.variant === 'mini';
   if (!runtime.inspect.hidden) {
     const label = runtime.variant === 'utility' ? (runtime.expanded ? 'Show less' : 'Show run log') : '';
@@ -145,6 +151,7 @@ function setVariant(runtime, variant) {
   // A variant may change in an existing inspector without mounting a new
   // process. Rebind its presentation listeners once, preserving the real tape.
   runtime.cleanup();
+  runtime.clearHistory();
   const hadLogRole = runtime.variant === 'mini' || runtime.variant === 'utility'; runtime.variant = variant;
   const hasLogRole = variant === 'mini' || variant === 'utility';
   if (hadLogRole !== hasLogRole) {
@@ -156,7 +163,7 @@ function setVariant(runtime, variant) {
   paintPeek(runtime);
 }
 function captureAnchor(runtime) {
-  if (!runtime.expanded) return null;
+  if (!runtime.expanded || runtime.history?.text) return null;
   const bounds = runtime.output.getBoundingClientRect();
   for (const [index, line] of [...runtime.output.children].entries()) {
     const box = line.getBoundingClientRect();
@@ -181,11 +188,39 @@ function restoreAnchor(runtime, anchor, previousTop) {
     runtime.output.scrollTop += offset - anchor.offset;
   } else runtime.output.scrollTop = previousTop;
 }
+function receiveHistory(runtime, packet) {
+  const history = runtime.history;
+  if (!runtime.expanded || !history || packet?.nonce !== history.nonce) return;
+  if (packet.reset && history.acknowledged && packet.end === history.end) return;
+  if (!packet.reset && packet.start !== history.end) {
+    if (packet.end > history.end) runtime.requestHistory();
+    return;
+  }
+  const output = runtime.output;
+  if (packet.reset) {
+    const previousHeight = output.clientHeight;
+    const distanceFromEnd = output.scrollHeight - output.clientHeight - output.scrollTop;
+    history.text = output.ownerDocument.createTextNode(packet.text);
+    output.replaceChildren(history.text);
+    if (!runtime.follow) output.scrollTop = output.scrollHeight - output.clientHeight - distanceFromEnd;
+    else if (output.clientHeight > previousHeight) runtime.revealLog();
+  } else history.text?.appendData(packet.text);
+  history.end = packet.end;
+  if (runtime.follow) output.scrollTop = output.scrollHeight;
+  if (!history.acknowledged && packet.reset) {
+    history.acknowledged = true;
+    runtime.api.setStateValue('log_open', {process_id: history.processId, nonce: history.nonce, acknowledged: true});
+  }
+}
 function bind(runtime) {
   if (!runtime.disposed) return;
   runtime.disposed = false;
   if (runtime.variant !== 'mini') runtime.inspect.addEventListener('click', runtime.toggle);
   runtime.output.addEventListener('scroll', runtime.scroll, {passive: true});
+  if (runtime.variant === 'utility') {
+    runtime.root.addEventListener('wheel', runtime.keepWheelInLog, {passive: false});
+    runtime.output.addEventListener('keydown', runtime.scrollKeys);
+  }
   runtime.motionQuery = runtime.root.ownerDocument.defaultView.matchMedia?.('(prefers-reduced-motion: reduce)');
   runtime.motionQuery?.addEventListener?.('change', runtime.motionChange);
   const Resize = runtime.root.ownerDocument.defaultView.ResizeObserver;
@@ -208,7 +243,7 @@ function setup(root, variant) {
     signature: '', generation: 0, anchor: null, observer: null, disposed: true, lines: [],
     targetText: null, typedText: '', pending: [], typeDeadline: 0, typeLast: 0, typeEpoch: 0, typeFrame: null,
     revealAnimation: null, motionQuery: null, variant, preview: false, keepGlass: false, freshLaunch: false,
-    statusLine: '', interrupted: false};
+    statusLine: '', interrupted: false, historyEnabled: false, history: null};
   runtime.handle = makeHandle(doc, variant);
   runtime.peek = node(doc, 'span', 'terminal-peek');
   runtime.peek.id = 'run-terminal-peek';
@@ -228,18 +263,73 @@ function setup(root, variant) {
   runtime.inspect.setAttribute('aria-controls', 'run-terminal-output');
   runtime.inspect.setAttribute('aria-describedby', 'run-terminal-accessible');
   root.append(runtime.handle, runtime.output, frost, runtime.accessible, runtime.inspect);
+  runtime.clearHistory = () => {
+    runtime.history = null;
+    runtime.signature = '';
+  };
+  runtime.requestHistory = () => {
+    const history = runtime.history ?? {processId: runtime.processId, text: null, end: 0, top: 0, follow: runtime.follow};
+    history.nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    history.acknowledged = false;
+    runtime.history = doc.defaultView[OPEN_HISTORY] = history;
+    runtime.api.setStateValue('log_open', {process_id: history.processId, nonce: history.nonce});
+  };
+  runtime.revealLog = () => {
+    root.scrollIntoView?.({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+  };
   runtime.toggle = () => {
     if (runtime.variant === 'mini' || runtime.inspect.disabled) return;
     runtime.expanded = !runtime.expanded;
     if (runtime.expanded) finishTyping(runtime);
     paintState(runtime);
     if (runtime.expanded && runtime.follow) runtime.output.scrollTop = runtime.output.scrollHeight;
+    if (runtime.variant === 'utility' && runtime.expanded) {
+      runtime.revealLog();
+      runtime.output.focus?.({preventScroll: true});
+    }
     runtime.anchor = captureAnchor(runtime);
+    if (runtime.historyEnabled) {
+      if (runtime.expanded) runtime.requestHistory();
+      else {
+        if (doc.defaultView[OPEN_HISTORY] === runtime.history) delete doc.defaultView[OPEN_HISTORY];
+        runtime.clearHistory();
+        runtime.api.setStateValue('log_open', null);
+      }
+    }
   };
   runtime.scroll = () => {
     if (!runtime.expanded) return;
     runtime.follow = runtime.output.scrollHeight - runtime.output.scrollTop - runtime.output.clientHeight <= 24;
+    if (runtime.history) {
+      runtime.history.top = runtime.output.scrollTop;
+      runtime.history.follow = runtime.follow;
+    }
     runtime.anchor = captureAnchor(runtime);
+  };
+  runtime.keepWheelInLog = event => {
+    if (!runtime.expanded || event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+    const output = runtime.output;
+    if (!output.contains(event.target)) {
+      // Keep the trackpad on the log even when the pointer is still over its toggle.
+      const scale = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? output.clientHeight : 1;
+      output.scrollTop += event.deltaY * scale;
+      event.preventDefault();
+      return;
+    }
+    const atStart = event.deltaY < 0 && output.scrollTop <= 0;
+    const atEnd = event.deltaY > 0 && output.scrollHeight - output.clientHeight - output.scrollTop <= 1;
+    if (atStart || atEnd) event.preventDefault();
+  };
+  runtime.scrollKeys = event => {
+    if (!runtime.expanded || event.altKey || event.shiftKey) return;
+    const output = runtime.output;
+    if (event.key === 'Home' || (event.metaKey && event.key === 'ArrowUp')) output.scrollTop = 0;
+    else if (event.key === 'End' || (event.metaKey && event.key === 'ArrowDown')) output.scrollTop = output.scrollHeight;
+    else if (event.key === 'PageUp') output.scrollTop -= output.clientHeight;
+    else if (event.key === 'PageDown') output.scrollTop += output.clientHeight;
+    else return;
+    event.preventDefault();
+    runtime.scroll();
   };
   runtime.motionChange = event => {if (event.matches) {finishTyping(runtime); cancelReveal(runtime);}};
   runtime.cleanup = () => {
@@ -248,6 +338,8 @@ function setup(root, variant) {
     cancelReveal(runtime); runtime.motionQuery?.removeEventListener?.('change', runtime.motionChange);
     runtime.inspect.removeEventListener('click', runtime.toggle);
     runtime.output.removeEventListener('scroll', runtime.scroll);
+    runtime.root.removeEventListener('wheel', runtime.keepWheelInLog);
+    runtime.output.removeEventListener('keydown', runtime.scrollKeys);
   };
   return runtime;
 }
@@ -263,8 +355,11 @@ export default function(component) {
   }
   setVariant(runtime, variant);
   bind(runtime);
+  runtime.api = component;
+  runtime.historyEnabled = variant === 'utility' && data.history_enabled === true;
   const generation = ++runtime.generation;
   const identity = String(data.process_id || '');
+  let restoreHistory = false;
   if (identity !== runtime.processId) {
     stopTyping(runtime);
     cancelReveal(runtime);
@@ -272,7 +367,18 @@ export default function(component) {
     runtime.follow = true; runtime.signature = ''; runtime.anchor = null; runtime.lines = [];
     runtime.targetText = null; runtime.typedText = ''; runtime.pending = []; runtime.typeDeadline = 0;
     runtime.keepGlass = false;
+    runtime.clearHistory();
     runtime.output.scrollTop = 0;
+    if (runtime.historyEnabled) {
+      // Streamlit can recreate the inspector during a fragment refresh.
+      const view = root.ownerDocument.defaultView;
+      const history = view[OPEN_HISTORY];
+      if (history?.processId === identity) {
+        runtime.history = history; runtime.expanded = true; runtime.follow = history.follow;
+        if (history.text) runtime.output.replaceChildren(history.text);
+        restoreHistory = true;
+      } else delete view[OPEN_HISTORY];
+    }
   }
   root.dataset.status = String(data.status || 'unknown');
   root.dataset.variant = variant;
@@ -300,21 +406,25 @@ export default function(component) {
   runtime.accessible.textContent = displayLines.slice(-peekCount(runtime)).join('\n');
   const summarized = new Set(Array.isArray(data.summarized_commands) ? data.summarized_commands : []);
   const signature = JSON.stringify([lines, displayLines, runtime.preview, [...summarized]]);
+  receiveHistory(runtime, data.history_update);
   if (signature !== runtime.signature) {
     const follow = runtime.follow, anchor = follow ? null : captureAnchor(runtime);
     const previousTop = runtime.output.scrollTop; runtime.signature = signature;
-    runtime.output.replaceChildren(...lines.map((text, index) => {
-      const summary = summarized.has(index) ? projected[index] : text;
-      const line = node(root.ownerDocument, 'div',
-        `terminal-line${errorLine(text) ? ' is-error' : ''}${index === lines.length - 1 ? ' is-current' : ''}`, summary);
-      if (summary !== text) line.title = text;
-      return line;
-    }));
+    if (!runtime.history?.text) {
+      runtime.output.replaceChildren(...lines.map((text, index) => {
+        const summary = summarized.has(index) ? projected[index] : text;
+        const line = node(root.ownerDocument, 'div',
+          `terminal-line${errorLine(text) ? ' is-error' : ''}${index === lines.length - 1 ? ' is-current' : ''}`, summary);
+        if (summary !== text) line.title = text;
+        return line;
+      }));
+      if (follow) runtime.output.scrollTop = runtime.output.scrollHeight;
+      else restoreAnchor(runtime, anchor, previousTop);
+    }
     receive(runtime, runtime.lines, lines, displayLines); runtime.lines = lines;
-    if (follow) runtime.output.scrollTop = runtime.output.scrollHeight;
-    else restoreAnchor(runtime, anchor, previousTop);
   }
   paintState(runtime); scrollPeek(runtime);
+  if (restoreHistory) runtime.output.scrollTop = runtime.follow ? runtime.output.scrollHeight : runtime.history.top;
   runtime.anchor = captureAnchor(runtime);
   continueTyping(runtime);
   revealDrawer(runtime, Boolean(data.reveal), lines);

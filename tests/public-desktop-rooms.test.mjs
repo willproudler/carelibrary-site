@@ -36,3 +36,11 @@ test('Compare offers only sheets with a distinct saved rendition', () => {
   const noReading = {...work, units: [{...work.units[2], translations: [{id: 'header-only', language_code: 'fr'}]}]};
   assert.deepEqual(translatedSheets(noReading), []);
 });
+
+test('Compare keeps metacluster depths in the same order as the Mac reader', () => {
+  const sheet = work.units[2];
+  const rows = ['CH_1','MC_X_L1_01','WB_1','MC_X_L2_01','CL_1','MC_X_L1_02']
+    .map(id => ({...sheet,id,layer:id.split('_')[0]}));
+  assert.deepEqual(translatedSheets({...work,units:rows}).map(row => row.id),
+    ['WB_1','MC_X_L2_01','MC_X_L1_01','MC_X_L1_02','CL_1','CH_1']);
+});

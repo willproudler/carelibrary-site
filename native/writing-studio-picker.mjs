@@ -1,5 +1,5 @@
 // Generated from care_platform/writing_studio_picker.py by tools/export_native_studio_picker.py.
-export const pickerMarkup = "<span class=\"studio-mode-hint\" data-mode-hint aria-hidden=\"true\" hidden></span>\n  <section id=\"care-studio-picker-panel\" class=\"studio-picker-panel\" data-picker-panel\n           aria-label=\"CARE Studio books and drafts\" hidden>\n    <header class=\"studio-picker-header\">\n      <div><span data-picker-kicker>CARE STUDIO</span><strong data-picker-title>Open in Studio</strong></div>\n      <button type=\"button\" class=\"studio-picker-new\" data-picker-new>+ New Draft</button>\n      <button type=\"button\" class=\"studio-picker-new\" data-picker-home hidden>Open a copy\u2026</button>\n    </header>\n    <label class=\"studio-picker-search\">\n      <svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><circle cx=\"10.5\" cy=\"10.5\" r=\"5.5\"/><path d=\"m15 15 4 4\"/></svg>\n      <input type=\"search\" data-picker-search placeholder=\"Find books, drafts or folders\u2026\" aria-label=\"Find books, drafts or folders\" autocomplete=\"off\">\n    </label>\n    <div class=\"studio-picker-results\" data-picker-results></div>\n  </section>";
+export const pickerMarkup = "<span class=\"studio-mode-hint\" data-mode-hint aria-hidden=\"true\" hidden></span>\n  <section id=\"care-studio-picker-panel\" class=\"studio-picker-panel\" data-picker-panel\n           aria-label=\"CARE Studio books and drafts\" hidden>\n    <header class=\"studio-picker-header\">\n      <div><span data-picker-kicker>CARE STUDIO</span><strong data-picker-title>Open in Studio</strong></div>\n      <button type=\"button\" class=\"studio-picker-new\" data-picker-new>+ New Draft</button>\n      <button type=\"button\" class=\"studio-picker-new\" data-picker-home hidden>Open a copy\u2026</button>\n    </header>\n    <label class=\"studio-picker-search\">\n      <svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><circle cx=\"10.5\" cy=\"10.5\" r=\"5.5\"/><path d=\"m15 15 4 4\"/></svg>\n      <input type=\"search\" data-picker-search placeholder=\"Find books, drafts or folders\u2026\" aria-label=\"Find books, drafts or folders\" maxlength=\"300\" autocomplete=\"off\">\n    </label>\n    <div class=\"studio-picker-results\" data-picker-results></div>\n  </section>";
 const instances = new WeakMap()
 const art = {
   folder:'<path d="M3 7h7l2 2h9v10H3z"/>',
@@ -20,7 +20,7 @@ function folderTrail(id, byId) {
   }
   return path
 }
-export default function({parentElement, data, setTriggerValue, onPickerOpen, onPickerAction, setPickerController}) {
+export default function({parentElement, data, setTriggerValue, setStateValue, onPickerOpen, onPickerAction, setPickerController}) {
   const root = parentElement.querySelector('[data-studio-picker]')
   if (!root) return
   const doc = root.ownerDocument, view = doc.defaultView
@@ -70,7 +70,7 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
     if (mode) switcher.dataset.mode = mode
     else switcher.removeAttribute('data-mode')
     trigger.setAttribute('aria-description', data.reader_book ? 'Edit this Book in Studio' : data.reader_draft ? 'Edit this draft in Studio' : 'Recent Studio books and drafts')
-    readerTrigger.setAttribute('aria-description', data.can_review ? 'Read this document in Reader' : 'Recent Reader copies')
+    readerTrigger.setAttribute('aria-description', data.can_review ? 'Read this document in Reader' : 'Open books, drafts and readings in Reader')
     for (const [button, selected, navigates] of [[trigger, data.active, data.reader_draft || data.reader_book], [readerTrigger, data.reader_active, data.can_review]]) {
       if (selected) button.setAttribute('aria-current', onPickerAction ? 'page' : 'true')
       else button.removeAttribute('aria-current')
@@ -83,9 +83,26 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
   }
   const folders = data.folders || [], drafts = data.drafts || [], books = data.books || []
   const readings = data.readings || []
+  const draftSearch = data.draft_search
+  const searchQuery = () => search.value.trim().toLowerCase().replace(/\s+/g, ' ')
+  let searchTimer
+  const queueSearch = () => {
+    clearTimeout(searchTimer)
+    const query = searchQuery()
+    if (!draftSearch || query === draftSearch.query || query === state.requestedQuery) return
+    searchTimer = setTimeout(() => {
+      state.requestedQuery = query
+      setStateValue('draft_query', query)
+    }, 220)
+  }
+  if (draftSearch?.query === state.requestedQuery) state.requestedQuery = undefined
   const byId = new Map(folders.map(folder => [folder.id, folder]))
   const byDraft = new Map(drafts.map(draft => [draft.id, draft]))
   const byBook = new Map(books.map(book => [book.id, book]))
+  const readerTarget = (kind, id) => {
+    const file = (kind === 'book' ? byBook : byDraft).get(id)
+    return onPickerAction ? file?.id : file?.reading_id
+  }
   if (!byId.has(state.folder)) state.folder = null
   const alphabetical = (left, right) => left.localeCompare(right, undefined, {numeric:true, sensitivity:'base'})
   const location = id => ['Drafts', ...folderTrail(id, byId).map(folder => folder.name)].join(' / ')
@@ -101,13 +118,15 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
     span.innerHTML = '<svg viewBox="0 0 24 24">'+art[kind]+'</svg>'
     return span
   }
-  const row = (kind, identity, title, subtitle) => {
+  const row = (kind, identity, title, subtitle, preview) => {
     const button = make('button', undefined, 'studio-picker-row')
     button.type = 'button'
     button.dataset.pickerAction = kind
     button.dataset.pickerIdentity = identity
     const copy = make('span')
-    copy.append(make('strong', title))
+    const name = make('strong', preview || title)
+    if (preview) name.dataset.titlePreview = ''
+    copy.append(name)
     if (subtitle) copy.append(make('small', subtitle))
     button.append(icon(kind), copy)
     if (kind === 'folder') button.append(icon('arrow'))
@@ -116,12 +135,16 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
   const selectFolder = id => {
     state.folder = byId.has(id) ? id : null
     search.value = ''
+    queueSearch()
     paint()
     results.scrollTop = 0
     search.focus({preventScroll:true})
   }
   function paint() {
-    const query = search.value.trim().toLocaleLowerCase()
+    const reader = state.menu === 'reader'
+    const query = searchQuery()
+    const searching = Boolean(query && draftSearch && query !== draftSearch.query)
+    const textMatches = new Set(draftSearch?.query === query ? draftSearch.ids : [])
     const items = []
     const heading = title => items.push(make('h3', title))
     if (data.status) {
@@ -131,11 +154,22 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
       return
     }
     const showFolder = folder => items.push(row('folder', folder.id, folder.name, query && location(folder.parent_id)))
-    const showDraft = draft => items.push(row('draft', draft.id, draft.title, query && location(draft.folder_id)))
+    const showDraft = (draft, subtitle) => items.push(row('draft', draft.id, draft.title, subtitle, draft.title_preview))
     const showBook = book => items.push(row('book', book.id, book.title, 'Book' + (query ? ' · ' + location(book.folder_id) : '')))
-    const showReading = copy => items.push(row('reading', copy.id, copy.title, copy.location))
-    const readingMatches = readings.filter(copy => pickerMatches(query, copy.title, copy.location))
-    const recentReadings = readingMatches.filter(copy => copy.recent !== false)
+    const showReading = copy => items.push(row('reading', copy.id, copy.title, copy.location, copy.title_preview))
+    const recentReadings = readings.filter(copy => (copy.id.startsWith('draft:') && textMatches.has(copy.id.slice(6))) ||
+      pickerMatches(query, copy.title_preview ?? copy.title, copy.location))
+    const shownReadings = reader && (query || !state.folder) ? recentReadings : []
+    const shownReadingIds = new Set(shownReadings.map(copy => copy.id))
+    const showFile = (kind, id) => {
+      if (!reader) return true
+      const target = readerTarget(kind, id)
+      return Boolean(target) && !shownReadingIds.has(target)
+    }
+    if (shownReadings.length) {
+      heading(query ? 'Reading copies' : 'Recent readings')
+      shownReadings.forEach(showReading)
+    }
     const readingShelf = () => {
       const head = make('div', undefined, 'studio-picker-reading-head')
       const more = make('button', 'Browse readings', 'studio-picker-link')
@@ -144,30 +178,24 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
       head.append(make('h3', 'Recent readings'), more)
       items.push(head)
     }
-    if (state.menu === 'reader') {
-      const available = readingMatches.filter(copy => copy.recent === false)
-      if (recentReadings.length || !available.length) {
-        heading(query ? 'Search results' : 'Recent readings')
-        recentReadings.forEach(showReading)
-      }
-      if (available.length) {
-        heading(query ? 'Matching drafts' : 'Saved drafts')
-        available.forEach(showReading)
-      }
-      if (!readingMatches.length) items.push(make('p', query ? 'No recent readings match.' : 'Reading copies you open will appear here.', 'studio-picker-empty'))
-    } else if (query) {
+    if (query) {
       const matches = [
         ...folders.filter(folder => pickerMatches(query, folder.name, location(folder.parent_id))).map(folder => [showFolder, folder]),
-        ...books.filter(book => pickerMatches(query, book.title, location(book.folder_id))).map(book => [showBook, book]),
-        ...drafts.filter(draft => pickerMatches(query, draft.title, location(draft.folder_id))).map(draft => [showDraft, draft]),
+        ...books.filter(book => showFile('book', book.id) && pickerMatches(query, book.title, location(book.folder_id))).map(book => [showBook, book]),
+        ...drafts.filter(draft => showFile('draft', draft.id) &&
+          (textMatches.has(draft.id) || pickerMatches(query, draft.title_preview ?? draft.title, location(draft.folder_id))))
+          .map(draft => [entry => showDraft(entry, location(entry.folder_id)), draft]),
       ]
-      heading('Search results')
-      matches.slice(0, 60).forEach(([show, entry]) => show(entry))
-      if (recentReadings.length) {heading('Reading copies'); recentReadings.forEach(showReading)}
-      if (!matches.length && !recentReadings.length) items.push(make('p', 'No books, drafts, folders or readings match.', 'studio-picker-empty'))
+      if (matches.length) {
+        heading('Search results')
+        matches.slice(0, 60).forEach(([show, entry]) => show(entry))
+      }
+      if (!reader && recentReadings.length) {heading('Reading copies'); recentReadings.forEach(showReading)}
+      if (!searching && !items.length) items.push(make('p', 'No books, drafts, folders or readings match.', 'studio-picker-empty'))
       if (matches.length > 60) items.push(make('p', 'Refine your search to see more matches.', 'studio-picker-empty'))
     } else {
       const shownBookIds = new Set()
+      const shownDraftIds = new Set()
       if (state.folder) {
         const crumbs = make('nav', undefined, 'studio-picker-crumbs')
         crumbs.setAttribute('aria-label', 'Current folder')
@@ -183,18 +211,23 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
         })
         items.push(crumbs)
       } else {
-        if (data.recent_books?.length) {
+        const recentBooks = (data.recent_books || []).filter(book => showFile('book', book.id))
+        const recentDrafts = (data.recent || []).filter(draft => showFile('draft', draft.id))
+        if (recentBooks.length) {
           heading('Recent books')
-          data.recent_books.slice(0, data.show_readings ? 3 : 5).forEach(book => {
+          recentBooks.slice(0, data.show_readings ? 3 : 5).forEach(book => {
             shownBookIds.add(book.id)
             items.push(row('book', book.id, book.title, book.location))
           })
         }
-        if (data.recent?.length) {
+        if (recentDrafts.length) {
           heading('Recent drafts')
-          data.recent.slice(0, data.show_readings ? 3 : 5).forEach(draft => items.push(row('draft', draft.id, draft.title, draft.location)))
+          recentDrafts.slice(0, data.show_readings ? 3 : 5).forEach(draft => {
+            shownDraftIds.add(draft.id)
+            showDraft(draft, draft.location)
+          })
         }
-        if (data.show_readings) {
+        if (!reader && data.show_readings) {
           readingShelf()
           recentReadings.slice(0, 2).forEach(showReading)
           if (!recentReadings.length) items.push(make('p', 'Opened reading copies will appear here.', 'studio-picker-empty'))
@@ -202,20 +235,30 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
       }
       const children = folders.filter(folder => (folder.parent_id || null) === state.folder)
         .sort((a,b) => alphabetical(a.name, b.name))
-      const visibleDrafts = drafts.filter(draft => (draft.folder_id || null) === state.folder)
-        .sort((a,b) => alphabetical(a.title, b.title))
-      const visibleBooks = books.filter(book => (book.folder_id || null) === state.folder && !shownBookIds.has(book.id))
+      const visibleDrafts = drafts.filter(draft => (draft.folder_id || null) === state.folder &&
+        showFile('draft', draft.id) && !(reader && shownDraftIds.has(draft.id)))
+        .sort((a,b) => alphabetical(a.title_preview || a.title, b.title_preview || b.title))
+      const visibleBooks = books.filter(book => (book.folder_id || null) === state.folder &&
+        showFile('book', book.id) && !shownBookIds.has(book.id))
         .sort((a,b) => alphabetical(a.title, b.title))
       if (children.length) {heading('Folders'); children.forEach(showFolder)}
       if (visibleBooks.length) {heading(state.folder ? 'Books in this folder' : 'Other books here'); visibleBooks.forEach(showBook)}
-      if (visibleDrafts.length) {heading(state.folder ? 'Drafts in this folder' : 'All drafts here'); visibleDrafts.forEach(showDraft)}
-      if (!children.length && !visibleDrafts.length && !visibleBooks.length && !shownBookIds.size && (state.folder || !data.recent?.length)) {
-        items.push(make('p', state.folder ? 'This folder is empty.' : 'Create a draft to start writing.', 'studio-picker-empty'))
+      if (visibleDrafts.length) {heading(state.folder ? 'Drafts in this folder' : 'All drafts here'); visibleDrafts.forEach(draft => showDraft(draft))}
+      const emptyRoot = reader ? !items.length : !shownBookIds.size && !data.recent?.length
+      if (!children.length && !visibleDrafts.length && !visibleBooks.length && (state.folder || emptyRoot)) {
+        const empty = reader ? 'Books, drafts and readings will appear here.' : 'Create a draft to start writing.'
+        items.push(make('p', state.folder ? 'This folder is empty.' : empty, 'studio-picker-empty'))
       }
+    }
+    if (searching || query && draftSearch?.error) {
+      const status = make('p', searching ? 'Searching draft text…' : 'Draft text search is unavailable.', 'studio-picker-empty')
+      status.setAttribute('role', 'status')
+      items.push(status)
     }
     results.replaceChildren(...items)
   }
   function close(refocus = false) {
+    clearTimeout(searchTimer)
     hideHint()
     if (panel.hidden) return
     if (native && panel.matches(':popover-open')) panel.hidePopover()
@@ -239,14 +282,15 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
     state.anchor = anchor
     state.folder = null
     search.value = ''
-    search.placeholder = menu === 'reader' ? 'Find recent readings…' : 'Find books, drafts, folders or readings…'
+    queueSearch()
+    search.placeholder = draftSearch ? 'Find books, drafts, folders, readings or draft text…' : 'Find books, drafts, folders or readings…'
     search.setAttribute('aria-label', search.placeholder.replace('…', ''))
     if (kicker) kicker.textContent = menu === 'reader' ? 'CARE READER' : 'CARE STUDIO'
-    if (title) title.textContent = menu === 'reader' ? 'Continue reading' : 'Open in Studio'
+    if (title) title.textContent = menu === 'reader' ? 'Open in Reader' : 'Open in Studio'
     if (openCopy) openCopy.hidden = menu !== 'reader' || data.actions_unavailable === true
     newDraft.hidden = menu === 'reader' || data.actions_unavailable === true
     panel.setAttribute('role', 'dialog')
-    panel.setAttribute('aria-label', menu === 'reader' ? 'CARE Reader readings' : 'CARE Studio books and drafts')
+    panel.setAttribute('aria-label', menu === 'reader' ? 'CARE Reader books, drafts and readings' : 'CARE Studio books and drafts')
     paint()
     panel.hidden = false
     if (native && !panel.matches(':popover-open')) panel.showPopover()
@@ -317,7 +361,7 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
   }
   if (openCopy) openCopy.onclick = () => read('home')
   newDraft.onclick = () => emit('new')
-  search.oninput = () => {paint(); results.scrollTop = 0}
+  search.oninput = () => {paint(); results.scrollTop = 0; queueSearch()}
   results.onclick = event => {
     const button = event.target.closest('button[data-picker-action]')
     if (!button) return
@@ -325,7 +369,10 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
     if (pickerAction === 'folder') selectFolder(pickerIdentity)
     else if (pickerAction === 'reader-menu') open('reader', readerTrigger)
     else if (pickerAction === 'reading') read('open', pickerIdentity)
-    else emit(pickerAction === 'book' ? 'open-book' : 'open', pickerIdentity)
+    else if (state.menu === 'reader') {
+      const target = readerTarget(pickerAction, pickerIdentity)
+      if (target) read('open', target)
+    } else emit(pickerAction === 'book' ? 'open-book' : 'open', pickerIdentity)
   }
   panel.onkeydown = event => {
     if (event.key === 'Escape') {event.preventDefault();event.stopPropagation();close(true);return}
@@ -348,6 +395,7 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
   if (!panel.hidden) {
     const focused = results.contains(doc.activeElement) ? doc.activeElement.dataset : null
     paint()
+    queueSearch()
     position()
     if (focused?.pickerAction) {
       const next = [...results.querySelectorAll('[data-picker-action]')].find(item =>
@@ -357,6 +405,7 @@ export default function({parentElement, data, setTriggerValue, onPickerOpen, onP
     }
   }
   return () => {
+    clearTimeout(searchTimer)
     hideHint()
     doc.removeEventListener?.('care:librarian-library-recents', collectRecents)
     view.removeEventListener('pointerdown', outside, true)

@@ -24,8 +24,8 @@ function publicSourceDetailHint(canonical, passage) {
  * This module has no fetch, storage, generation or private-library fallback.
  * Source alignments and item references are the only edges in a route.
  */
-import {ancestors, indexLibrary, incoming, selectionFor} from './library-core.mjs?v=e43e98ab82533844';
-import * as publicReadingViews from './native/reading-views.mjs?v=9c8696364f758716';
+import {ancestors, indexLibrary, incoming, selectionFor} from './library-core.mjs?v=6801ca872b377cd8';
+import * as publicReadingViews from './native/reading-views.mjs?v=809bb82b2752e9ed';
 import {publicSourceFormatting as sourceOpeningFormatting, publicSourceDisplayTitle as sourceOpeningTitle} from './native/source-opening-views.mjs?v=cc067bd2323f9b67';
 const {
   publicReadingText,
@@ -34,14 +34,14 @@ const {
   publicSourceDisplayTitle: existingSourceTitle = () => '',
 } = publicReadingViews;
 function publicSourceFormatting(source, reading) {
-  const opening = sourceOpeningFormatting(source, reading);
-  if (opening.chapter?.beautiful_typeset || Object.keys(opening.passages || {}).length) return opening;
-  return existingSourceFormatting(source, reading);
+  const current = existingSourceFormatting(source, reading);
+  if (current.chapter || current.passages) return current;
+  return sourceOpeningFormatting(source, reading);
 }
 function publicSourceDisplayTitle(source, workId) {
-  return sourceOpeningTitle(source, workId) || existingSourceTitle(source, workId);
+  return existingSourceTitle(source, workId) || sourceOpeningTitle(source, workId);
 }
-import {ORIGINAL, selectedVariant, originalLabels, paneTitle, paneReadingTitle, bookTitle, paneIdentity, sourceReadingText, paneLanguages as describePaneLanguages, bookLanguages as describeBookLanguages} from './saved-translations.mjs?v=e43e98ab82533844';
+import {ORIGINAL, selectedVariant, originalLabels, paneTitle, paneReadingTitle, bookTitle, paneIdentity, sourceReadingText, paneLanguages as describePaneLanguages, bookLanguages as describeBookLanguages} from './saved-translations.mjs?v=6801ca872b377cd8';
 
 const array = value => Array.isArray(value) ? value : [];
 const unique = values => [...new Set(values)];

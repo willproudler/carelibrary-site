@@ -1603,6 +1603,7 @@ function splitCandidate(r,body,line,section,page,event){
 }
 function paperToneControls(r,format){const host=format?.querySelector('.reader-format-options');if(!host)return;const tones=el('div','source-paper-tones');tones.setAttribute('role','group');tones.setAttribute('aria-label','Paper tone');for(const [tone,label] of [['neutral','Neutral'],['warm','Warm'],['rich','Rich']]){const choice=button('',()=>{r.paperTone=tone;r.root.dataset.paperTone=tone;r.root.ownerDocument.documentElement.dataset.paperTone=tone;try{localStorage.setItem('care-import-paper-tone-v1',tone)}catch(_){}scheduleScaledPapers(r);for(const node of tones.children)node.setAttribute('aria-pressed',String(node.dataset.paperTone===tone))},'source-paper-tone');choice.dataset.paperTone=tone;choice.title=label;choice.setAttribute('aria-label',`${label} paper`);choice.setAttribute('aria-pressed',String((r.paperTone||'warm')===tone));tones.append(choice)}host.append(tones)}
 const BOOK_STRUCTURE_OPTIONS=[
+ ['named-entries','Spells, hymns and other entries…','Preview one section per recognised spell, hymn, prayer, recipe or similar entry'],
  ['entry-groups','Group entries…','Preview grouping neighbouring entries by printed section or count'],
  ['original-sections','Original book sections…','Preview the book’s original section divisions'],
  ['care-sections','Book sections for CARE…','Preview publisher chapters, reading sizes and coverage']
@@ -1623,7 +1624,7 @@ function sourceEntryStructureControls(r,format){
   ['auto','Automatic…','Preview the chapter structure CARE detects in this book'],
   ['recipes','Recipes…','Preview one chapter per recipe'],
   ...BOOK_STRUCTURE_OPTIONS,
-  ['named','Named entries…','Split by printed labels such as Spell, Hymn or Prayer'],
+  ['named','Custom entry headings…','Split using a heading word printed in this edition'],
   ['short','Short entries…','Preview numbered entries, complete paragraphs or individual lines']
  ];
  for(const option of choices)group.append(entryStructureButton(r,format,option));

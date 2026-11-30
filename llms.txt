@@ -70,6 +70,18 @@ AI-assisted CARE interpretations are separate editions from the original source 
 - [Confessions — Augustine of Hippo: Meta-cluster CARE readings (MC)](https://carelibrary.org/augustineconfessions/readings/mc/): 2 saved readings.
 - [Confessions — Augustine of Hippo: Cluster CARE readings (CL)](https://carelibrary.org/augustineconfessions/readings/cl/): 5 saved readings.
 - [Confessions — Augustine of Hippo: Chapter CARE readings (CH)](https://carelibrary.org/augustineconfessions/readings/ch/): 13 saved readings.
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution)](https://carelibrary.org/attributioncorpushermeticum)
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): whole-book CARE summary — preferred plain text](https://carelibrary.org/attributioncorpushermeticum/summary.txt): Complete preferred saved rendition with section headings and exact claim citations.
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): saved CARE readings](https://carelibrary.org/attributioncorpushermeticum/readings/): Overview of available saved interpretations, grouped by level.
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): research details JSON](https://carelibrary.org/attributioncorpushermeticum/readings/index.json): All original source-section citations and saved CARE unit/layer identities for this book.
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): whole-book CARE summary — full Markdown record](https://carelibrary.org/attributioncorpushermeticum/summary.md): Complete multilingual record and saved source connections.
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): whole-book CARE summary — structured JSON](https://carelibrary.org/attributioncorpushermeticum/summary.json): The same saved CARE packet, with its exact unit citation and recorded evidence fields.
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): whole-book CARE reading (WB)](https://carelibrary.org/attributioncorpushermeticum/readings/wb/corpus-hermeticum-7bf49426d887/): Saved whole-book interpretation in the reading interface.
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): WB full Markdown record](https://carelibrary.org/attributioncorpushermeticum/readings/wb/corpus-hermeticum-7bf49426d887/reading.md)
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): WB structured saved-reading JSON](https://carelibrary.org/attributioncorpushermeticum/readings/wb/corpus-hermeticum-7bf49426d887/reading.json): Complete saved sections, claim IDs, rendition labels and recorded evidence fields; this contains the reading, unlike the metadata-only research index.
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): Meta-cluster CARE readings (MC)](https://carelibrary.org/attributioncorpushermeticum/readings/mc/): 2 saved readings.
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): Cluster CARE readings (CL)](https://carelibrary.org/attributioncorpushermeticum/readings/cl/): 6 saved readings.
+- [Corpus Hermeticum — Hermes Trismegistus (traditional attribution): Chapter CARE readings (CH)](https://carelibrary.org/attributioncorpushermeticum/readings/ch/): 17 saved readings.
 - [Discourse on Method — René Descartes](https://carelibrary.org/descartesdiscourseonmethod)
 - [Discourse on Method — René Descartes: whole-book CARE summary — preferred plain text](https://carelibrary.org/descartesdiscourseonmethod/summary.txt): Complete preferred saved rendition with section headings and exact claim citations.
 - [Discourse on Method — René Descartes: saved CARE readings](https://carelibrary.org/descartesdiscourseonmethod/readings/): Overview of available saved interpretations, grouped by level.
@@ -187,6 +199,17 @@ AI-assisted CARE interpretations are separate editions from the original source 
 - [The Critique of Pure Reason — Immanuel Kant: Meta-cluster CARE readings (MC)](https://carelibrary.org/kantcritiqueofpurereason/readings/mc/): 10 saved readings.
 - [The Critique of Pure Reason — Immanuel Kant: Cluster CARE readings (CL)](https://carelibrary.org/kantcritiqueofpurereason/readings/cl/): 31 saved readings.
 - [The Critique of Pure Reason — Immanuel Kant: Chapter CARE readings (CH)](https://carelibrary.org/kantcritiqueofpurereason/readings/ch/): 93 saved readings.
+- [The Idea of the Theatre — Giulio Camillo](https://carelibrary.org/camilloideaofthetheatre)
+- [The Idea of the Theatre — Giulio Camillo: whole-book CARE summary — preferred plain text](https://carelibrary.org/camilloideaofthetheatre/summary.txt): Complete preferred saved rendition with section headings and exact claim citations.
+- [The Idea of the Theatre — Giulio Camillo: saved CARE readings](https://carelibrary.org/camilloideaofthetheatre/readings/): Overview of available saved interpretations, grouped by level.
+- [The Idea of the Theatre — Giulio Camillo: research details JSON](https://carelibrary.org/camilloideaofthetheatre/readings/index.json): All original source-section citations and saved CARE unit/layer identities for this book.
+- [The Idea of the Theatre — Giulio Camillo: whole-book CARE summary — full Markdown record](https://carelibrary.org/camilloideaofthetheatre/summary.md): Complete multilingual record and saved source connections.
+- [The Idea of the Theatre — Giulio Camillo: whole-book CARE summary — structured JSON](https://carelibrary.org/camilloideaofthetheatre/summary.json): The same saved CARE packet, with its exact unit citation and recorded evidence fields.
+- [The Idea of the Theatre — Giulio Camillo: whole-book CARE reading (WB)](https://carelibrary.org/camilloideaofthetheatre/readings/wb/the-idea-of-the-theatre-698aa7f84fa4/): Saved whole-book interpretation in the reading interface.
+- [The Idea of the Theatre — Giulio Camillo: WB full Markdown record](https://carelibrary.org/camilloideaofthetheatre/readings/wb/the-idea-of-the-theatre-698aa7f84fa4/reading.md)
+- [The Idea of the Theatre — Giulio Camillo: WB structured saved-reading JSON](https://carelibrary.org/camilloideaofthetheatre/readings/wb/the-idea-of-the-theatre-698aa7f84fa4/reading.json): Complete saved sections, claim IDs, rendition labels and recorded evidence fields; this contains the reading, unlike the metadata-only research index.
+- [The Idea of the Theatre — Giulio Camillo: Cluster CARE readings (CL)](https://carelibrary.org/camilloideaofthetheatre/readings/cl/): 3 saved readings.
+- [The Idea of the Theatre — Giulio Camillo: Chapter CARE readings (CH)](https://carelibrary.org/camilloideaofthetheatre/readings/ch/): 7 saved readings.
 - [Thus Spoke Zarathustra — Friedrich Nietzsche](https://carelibrary.org/nietzschethusspokezarathustra)
 - [Thus Spoke Zarathustra — Friedrich Nietzsche: whole-book CARE summary — preferred plain text](https://carelibrary.org/nietzschethusspokezarathustra/summary.txt): Complete preferred saved rendition with section headings and exact claim citations.
 - [Thus Spoke Zarathustra — Friedrich Nietzsche: saved CARE readings](https://carelibrary.org/nietzschethusspokezarathustra/readings/): Overview of available saved interpretations, grouped by level.

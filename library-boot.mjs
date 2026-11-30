@@ -20,7 +20,7 @@ try {
     bindLogout();
     watchSession(current, {library:true});
     try {
-      await import('./boot.mjs?v=e43e98ab82533844');
+      await import('./boot.mjs?v=6801ca872b377cd8');
     } catch (error) {
       if (!window.CARELibraryBoot) throw error;
       window.CARELibraryBoot.retryStartup(error);

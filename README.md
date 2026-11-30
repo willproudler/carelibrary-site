@@ -107,29 +107,19 @@ The source collection is already reviewed and versioned in this repository. `PUB
 
 Future exports must target this current repository and preserve `index.html` as Discover, `library.html` as the reader, and their session-aware boot modules. The production build updates cache references for both entry points, so no private workspace exporter is needed for this migration. Do not re-export stale local copies over the latest live catalogue.
 
-### Update the shared Mac reader
+### Refresh the hosted workspace from the Mac app
 
-Start a release checkout from the current Beta `main`. Run the desktop asset exporter with the desktop source and its Python environment.
-
-```sh
-/path/to/care_machine/.venv/bin/python tools/export_native_reader.py /path/to/care_machine
-git diff --exit-code -- data server render.yaml
-```
-
-The exporter uses the Mac renderer for the shelf, reading panes, Laterals, Corpora, and the axiom viewer. The Beta adapters continue to supply published editions and handle browser navigation. Run the production build and regression checks above in a disposable copy of the candidate. Check a book and a direct source link in a desktop and mobile browser before releasing the branch.
-
-### Update the wider Mac workspace
-
-Use the same desktop source directory with these exporters to sync Studio, its manuscript Reader, the document picker, the toolbar, and the components for the other rooms.
+Start from the current website release branch. Run the shared component and text exporters with the desktop Python environment.
 
 ```sh
 care_desktop=/path/to/care_machine
-for exporter in export_native_writing_editor export_native_draft_reader export_native_studio_picker export_native_spotlight export_reader_material export_desktop_rooms; do
-  "$care_desktop/.venv/bin/python" "tools/$exporter.py" "$care_desktop"
-done
-"$care_desktop/.venv/bin/python" tools/export_desktop_chrome.py "$care_desktop" --css-only
+"$care_desktop/.venv/bin/python" tools/refresh_desktop_workspace.py "$care_desktop"
+git diff --exit-code -- data server render.yaml
+"$care_desktop/.venv/bin/python" tools/build-production-site.py
 ```
 
-The Beta supplies published books to the Mac Lineage map and saved translations to Compare. The Import desk opens published sources for review. Run Room displays its terminal preview. Studio uses the Beta draft store and loads its editor only when opened.
+The refresh reads the website’s published editions. It uses their recorded checksums to apply source formatting and witnessed titles. The website supplies the accounts, browser drafts, routes and bookmarks for the exported Mac components.
 
-Open `Open-Web-Beta-Preview.command` after building this checkout. This candidate uses port 8877 so it can run alongside the previous preview.
+The shelf opens first. File → Rooms opens the room switcher. Compare opens saved renditions of a published sheet. Import shows the published source and Run Room provides a preview. Local file intake and paid runs use the Mac app.
+
+After building, open `Open-Web-Beta-Preview.command` to try this hosted candidate on port 8881. The separate single-reader Mac-code preview uses port 8879. For release sign-off, open the candidate on a desktop and a phone. Check a chapter, axiom, source passage, map, bookmark, saved translation and private Studio draft before deploying.

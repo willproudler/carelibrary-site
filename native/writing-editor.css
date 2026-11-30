@@ -1575,13 +1575,21 @@ a { color: var(--accent); }
   --base: var(--studio-panel-ground);
   --ink: color-mix(in srgb, #ecece9 94%, #f4e7d1);
   --rail: var(--studio-panel-rail);
+  --studio-manuscript-size: clamp(1.04rem, 3.5cqi, 1.18rem);
+  display: flex;
+  flex-direction: column;
   position: relative;
   --drawer-heading-height: 2.6rem;
   --drawer-inner-gutter: clamp(.52rem, 2.4cqi, .92rem);
 }
+.studio.compact:where(:not(.no-document)) {
+  /* The launcher is anchored to this box. Fit it inside the drawer border. */
+  block-size: min(calc(var(--write-beside-height, 100dvh) - 2px), calc(57rem + var(--drawer-heading-height)));
+}
 .studio.compact .studio-head {
   position: relative;
   z-index: 3;
+  flex: none;
   justify-content: flex-end;
   gap: .5rem;
   min-height: var(--drawer-heading-height);
@@ -1617,6 +1625,7 @@ a { color: var(--accent); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.drawer-draft-picker .writing-title-preview { color: var(--muted); }
 .drawer-draft-picker > .icon { width: .78rem; height: .78rem; color: var(--muted); }
 .drawer-draft-picker > select {
   position: absolute;
@@ -1674,10 +1683,8 @@ a { color: var(--accent); }
 .studio.compact .view-actions { margin-inline-start: 0; padding-inline-start: 0; border-inline-start: 0; }
 .studio.compact .document-utilities button { min-height: 1.85rem; padding-inline: .32rem; }
 .studio.compact .workspace {
+  flex: 1;
   isolation: isolate;
-  block-size: clamp(17rem,
-    calc(var(--write-source-height, 100dvh - var(--notes-top, 4.35rem) - var(--notes-edge, 1.25rem)) - var(--drawer-heading-height) - 2px),
-    57rem);
 }
 .studio.compact .page-well {
   padding: var(--drawer-inner-gutter);
@@ -1700,10 +1707,6 @@ a { color: var(--accent); }
   box-shadow: var(--writing-material-sheet-shadow);
 }
 .studio.compact.focus .page { border-color: transparent; box-shadow: none; background: transparent; }
-.studio.compact .paper {
-  --writing-default-size: clamp(1.04rem, 3.5cqi, 1.18rem);
-  font-size: var(--writing-default-size);
-}
 .studio.compact .page-footer:has([data-status][data-error]) { min-height: 1.9rem; background: var(--ground); }
 .studio.compact .empty { min-height: 20rem; }
 .studio.compact .empty :is(.empty-mark, .eyebrow, strong, p) { display: none; }
@@ -1882,6 +1885,9 @@ a { color: var(--accent); }
   min-inline-size: var(--a4-live-width);
   --a4-live-padding: calc(var(--a4-live-width) * .08) calc(var(--a4-live-width) * .10);
   --a4-live-font: var(--studio-manuscript-size, 1.19rem);
+}
+.studio.compact .writing-a4-live {
+  --a4-live-width: min(100cqi, 210mm);
 }
 .studio .writing-a4-live > .page {
   position: absolute;
@@ -2244,7 +2250,7 @@ a { color: var(--accent); }
   font: 620 .57rem/1.35 var(--st-font, system-ui, sans-serif);
   pointer-events: none;
 }
-.writing-binder .binder-draft-open[data-binder-title-preview] { color: var(--muted); }
+.writing-binder :is(.binder-draft-open,.binder-ordered-name)[data-binder-title-preview] { color: var(--muted); }
 .writing-binder .binder-draft-open[data-binder-title-preview][aria-current="true"]::after { color: var(--accent); }
 .binder-draft-labeled { display: flex; align-items: center; gap: .3rem; }
 .binder-draft-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

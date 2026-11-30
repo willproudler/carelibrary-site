@@ -42,3 +42,23 @@
 body[data-workbench-view="compare"] .desktop-room-stage { height: calc(100dvh - 9rem); overflow: hidden; }
 .rooms-menu [data-care-room="lineage"] { --room-accent: #a593f0; --room-surface: #35333d; --room-active: #5b47b8; }
 .rooms-menu [data-care-room="compare"] { --room-accent: #c186df; --room-surface: #30243b; --room-active: #382647; }
+
+#workbench-rooms {
+  width:min(44rem,calc(100vw - 1.5rem)); max-height:calc(100dvh - 1.5rem);
+  margin:auto; padding:1rem; overflow:auto; overscroll-behavior:contain;
+  color:#f2efe7; border:1px solid #465054; border-radius:13px; background:#181e23;
+}
+#workbench-rooms::backdrop { background:#06090caa; }
+#workbench-rooms .rooms-heading {display:flex;align-items:center;justify-content:space-between;margin-bottom:.65rem}
+#workbench-rooms h2 {margin:0;font:500 1.4rem Georgia,serif}
+#workbench-rooms .rooms-heading button {min-width:44px;min-height:44px;font-size:1.4rem;color:inherit;background:transparent;border:0;cursor:pointer}
+#workbench-rooms .rooms-menu {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));
+  width:auto;max-width:none;max-height:none;padding:0;overflow:visible;border:none;background:none;box-shadow:none;
+  --room-accent:#a8b9b2;--room-surface:#222a2b;
+}
+#workbench-rooms .rooms-menu [hidden] {display:none!important}
+#workbench-rooms .room-card-icon svg {width:1.15rem;height:1.15rem;fill:currentColor}
+#workbench-rooms .rooms-menu a {text-decoration:none}
+#workbench-rooms [data-care-room="compare"] {--room-accent:#c186df;--room-surface:#30243b}
+#workbench-rooms [data-care-room="lineage"] {--room-accent:#a593f0;--room-surface:#35333d}

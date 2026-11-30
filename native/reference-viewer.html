@@ -9,11 +9,13 @@
       <div class="crv-header-main">
       <div class="crv-reference-heading">
         <div class="crv-eyebrow">CARE REFERENCE VIEWER</div>
+        <h2 class="crv-comparison-title">Comparison</h2>
         <div class="crv-reference-row">
           <div class="crv-reference-id">Select an axiom or passage</div>
           <button class="crv-copy-id" type="button" aria-label="Copy reference ID" title="Copy reference ID" hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
           </button>
+          <!-- desktop conversation activity -->
           <button class="crv-copy-id" type="button" data-copy-reading="mac_link" hidden>Copy Mac link</button>
           <button class="crv-copy-id" type="button" data-copy-reading="mac_route_link" hidden>Copy Mac route</button>
           <button class="crv-copy-id" type="button" data-copy-reading="web_link" title="Opens this reference if it is published in CARE Library Beta" hidden>Copy beta link</button>
@@ -115,13 +117,15 @@
       <section class="crv-lineage-surface" id="crv-lineage" role="tabpanel" aria-labelledby="crv-lineage-tab" hidden></section>
       <section class="crv-routes-surface" id="crv-routes" role="tabpanel" aria-labelledby="crv-routes-tab" hidden></section>
       <section class="crv-compare-surface" id="crv-compare" role="tabpanel" aria-labelledby="crv-compare-tab" hidden>
+        <h3 class="crv-compare-label">Reading layer</h3>
         <div class="crv-compare-layers" role="group" aria-label="Reading layer">
-          <button type="button" data-compare-control="layer" data-compare-value="WB" aria-pressed="false" title="Whole book">WB</button>
-          <button type="button" data-compare-control="layer" data-compare-value="MC" aria-pressed="false" title="Book architecture">MC</button>
-          <button type="button" data-compare-control="layer" data-compare-value="CL" aria-pressed="false" title="Cluster">CL</button>
-          <button type="button" data-compare-control="layer" data-compare-value="CH" aria-pressed="false" title="Chapter">CH</button>
+          <button type="button" data-compare-control="layer" data-compare-value="WB" aria-pressed="false"><strong>WB</strong><span>Whole book</span></button>
+          <button type="button" data-compare-control="layer" data-compare-value="MC" aria-pressed="false"><strong>MC</strong><span>Book architecture</span></button>
+          <button type="button" data-compare-control="layer" data-compare-value="CL" aria-pressed="false"><strong>CL</strong><span>Cluster</span></button>
+          <button type="button" data-compare-control="layer" data-compare-value="CH" aria-pressed="false"><strong>CH</strong><span>Chapter</span></button>
         </div>
-        <div class="crv-compare-options" role="group" aria-label="Comparison options">
+        <h3 class="crv-compare-label">Comparison tools</h3>
+        <div class="crv-compare-options" role="group" aria-label="Comparison tools">
           <button type="button" data-compare-control="book" aria-haspopup="dialog">Book</button>
           <button type="button" data-compare-control="readers" aria-haspopup="dialog">Readers</button>
           <button type="button" data-compare-control="source" aria-pressed="false">Source</button>

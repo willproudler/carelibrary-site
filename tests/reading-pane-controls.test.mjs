@@ -27,6 +27,8 @@ test('pointer scrubbing holds the rail still and commits once for both native re
       api:{setTriggerValue:(kind, id) => commits.push([kind,id])},
     };
     const handlers = [
+      between(source, 'function readingSliderOptions(', 'function localizedSliderOptions('),
+      between(source, 'const sliderReadingId=', 'const sliderPickerForInput='),
       between(source, 'runtime.paintSlider=', 'runtime.paintSliderWindow='),
       between(source, 'runtime.chooseSlider=', 'runtime.stepSlider='),
       between(source, 'function setupReadingSliderGesture(', 'function scrollReadingSlider('),

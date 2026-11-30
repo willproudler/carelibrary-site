@@ -72,6 +72,205 @@ function contextMenus(view) {
   }
 }
 
+
+const scrollLockLabel=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+const scrollLockTraceId=value=>String(value&&typeof value==='object'?value.passage_id||value.id||value.ref||'':value??'').trim()
+const scrollLockSections=body=>[...body.querySelectorAll('.care-sections > details[data-scroll-lock-section]')]
+
+function scrollLockPassages(body,unit){
+  const rendered=new Set([...body.querySelectorAll('[data-select-passage]')].map(node=>node.dataset.selectPassage))
+  return arr(unit.passages).flatMap(passage=>{
+    const id=String(passage.id)
+    return rendered.has(id)?[{id,text:scrollLockLabel(passage.text),axioms:arr(passage.axioms).map(scrollLockTraceId)}]:[]
+  })
+}
+function scrollLockEvidence(item,passages){
+  const traces=new Set([item.passage_trace_ids,item.source_trace,item.matrix_trace,item.deep_source_trace]
+    .flatMap(values=>arr(values).map(scrollLockTraceId)).filter(Boolean))
+  const id=String(item.id)
+  for(const passage of passages)if(passage.axioms.includes(id))traces.add(passage.id)
+  if(!passages.length||passages.some(passage=>traces.has(passage.id)))return traces
+  // Sibling builds can give the same paragraph different IDs. A saved quote
+  // identifies a common passage only when it points to one visible passage.
+  for(const evidence of arr(item.source_evidence)){
+    if(typeof evidence!=='string')continue
+    const quoted=[...evidence.matchAll(/“([^”]+)”|"([^"]+)"/g)].map(match=>match[1]||match[2])
+    for(const excerpt of quoted.length?quoted:[evidence]){
+      const words=scrollLockLabel(excerpt)
+      if(words.length<28||words.split(' ').length<5)continue
+      const matches=passages.filter(passage=>` ${passage.text} `.includes(` ${words} `))
+      if(matches.length===1)traces.add(matches[0].id)
+    }
+  }
+  return traces
+}
+function scrollLockSheet(body,unit,passages){
+  const items=new Map(arr(unit.sections).flatMap(section=>arr(section.items).map(item=>[String(item.id),item])))
+  return scrollLockSections(body).map(section=>({
+    section,key:scrollLockLabel(section.dataset.scrollLockSection),heading:section.querySelector('summary'),
+    items:[...section.querySelectorAll('[data-select-axiom]')].flatMap(node=>{
+      const item=items.get(node.dataset.selectAxiom)
+      return item?[{node,text:scrollLockLabel(item.text),traces:scrollLockEvidence(item,passages)}]:[]
+    }),
+  }))
+}
+function scrollLockUnique(rows,keys){
+  const index=new Map()
+  for(const row of rows)for(const key of keys(row))if(key)index.set(key,index.has(key)?null:row)
+  return index
+}
+function scrollLockSectionPairs(left,right){
+  const a=scrollLockUnique(left,row=>[row.key]),b=scrollLockUnique(right,row=>[row.key])
+  return left.flatMap(row=>a.get(row.key)===row&&b.get(row.key)?[[row,b.get(row.key)]]:[])
+}
+function scrollLockItemPairs(left,right){
+  const leftText=scrollLockUnique(left,item=>[item.text]),rightText=scrollLockUnique(right,item=>[item.text])
+  const leftTraces=scrollLockUnique(left,item=>item.traces),rightTraces=scrollLockUnique(right,item=>item.traces)
+  return left.flatMap(item=>{
+    const identical=leftText.get(item.text)===item&&rightText.get(item.text)
+    if(identical)return [[item.node,identical.node]]
+    const peers=new Set([...item.traces].filter(id=>leftTraces.get(id)===item&&rightTraces.get(id)).map(id=>rightTraces.get(id)))
+    return peers.size===1?[[item.node,peers.values().next().value.node]]:[]
+  })
+}
+function scrollLockTop(body,node){
+  const bounds=body.getBoundingClientRect(),scale=bounds.height/(body.offsetHeight||bounds.height)||1
+  return body.scrollTop+(node.getBoundingClientRect().top-bounds.top)/scale-body.clientTop
+}
+function scrollLockPoints(left,right,pairs){
+  const points=[]
+  const leftLine=Math.min(72,left.clientHeight*.15),rightLine=Math.min(72,right.clientHeight*.15)
+  // Closed sections have no usable geometry. Ignore reversed or duplicate anchors.
+  for(const [from,to] of pairs){
+    if(!from.getClientRects().length||!to.getClientRects().length)continue
+    const a=scrollLockTop(left,from)-leftLine,b=scrollLockTop(right,to)-rightLine,prior=points.at(-1)
+    if(!prior||a>prior[0]&&b>prior[1])points.push([a,b])
+  }
+  return points
+}
+function scrollLockPosition(top,points,fromMax,toMax){
+  let earlierFrom=0,earlierTo=0
+  if(top<=0)return 0
+  for(const [from,to] of points){
+    if(from<=earlierFrom)continue
+    if(top<=from)return earlierTo+(to-earlierTo)*(top-earlierFrom)/(from-earlierFrom)
+    earlierFrom=from;earlierTo=to
+  }
+  if(fromMax<=earlierFrom)return earlierTo
+  return earlierTo+(Math.max(earlierTo,toMax)-earlierTo)*(top-earlierFrom)/(fromMax-earlierFrom)
+}
+
+function installStudyScrollLock(root,state,unitForPane,initiallyEnabled){
+  const view=root.ownerDocument.defaultView
+  if(!view||!unitForPane)return ()=>{}
+  const strip=root.querySelector(':scope > [data-strip]')
+  const readings=Array.from(strip?.children||[]).flatMap(pane=>{
+    const body=pane.querySelector(':scope > .window-body[data-reading-id]'),unit=body&&unitForPane(pane)
+    return unit?[{pane,body,unit}]:[]
+  })
+  // Source passages help match axioms across editions. Only sheets can lead or follow the lock.
+  const source=readings.find(({pane})=>pane.dataset.pane==='source')
+  const panes=readings.filter(row=>row!==source)
+  const byBody=new Map(panes.map(row=>[row.body,row]))
+  const positions=new WeakMap(panes.map(({body})=>[body,body.scrollTop]))
+  const openSections=new WeakMap(panes.flatMap(({body})=>scrollLockSections(body).map(section=>[section,section.open])))
+  let ready=false,geometry=new Map(),frame=0,leader=null
+  const invalidate=()=>{geometry=new Map()}
+  const available=row=>readingPaneAvailable(row.pane)&&row.body.clientHeight>0
+  const active=()=>root.dataset.view!=='outline'&&root.dataset.originalExpanded!=='true'
+  const limit=body=>Math.max(0,body.scrollHeight-body.clientHeight)
+  const build=()=>{
+    if(ready)return
+    ready=true
+    const passages=source?scrollLockPassages(source.body,source.unit):[]
+    for(const row of panes)row.sections=scrollLockSheet(row.body,row.unit,passages)
+  }
+  const cached=(key,make)=>{
+    if(!geometry.has(key))geometry.set(key,make())
+    return geometry.get(key)
+  }
+  const sheetPoints=(left,right)=>cached(`${left.pane.dataset.pane}|${right.pane.dataset.pane}`,()=>{
+    const pairs=scrollLockSectionPairs(left.sections,right.sections).flatMap(([a,b])=>[
+      [a.heading,b.heading],...(a.section.open&&b.section.open?scrollLockItemPairs(a.items,b.items):[]),
+    ])
+    return scrollLockPoints(left.body,right.body,pairs)
+  })
+  const flush=()=>{
+    frame=0
+    const from=leader;leader=null
+    if(!from||!state.scrollLock||!active()||!available(from))return
+    build()
+    const targets=panes.flatMap(to=>{
+      if(to===from||!available(to))return []
+      const maximum=limit(to.body)
+      if(!maximum)return []
+      const next=scrollLockPosition(from.body.scrollTop,sheetPoints(from,to),limit(from.body),maximum)
+      return [[to.body,Math.max(0,Math.min(maximum,next))]]
+    })
+    for(const [body,next] of targets){
+      if(Math.abs(next-body.scrollTop)>1)body.scrollTop=next
+      positions.set(body,body.scrollTop)
+    }
+  }
+  const queue=row=>{leader=row;if(!frame)frame=view.requestAnimationFrame(flush)}
+  const scroll=event=>{
+    const row=byBody.get(event.target);if(!row)return
+    const top=row.body.scrollTop,previous=positions.get(row.body)
+    positions.set(row.body,top)
+    if(state.scrollLock&&active()&&available(row)&&top!==previous)queue(row)
+  }
+  const toggle=event=>{
+    const section=event.target
+    if(!openSections.has(section)||openSections.get(section)===section.open)return
+    openSections.set(section,section.open)
+    invalidate()
+    if(!state.scrollLock||!active())return
+    build()
+    const from=byBody.get(section.closest('.window-body'))
+    const match=from?.sections.find(row=>row.section===section)
+    if(!match||!available(from))return
+    for(const to of panes){
+      if(to===from||!available(to))continue
+      const pair=scrollLockSectionPairs(from.sections,to.sections).find(([row])=>row===match)
+      if(!pair)continue
+      const peer=pair[1].section
+      openSections.set(peer,section.open)
+      peer.open=section.open
+    }
+    // Opening or folding a peer can let the browser adjust its own scroll
+    // position. Keep the pane that received the heading action in control.
+    for(const {body} of panes)positions.set(body,body.scrollTop)
+    queue(from)
+  }
+  const change=event=>{
+    if(event.target!==root&&event.target.closest?.('[data-study-desk]')!==root)return
+    state.scrollLock=typeof event.detail?.enabled==='boolean'?event.detail.enabled:!state.scrollLock
+    root.dataset.scrollLock=String(state.scrollLock)
+    invalidate()
+    if(!state.scrollLock){leader=null;return}
+    const pane=panes.find(row=>row.pane.dataset.pane===event.detail?.pane&&available(row))
+    if(pane)queue(pane)
+  }
+  state.scrollLock??=initiallyEnabled
+  root.dataset.scrollLock=String(state.scrollLock)
+  const resize=view.ResizeObserver?new view.ResizeObserver(invalidate):null
+  for(const {body} of panes){
+    resize?.observe(body)
+    for(const content of body.children)resize?.observe(content)
+  }
+  root.addEventListener('scroll',scroll,true)
+  root.addEventListener('toggle',toggle,true)
+  root.addEventListener('care-scroll-lock-toggle',change)
+  return ()=>{
+    if(frame)view.cancelAnimationFrame(frame)
+    resize?.disconnect()
+    root.removeEventListener('scroll',scroll,true)
+    root.removeEventListener('toggle',toggle,true)
+    root.removeEventListener('care-scroll-lock-toggle',change)
+    delete root.dataset.scrollLock
+  }
+}
+
 // A framework cleanup can arrive after the next render. Dispose the previous
 // render before binding the next one, and make delayed cleanups harmless.
 function ownStudyDeskCleanup(runtime,cleanup){
@@ -105,8 +304,123 @@ function studyDeskWorkspaceContext(data){
   return JSON.stringify([studyDeskContentContext(data,'workspace_context'),studyDeskContentContext(data,'outline_context')])
 }
 function studyDeskRenderSignature(data){
-  return JSON.stringify({...data,navigation_preload:null,navigation_request_id:null,navigation_requested_destination:null,content_revision:null,workspace_context:studyDeskContentContext(data,'workspace_context'),outline_context:studyDeskContentContext(data,'outline_context'),selected_axiom:null,selected_work_ids:null,writing_clipboard_request:null,connection:data?.connection?{...data.connection,selection:null}:null})
+  return JSON.stringify({...data,family_reply:undefined,bookmarks:undefined,favourite_axiom_ids:undefined,corpus_axiom_bookmarks:undefined,navigation_preload:null,navigation_request_id:null,navigation_requested_destination:null,content_revision:null,workspace_context:studyDeskContentContext(data,'workspace_context'),outline_context:studyDeskContentContext(data,'outline_context'),selected_axiom:null,selected_work_ids:null,writing_clipboard_request:null,connection:data?.connection?{...data.connection,selection:null}:null})
 }
+// Only this reading dialog handles events locally. The ordinary Study desk
+// retains its route and draft state under it.
+const quickBookDownloads = new Map()
+function quickBook(url, work) {
+  if (!quickBookDownloads.has(url)) {
+    const promise = fetch(url, {cache:"force-cache", credentials:"same-origin"}).then(async response => {
+      if (!response.ok) throw new Error("Could not load this reading.")
+      const book = await response.json()
+      if (book.work?.id !== work || !book.records || !book.passages) throw new Error("Unavailable reading.")
+      return book
+    }).catch(error => {quickBookDownloads.delete(url); throw error})
+    quickBookDownloads.set(url, promise)
+    for (const key of quickBookDownloads.keys()) {
+      if (key !== url) quickBookDownloads.delete(key)
+    }
+  }
+  return quickBookDownloads.get(url)
+}
+
+function openQuickBook(runtime, trigger) {
+  const root = runtime.root, url = runtime.data.quick_book_url, work = runtime.data.stack?.work?.id
+  if (!url || !work || runtime.quickDialog?.open) return
+  const doc = root.ownerDocument, dialog = doc.createElement("dialog")
+  dialog.className = "quick-book"
+  dialog.dataset.quickBook = work
+  dialog.setAttribute("aria-label", "Quick read · " + runtime.data.stack.work.title)
+  dialog.dataset.bundleUrl = url
+  runtime.quickDialog = dialog
+  root.after(dialog)
+  dialog.showModal()
+  dialog.textContent = "Opening book…"
+  dialog.addEventListener("close", () => {
+    if (runtime.quickDialog === dialog) runtime.quickDialog = null
+    dialog.remove()
+    if (trigger?.isConnected) trigger.focus()
+  }, {once:true})
+  quickBook(url, work).then(book => {
+    if (!dialog.isConnected || runtime.data.quick_book_url !== url) {dialog.close(); return}
+    const pages = [{kind:"book", id:work}]
+    function draw() {
+      const page = pages[pages.length - 1], record = book.records[page.unit]
+      const section = doc.createElement("section"), header = doc.createElement("header")
+      const pane = doc.createElement("div")
+      function button(parent, label, action, identity) {
+        const el = doc.createElement("button")
+        el.type = "button"
+        el.textContent = label
+        if (identity) el.dataset.quickTarget = identity
+        el.onclick = action
+        parent.append(el)
+        return el
+      }
+      function go(target) {pages.push(target); draw()}
+      if (pages.length > 1) button(header, "Back", () => {pages.pop(); draw()})
+      const close = button(header, "Close", () => dialog.close())
+      const title = doc.createElement("h2")
+      let heading = book.work.title
+      let text = ""
+      if (page.kind === "book") {
+        for (const unit of book.units) {
+          if (unit.type === "CH" && book.records[unit.id]) {
+            button(pane, unit.identity?.title || unit.title, () => go({kind:"chapter", id:unit.id, unit:unit.id}), unit.id)
+          }
+        }
+      } else if (page.kind === "chapter") {
+        heading = record.identity?.title || record.title
+        const items = new Map(record.items.map(item => [item.id, item]))
+        for (const group of record.sections) {
+          const label = doc.createElement("h3")
+          label.textContent = group.name
+          pane.append(label)
+          for (const id of group.item_ids) {
+            const item = items.get(id)
+            if (item) button(pane, item.text, () => go({kind:"axiom", id, unit:page.unit}), id)
+          }
+        }
+      } else if (page.kind === "axiom") {
+        const item = record.items.find(row => row.id === page.id)
+        heading = item.address || item.id
+        text = item.text
+        for (const id of item.passage_trace_ids || []) {
+          const passage = book.passages[id]
+          if (passage) button(pane, "Source Trace · " + id, () => go({kind:"passage", id, unit:page.unit}), id)
+        }
+      } else {
+        const passage = book.passages[page.id]
+        heading = passage.title + " · " + passage.id
+        text = passage.text
+      }
+      title.textContent = heading
+      title.tabIndex = -1
+      section.append(header, title)
+      if (text) {
+        const body = doc.createElement("p")
+        body.textContent = text
+        section.append(body)
+      }
+      section.append(pane)
+      dialog.replaceChildren(section)
+      dialog.dataset.quickLocation = page.id
+      dialog.scrollTop = 0
+      if (pages.length > 1) title.focus({preventScroll:true})
+      else close.focus({preventScroll:true})
+    }
+    draw()
+  }).catch(() => {
+    if (!dialog.isConnected) return
+    dialog.textContent = "The book could not be opened. "
+    const close = doc.createElement("button")
+    close.textContent = "Return to Study"
+    close.onclick = () => dialog.close()
+    dialog.append(close)
+  })
+}
+
 function studyNavigationEligible(data){
   return !!(data?.local_navigation_enabled&&data.mode==='workspace'&&data.stack?.work?.id&&data.content_revision&&(!data.reference||['axiom','passage'].includes(data.reference.kind)&&!data.reference.preserved)&&!data.connection&&!data.dialogue_media&&!data.corpus_sheet&&!data.corpus_build)
 }
@@ -215,6 +529,9 @@ function studyNavigationAPI(runtime,component){
   const state=studyNavigationState(runtime)
   const dispatch=(type,name,value)=>{
     const current=state.component||component
+    // A comparison names its exact work and sheet. It can leave the reader
+    // immediately, even while a chapter or route is still being acknowledged.
+    if(name==='book_action'&&['compare_versions','map_route','map_book'].includes(value?.action))return current[type]?.(name,value)
     if(name==='clear_reference'&&state.readingReturn&&studyNavigationChoose(runtime,'READING','return'))return
     if(name==='set_route_mode'&&runtime.data?.reference?.id&&['incoming','both','outgoing'].includes(value))state.modeIntent={id:runtime.data.reference.id,mode:value,attempts:0}
     if(!state.desired&&!state.inflight&&!state.actionWaiting){
@@ -244,7 +561,8 @@ function studyNavigationSchedule(runtime){
 }
 function studyNavigationPump(runtime){
   const state=studyNavigationState(runtime),component=state.component
-  if(!component||!state.scope||state.inflight||state.actionWaiting||runtime.sliderGesture||runtime.root.isConnected===false)return
+  if(runtime.mapHandoffUntil>Date.now())return
+  if(!component||!state.scope||state.inflight||state.actionWaiting||runtime.sliderGesture||runtime.sheetVersionPopover?.comparisonRequest||runtime.root.isConnected===false)return
   const action=state.actions[0]
   if(action&&studyNavigationActionCompatible(action,state.authority)){
     state.actions.shift();state.actionWaiting=true
@@ -367,7 +685,8 @@ function studyNavigationVisibleRoutes(runtime){
 }
 function studyNavigationPrefetch(runtime){
   const state=studyNavigationState(runtime),view=runtime.root.ownerDocument.defaultView,data=runtime.data
-  if(!studyNavigationEligible(data)||runtime.readerView==='outline'||state.prefetch||state.desired||state.inflight||state.actions.length||state.actionWaiting||runtime.sliderGesture||state.idle!==null||!data.navigation_preload_enabled)return
+  if(runtime.mapHandoffUntil>Date.now()||runtime.quickDialog?.open)return
+  if(!studyNavigationEligible(data)||runtime.readerView==='outline'||state.prefetch||state.desired||state.inflight||state.actions.length||state.actionWaiting||runtime.sliderGesture||runtime.sheetVersionPopover||state.idle!==null||!data.navigation_preload_enabled)return
   if(runtime.root.ownerDocument.querySelector?.('[data-testid="stDialog"]'))return
   const now=Date.now(),work=String(data.stack.work.id)
   if(state.budgetWork!==work||now-state.budgetStart>=30000){state.budgetWork=work;state.budgetStart=now;state.budgetCount=0;state.reservedCount=0;state.revisionChurn=false}
@@ -375,7 +694,8 @@ function studyNavigationPrefetch(runtime){
   if(state.budgetCount>=batchBudget&&(!state.routePriority||(state.reservedCount||0)>=2))return
   const run=()=>{
     state.idle=null
-    if(studyNavigationScope(runtime.data)!==state.scope||state.desired||state.inflight||state.prefetch||runtime.sliderGesture||!runtime.root.isConnected)return
+    if(runtime.mapHandoffUntil>Date.now()||runtime.quickDialog?.open)return
+    if(studyNavigationScope(runtime.data)!==state.scope||state.desired||state.inflight||state.prefetch||runtime.sliderGesture||runtime.sheetVersionPopover||!runtime.root.isConnected)return
     const stack=runtime.data.stack,raw=runtime.data.reference?studyNavigationReadingAnchor(runtime):String(stack.active_raw_unit_id||'');if(state.prefetchAnchor!==raw){state.prefetchAnchor=raw;state.requested.clear()}
     const chapters=arr(stack.chapters).filter(row=>row.readable!==false),index=Math.max(0,chapters.findIndex(row=>String(row.raw_unit_id)===raw)),targets=[]
     const add=(layer,id,anchor='')=>{const key=studyNavigationKey(layer,id,anchor);const plan=studyNavigationPlan(state,{key,layer,id}),ready=layer==='ROUTE'?state.routes.has(key):plan&&arr(plan.care_path_keys).every(key=>state.units.has(key))&&(!plan.chapter_key||state.chapters.has(plan.chapter_key));if(!state.requested.has(key)&&!ready&&!state.cache.has(key)&&!targets.some(row=>row.key===key))targets.push({layer,id:String(id),raw_unit_id:anchor,key})}
@@ -444,6 +764,8 @@ function reuseStudyDeskRender(runtime,component,signature){
   // controls, observers, menus, selection, media and the current DOM in place.
   const pendingRender=runtime.pendingSlider||runtime.pendingLayer||runtime.root.getAttribute?.('aria-busy')==='true'
   if(!cleanup||runtime.renderSignature!==signature||(pendingRender&&!runtime.navigation?.desired))return null
+  const bookmarksChanged=JSON.stringify(runtime.data?.bookmarks)!==JSON.stringify(data.bookmarks)
+  const favouritesChanged=JSON.stringify([runtime.data?.favourite_axiom_ids,runtime.data?.corpus_axiom_bookmarks])!==JSON.stringify([data.favourite_axiom_ids,data.corpus_axiom_bookmarks])
   const refreshedOutline=refreshStudyDeskOutlineContext(runtime,data)
   runtime.api=studyNavigationAPI(runtime,component)
   runtime.data=data
@@ -456,6 +778,8 @@ function reuseStudyDeskRender(runtime,component,signature){
     }
   }
   if(data.mode==="library"){runtime.syncLibrarySelection?.(data);runtime.paintLibrarySelection?.()}
+  else if(bookmarksChanged)paintStudyDeskBookmarks(runtime)
+  else if(favouritesChanged)paintAxiomBookmarkButtons(runtime)
   restoreStudyDeskServerSelection(runtime,data)
   runtime.paintSelection()
   return ownStudyDeskCleanup(runtime,cleanup)
@@ -482,8 +806,1518 @@ function mcLevelColor(value){
   const channel=offset=>{let hue=(h+offset+1)%1;const value=hue<1/6?m1+(m2-m1)*hue*6:hue<.5?m2:hue<2/3?m1+(m2-m1)*(2/3-hue)*6:m1;return Math.round(value*255).toString(16).padStart(2,'0')};
   return '#'+channel(1/3)+channel(0)+channel(-1/3)
 }
+function corpusStageColor(layer, identity){
+  if(layer==='CL')return '#36785c';
+  if(layer!=='MC')return null;
+  const level=mcLevel(identity)||Number(identity?.macro_level)||Number(identity?.lane?.split(':')[1]);
+  return level>1?'#86599a':'#804666';
+}
 
-const layerColor = (layer,identity=null) => String(layer||"").toUpperCase()==="MC"?mcLevelColor(identity):({...LAYER_COLORS,SOURCE:"#8a431d",PASSAGE:"#8a431d",TRACE:"#3d3d3d"})[String(layer||"").toUpperCase()] || "#333"
+const attachNormalBookMap = (()=>{const mountSavedLibraryMap = (() => {
+const e = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+};
+const layers = {WB:'Book', CL:'Cluster', MC:'Meta-cluster', CB:'Corpus', LIB:'Library'};
+const date = year => String(year ?? '').replace('-', '−');
+const fold = text => text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
+
+function mountLibraryMap(model, events, host) {
+  const q = id => host.querySelector('#'+id);
+  const tree = host.querySelector('.tree'), scroll = host.querySelector('.map-scroll');
+  const wires=new Map();
+  for(const emphasis of ['',' below',' context',' lit'])for(const shelf of ['',' shelf']){
+    const cls='wire'+emphasis+shelf;
+    const edge=document.createElementNS('http://www.w3.org/2000/svg','path');
+    edge.setAttribute('class',cls);tree.querySelector('svg').append(edge);wires.set(cls,edge);
+  }
+  const lanes = host.querySelector('.lanes');
+  function tone(kind, lane, unit){
+    const pigment=events.stageColor?.(kind,{lane,unit_id:unit});
+    // Lift the sheet pigment so fine rings and lettering read against the dark rail.
+    return pigment?'color-mix(in srgb,'+pigment+' 63%,#fff5ed)':'var(--'+kind.toLowerCase()+')';
+  }
+  const reading=host.hasAttribute('data-reading-map');
+  const allColumns = model.columns || ['CL','MC','CB','LIB'].map(kind => ({id:kind,kind,label:kind}));
+  const columns=allColumns.filter(col=>!reading||col.kind!=='LIB');
+  const rail=reading&&columns.at(-1)?.kind==='CB';
+  host.toggleAttribute('data-corpus-bus',rail);
+  if(rail){
+    for(const cls of ['wire to-corpus','wire below to-corpus','wire context to-corpus','wire lit to-corpus','corpus-line','corpus-joins']){
+      const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+      path.setAttribute('class',cls);tree.querySelector('svg').append(path);wires.set(cls,path);
+    }
+  }
+  host.style.setProperty('--branch-lanes',String(columns.filter(c=>c.kind!=='CB').length));
+  host.style.setProperty('--lane-count', String(columns.length));
+  lanes.replaceChildren(e('span','',model.inputLabel || 'WB · Books'),...columns.map(column => {
+    const abbr = e('abbr','',column.label);
+    abbr.dataset.lane=column.id; abbr.title=column.title || layers[column.kind];
+    abbr.style.color=tone(column.kind,column.id); return abbr;
+  }));
+  const nodes = new Map(model.nodes.map(n => [n.id,n]));
+  const books = model.books.map(id => nodes.get(id));
+  const periods=reading?corpusWorkPeriods(books):null;
+  const groups = model.nodes.filter(n => n.kind !== 'WB' && (!reading||n.kind!=='LIB'));
+  const pathFor = book => [book,...book.path.map(id => nodes.get(id))];
+  const under = node => books.filter(b => b.id === node.id || b.path.includes(node.id));
+  let routeScopes=new Set(),contextScopes=new Set(),routeEdges=null,followingBook=false;
+  let book = books[0], selected = book, filter = '', frame = 0, lastTrigger, revealId;
+  let rowEls = new Map(), jointEls = new Map(), centreReveal=false;
+  let railBook = '', railIds = [], railHeight = 0;
+  let members=[book];
+  const visible = () => books.filter(b => fold(b.title+' '+b.author+' '+b.year).includes(fold(filter)));
+  const state = () => ({book,selected,path:pathFor(book),members});
+  const descendants = () => {
+    const active=new Set([selected.id]);
+    const descend=node=>(node.children || []).forEach(id=>{
+      if(!active.has(id)){active.add(id);descend(nodes.get(id));}
+    });
+    descend(selected);
+    return active;
+  };
+  const highlighted = () => {
+    if(routeScopes.size||contextScopes.size)return new Set([...contextScopes,...routeScopes]);
+    if(followingBook)return new Set([book.id,...book.path]);
+    const active=descendants();
+    // Follow only downstream links from the selected node. Shared book inputs
+    // can feed another branch without making that branch part of this selection.
+    const parents=new Set([selected.id]);
+    for(const group of groups)if(group.children.some(id=>parents.has(id))){parents.add(group.id);active.add(group.id);}
+    return active;
+  };
+  function select(id, keepBook = false, notify = true) {
+    const node = nodes.get(id);
+    if (!node) return;
+    const candidates = under(node);
+    if (!keepBook || !candidates.includes(book)) {
+      book = node.kind === 'WB' ? node : candidates.find(b => rowEls.has(b.id)) || candidates[0] || book;
+    }
+    if(notify){routeScopes.clear();contextScopes.clear();routeEdges=null;followingBook=false;}
+    selected = node;members=candidates;
+    update();
+    if(notify)events.select(state());
+  }
+  function button(node, cls) {
+    const el = e('button',cls);
+    el.type = 'button';
+    el.dataset.node = node.id;
+    el.dataset.kind = node.kind;
+    el.setAttribute('aria-label', (node.kind === 'WB' ? [node.title,node.author,date(node.year)].filter(Boolean).join(', ') : [periods?.get(node.id)?.label,node.sheet?.title||node.title].filter(Boolean).join(' · ')));
+    if(node.kind==='WB'&&!node.work)el.setAttribute('aria-label',el.getAttribute('aria-label')+', saved edition');
+    if(!reading)el.title = el.getAttribute('aria-label');
+    el.onclick = () => { lastTrigger = el; select(node.id,true); };
+    return el;
+  }
+  function rebuild() {
+    const rows = document.createDocumentFragment(), list = visible();
+    let prev, previousShelfLabel;
+    rowEls = new Map(); jointEls = new Map();
+    for (const b of list) {
+      const group = b.path[0];
+      const shelf = group === 'library', shelfLabel = b.shelfLabel || 'On the shelf · Outside this corpus';
+      if (shelf && previousShelfLabel !== shelfLabel) {
+        rows.append(e('h3','shelf-heading',shelfLabel));
+      }
+      previousShelfLabel = shelf ? shelfLabel : null;
+      const row = e('div','map-row'+(shelf?' shelf-book':'')+(prev && prev !== group && !shelf?' group-start':''));
+      const el = button(b,'book'), by = e('span','by',b.shortAuthor || (b.work?'':'Saved edition'));
+      if(b.year!=null)by.append(e('span','phone-date',(by.textContent?' · ':'')+date(b.year)));
+      el.append(e('span','book-title',b.title),by);
+      if(reading)el.append(e('time','map-book-date',b.year<0?Math.abs(b.year)+' BCE':date(b.year)));
+      const year = e('span','year',b.yearBasis === 'undated' ? '—' : date(b.year));
+      if (b.yearBasis === 'undated') year.title = 'Work and edition dates unrecorded';
+      if (b.yearBasis === 'publication_year') year.title = 'Edition year used for ordering';
+      if (!reading && year.title) el.title += ' · '+year.title;
+      row.append(year,el); rows.append(row);
+      rowEls.set(b.id,row); prev=group;
+    }
+    q('rows').replaceChildren(rows);
+    const joints=document.createDocumentFragment();
+    for(const n of groups.filter(g => list.some(b => b.path.includes(g.id)))) {
+      const el=button(n,'joint'), face=e('i');
+      el.style.setProperty('--tone',tone(n.kind,n.lane,n.unit||n.id));
+      face.append(e('b','',n.kind === 'LIB' ? '' : n.number)); el.append(face);
+      if(reading){
+        if(rail&&n.kind==='CB')el.classList.add('corpus-bus');
+        else{
+          const inscription=e('span','map-inscription');
+          inscription.append(e('span','',periods.get(n.id)?.label||n.short),e('small','',n.sheet?.title||n.title));
+          el.append(inscription);
+          if(n.children.length>1)el.append(e('span','period-fork'));
+        }
+      }
+      if(n.kind==='CB')el.append(e('span','corpus-name',periods?.get(n.id)?.label||n.title));
+      joints.append(el); jointEls.set(n.id,el);
+    }
+    q('joints').replaceChildren(joints); q('empty').hidden=Boolean(list.length);
+    update();
+  }
+  function schedule(){if(!frame)frame=requestAnimationFrame(draw);}
+  function draw() {
+    frame=0;
+    const bounds=tree.getBoundingClientRect();
+    if(!bounds.width) return;
+    const coords=new Map(), active=highlighted(), beneath=routeScopes.size||followingBook?new Set():descendants();
+    const paths=new Map([...wires.keys()].map(cls=>[cls,[]]));
+    for (const [id,row] of rowEls) {
+      const r=row.querySelector('.book').getBoundingClientRect();
+      coords.set(id,{x:r.right-bounds.left,y:r.top+r.height/2-bounds.top});
+    }
+    const headers=[...lanes.querySelectorAll('abbr')];
+    const xs=Object.fromEntries(headers.map(h=>{const r=h.getBoundingClientRect();return [h.dataset.lane,r.left+r.width/2-bounds.left];}));
+    for (const n of groups) {
+      const el=jointEls.get(n.id); if(!el)continue;
+      const children=n.children.map(id=>coords.get(id)).filter(Boolean);
+      if(!children.length)continue;
+      // Shelf books reach the Library directly. Align its terminal with the corpus.
+      const corpora=n.kind==='LIB'?n.children.filter(id=>nodes.get(id).kind==='CB').map(id=>coords.get(id)).filter(Boolean):[];
+      const span=corpora.length?corpora:children;
+      const ys=span.map(p=>p.y).sort((a,b)=>a-b), mid=Math.floor(ys.length/2);
+      const y=ys.length%2?ys[mid]:(ys[mid-1]+ys[mid])/2;
+      coords.set(n.id,{x:xs[n.lane || n.kind],y});
+    }
+    // Compute every median in the unshifted tree before framing the rail.
+    // Wires and buttons then consume precisely the same projected positions.
+    const bookPoint=coords.get(railBook), offsets=new Map();
+    if(bookPoint&&events.railLaneOffset){
+      for(const id of railIds){
+        const node=nodes.get(id), point=coords.get(id);
+        if(point && node.kind!=='CB')offsets.set(node.lane || node.kind,events.railLaneOffset(point.y,bookPoint.y,railHeight));
+      }
+    }
+    for(const n of groups){
+      const point=coords.get(n.id);
+      if(point)point.y+=offsets.get(n.lane || n.kind)||0;
+    }
+    for(const n of groups){
+      const el=jointEls.get(n.id),point=coords.get(n.id);
+      if(!el||!point)continue;
+      const {x,y}=point, bus=rail && n.kind==='CB';
+      const children=n.children.map(id=>coords.get(id)).filter(Boolean);
+      el.style.left=x+'px';el.style.top=(bus?bounds.height/2:y)+'px';
+      if(bus){
+        el.style.height=bounds.height+'px';
+        paths.get('corpus-line').push(`M${x} 0V${bounds.height}`);
+        for(const p of children)paths.get('corpus-joins').push(`M${x} ${p.y}h0`);
+      }else if(reading && children.length>1){
+        let low=Infinity,high=-Infinity;
+        for(const child of children){low=Math.min(low,child.y);high=Math.max(high,child.y);}
+        el.style.setProperty('--fork-top',(low-y)+'px');
+        el.style.setProperty('--fork-height',(high-low)+'px');
+      }
+      for(const id of n.children) {
+        const p=coords.get(id);if(!p)continue;
+        const d=y-p.y, dir=Math.sign(d),r=Math.min(8,Math.abs(d),Math.max(0,(x-p.x)/2));
+        const lit=active.has(id)&&active.has(n.id);
+        const below=beneath.has(id)&&beneath.has(n.id);
+        const context=lit&&contextScopes.size&&(routeEdges?!routeEdges.has(id+'|'+n.id):!(routeScopes.has(id)&&routeScopes.has(n.id)));
+        const cls='wire'+(context?' context':lit?(below?' below':' lit'):'')+(bus?' to-corpus':n.kind==='LIB'&&nodes.get(id).kind==='WB'?' shelf':'');
+        paths.get(cls).push(bus?`M${p.x} ${p.y}H${x}`:r?`M${p.x} ${p.y}H${x-r}Q${x} ${p.y} ${x} ${p.y+dir*r}V${y}`:`M${p.x} ${p.y}H${x}V${y}`);
+      }
+    }
+    for(const [cls,segments] of paths){
+      const shape=segments.join(''),edge=wires.get(cls);
+      if(edge.getAttribute('d')!==shape)edge.setAttribute('d',shape);
+    }
+    if(revealId && scroll.clientHeight){
+      const target=jointEls.get(revealId)||rowEls.get(revealId);
+      if(target){
+        const rect=target.getBoundingClientRect(), viewport=scroll.getBoundingClientRect();
+        if(centreReveal || rect.top<viewport.top+lanes.offsetHeight || rect.bottom>viewport.bottom)
+          scroll.scrollTop+=(rect.top+rect.bottom-viewport.top-viewport.bottom)/2;
+      }
+      revealId=null;
+    }
+    events.draw?.(state());
+  }
+  const ticksByBook=new Map(),time=q('time'),yearOutput=e('output','');
+  time.hidden=model.minYear==null;
+  if(!time.hidden){
+    const head=e('div','time-head'),ticks=e('div','ticks');
+    head.append(e('span','','Works in time · '+date(model.minYear)+' to '+date(model.maxYear)),yearOutput);
+    for(const b of books.filter(b=>b.year!=null)){
+      const tick=e('i');
+      tick.style.left=100*(b.year-model.minYear)/Math.max(1,model.maxYear-model.minYear)+'%';
+      ticksByBook.set(b.id,tick);ticks.append(tick);
+    }
+    time.replaceChildren(head,ticks);
+  }
+  function update(){
+    const active=highlighted();
+    for(const [id,row] of rowEls){row.classList.toggle('selected',id===selected.id);row.classList.toggle('in-path',active.has(id));row.querySelector('button').setAttribute('aria-pressed',String(id===selected.id));}
+    for(const [id,el] of jointEls){el.classList.toggle('selected',id===selected.id);el.classList.toggle('in-path',active.has(id));el.setAttribute('aria-pressed',String(id===selected.id));}
+    for(const [id,row] of rowEls)row.classList.toggle('on-route',routeScopes.has(id));
+    for(const [id,el] of jointEls)el.classList.toggle('on-route',routeScopes.has(id));
+    host.dataset.selected=selected.id;
+    q('read').setAttribute('aria-label','Read '+selected.title);
+    const source=q('source'), multi=selected.kind!=='WB';
+    source.textContent=selected.kind==='LIB'&&events.library?'Library':multi?'Sources':'Source';
+    source.setAttribute('aria-label',selected.kind==='LIB'&&events.library?'Open the Library':(multi?'Source books for ':'Read the source of ')+selected.title);
+    source.disabled=!multi&&!book.work;
+    yearOutput.textContent=date(book.year);
+    for(const [id,tick] of ticksByBook)tick.classList.toggle('current',active.has(id));
+    schedule();
+  }
+  const box=q('map-search'), trigger=q('search-map'), input=box.querySelector('input');
+  function search(value){
+    input.value=value; filter=value.trim(); scroll.scrollTop=0; rebuild();
+    tree.hidden=!rowEls.size;
+    events.filter?.(value);
+  }
+  function showSearch(open){
+    box.hidden=!open; trigger.setAttribute('aria-expanded',String(open));
+    (open?input:trigger).focus();
+  }
+  input.oninput=()=>search(input.value);
+  trigger.onclick=()=>showSearch(true);
+  q('close-search').onclick=()=>{search('');showSearch(false);};
+  q('clear').onclick=()=>{search('');showSearch(true);};
+  input.onkeydown=event=>{
+    if(event.key==='Escape'){event.stopPropagation();search('');showSearch(false);}
+    if(event.key==='Enter'&&visible().length){select(visible()[0].id);showSearch(false);rowEls.get(book.id)?.querySelector('button').focus();}
+  };
+  q('read').onclick=()=>events.read(state());
+  q('source').onclick=()=>events.source(state());
+  const observer=new ResizeObserver(schedule);
+  observer.observe(tree);
+  let destroyed=false;
+  document.fonts?.ready.then(()=>{if(!destroyed)schedule();});
+  rebuild();
+  return {state,select,search,redraw:schedule,reveal(id,centre=false){revealId=id;centreReveal=centre;schedule();},
+    frameBranch(id,ids,height){
+      if(id===railBook&&height===railHeight&&ids.length===railIds.length&&ids.every((key,i)=>key===railIds[i]))return;
+      railBook=id;railIds=ids;railHeight=height;schedule();
+    },
+    mark(scopes,context=[],edges=null){
+      const next=new Set(scopes.filter(id=>nodes.has(id)));
+      const branch=new Set(context.filter(id=>nodes.has(id)));
+      if(edges===routeEdges && next.size===routeScopes.size && [...next].every(id=>routeScopes.has(id)) &&
+         branch.size===contextScopes.size && [...branch].every(id=>contextScopes.has(id)))return;
+      routeScopes=next;contextScopes=branch;routeEdges=edges;update();
+    },
+    sync(id,bookId){
+      followingBook=nodes.get(bookId)?.kind==='WB';
+      if(followingBook)book=nodes.get(bookId);
+      select(id,true,false);
+    },
+    restoreFocus(){
+      const el=lastTrigger?.isConnected&&lastTrigger.offsetWidth?lastTrigger:rowEls.get(book.id)?.querySelector('button');
+      el?.focus({preventScroll:true});
+    },
+    destroy(){destroyed=true;observer.disconnect();cancelAnimationFrame(frame);}
+  };
+}
+
+return mountLibraryMap;
+})();
+const CORPUS_MAP_SURFACE = "<style>.map-pane {\n  --ink:#f2ece0; --muted:#b2ab9d; --line:#443c30; --gold:#dfb661;\n  --wb:#e6a17f; --cl:#76cbbb; --mc:#b79bde; --cb:#e6b25f; --lib:#fff0c7;\n  --serif:Georgia,\"Times New Roman\",serif; --sans:-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif; --mono:ui-monospace,SFMono-Regular,Menlo,monospace;\n  position:relative; display:flex; flex-direction:column; height:100%; min-height:0; min-width:0;\n  color:var(--ink); background:radial-gradient(ellipse at 94% 50%,#292217 0,transparent 45%),#141310;\n  border:1px solid #403a2f; border-radius:9px; overflow:hidden; font:14px var(--sans);\n  --gutter:36px; --track:clamp(33px,9.9%,57px); --tool:32px;\n}\n.map-pane *, .map-pane {box-sizing:border-box}\n.map-pane [hidden]{display:none!important}\n.map-pane button,.map-pane input{font:inherit;color:inherit}\n.map-pane button{cursor:pointer;background:none;border:none}\n.map-pane button:focus-visible,.map-pane input:focus-visible,.map-scroll:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}\n.map-scroll{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#534b3c transparent;padding:0 8px 0 10px}\n.lanes,.tree {min-width:calc(104px + var(--lane-count,4)*var(--track))}\n.lanes {position:sticky;top:0;z-index:3;flex:none;display:grid;grid-template-columns:minmax(0,1fr) repeat(var(--lane-count,4),var(--track));align-items:center;height:34px;background:#151410f5;font:10px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--wb)}\n.lanes span{padding-left:var(--gutter)}.lanes abbr{text-align:center;text-decoration:none}\n.tree{position:relative;display:flex;flex:1 0 auto;padding:4px 0 8px}\n.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}\n.wire{fill:none;stroke:#655a48;opacity:.72;stroke-width:1.05}.wire.shelf{stroke-dasharray:3 3}.wire.lit{stroke:var(--gold);opacity:1;stroke-width:1.8}\n#rows{position:relative;display:flex;flex-direction:column;justify-content:space-around;width:calc(100% - var(--lane-count,4)*var(--track));gap:3px}\n.map-row{position:relative;display:flex;align-items:center;gap:0;min-width:0;min-height:25px}\n.map-row.group-start{margin-top:clamp(6px,1vh,14px)}\n.year{flex:0 0 var(--gutter);padding-right:5px;text-align:right;font:10px var(--mono);color:#aea393}\n.map-pane .book{position:relative;display:flex;align-items:center;gap:8px;flex:1;min-width:0;min-height:25px;text-align:left;background:#29241e;color:#ded4c6;border:1px solid transparent;border-radius:4px;padding:4px 6px 4px 11px}\n.book:before{content:\"\";position:absolute;left:5px;inset-block:5px;width:2px;background:#746655;border-radius:3px}\n.book-title{flex:1;min-width:0;font:15px/1.15 var(--serif);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.by{font:10px var(--sans);max-width:38%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#c0b5a4}.phone-date{display:none}\n.map-pane .shelf-book .book{background:#181613;border-color:#433b31}\n.map-pane .book:hover{background:#343029}.map-pane .map-row.selected .book{color:#fae8d4;background:#68412c;border-color:#775338}.map-row.selected .book:before{background:var(--wb)}.map-row.selected .year{color:#dbc19c}\n.shelf-heading{font:10px/1.4 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:#b7ad9a;margin:10px 0 3px var(--gutter)}\n.map-pane .joint{position:absolute;width:var(--track);max-width:44px;height:44px;transform:translate(-50%,-50%);padding:0;display:grid;place-items:center;color:var(--tone);z-index:1}\n.joint i{display:grid;place-items:center;min-width:22px;height:22px;padding:0 3px;border:1px solid var(--tone);background:#1c1c18;border-radius:50%;font:600 11px var(--mono);opacity:.76}\n.joint i b{font:inherit}.joint.in-path i,.joint:hover i{opacity:1}.joint.selected i{background:color-mix(in srgb,var(--tone) 15%,#1c1c18)}\n.joint[data-kind=CB] i{border-radius:2px;transform:rotate(45deg);min-width:19px;height:19px;color:#f6e5bb;background:#785c31;border-color:#bd934f}.joint[data-kind=CB] i b{transform:rotate(-45deg)}\n.joint[data-kind=LIB] i{background:var(--lib);min-width:15px;height:15px;box-shadow:0 0 0 3px #54492f}\n.corpus-name{position:absolute;right:calc(50% + 15px);white-space:nowrap;color:var(--cb);font:italic 13px var(--serif);max-width:calc(var(--track) * 1.8);overflow:hidden;text-overflow:ellipsis;text-shadow:0 0 5px #16130f;pointer-events:none}\n.map-tools,#map-search{display:flex;align-items:center;gap:4px;flex:none;border-top:1px solid #302c23;background:#181611;padding:2px 8px max(2px,env(safe-area-inset-bottom))}\n.map-tools button,#map-search button{min-height:var(--tool);min-width:var(--tool);padding:0 8px;color:#d7c296;font:600 12px var(--sans);border-radius:5px}\n.map-tools button:hover,#map-search button:hover{background:#30291f}.map-tools button:disabled{opacity:.45;cursor:default}.map-tools #read{display:none}\n.map-tools #search-map{margin-left:auto}.time{min-width:0;flex:1;font:9px/1.2 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:#b4a993;margin-right:10px}\n.ticks{height:6px;border-bottom:1px solid #554c3c;position:relative;margin-top:2px}.ticks i{position:absolute;bottom:0;width:2px;height:3px;background:#7a705e}.ticks i.current{height:6px;background:var(--gold)}\n.glass{display:inline-block;width:12px;height:12px;border:1.5px solid currentColor;border-radius:100%;position:relative;vertical-align:2px}.glass:after{content:\"\";position:absolute;width:6px;height:1.5px;background:currentColor;transform:rotate(45deg);left:8px;top:9px}\n#map-search{position:absolute;inset:auto 0 0;z-index:4}#map-search input{flex:1;min-width:0;height:var(--tool);background:transparent;border:0;color:var(--ink);padding:0 7px}.map-scroll #empty{margin:18px 6px;color:var(--muted)}#empty button{color:var(--gold);text-decoration:underline}\n/* Keep neighbouring volumes together, with a larger interval between families. */\n@media(min-width:761px){\n  .tree{padding-block:10px 16px}\n  #rows{justify-content:flex-start;gap:4px}\n  .map-row.group-start{margin-top:clamp(12px,2.8vh,28px)}\n  .map-row{flex:1 0 auto;max-height:36px}\n  .map-row,.map-pane .book{min-height:24px}\n  .book-title{font-size:15px;line-height:1.15}\n  .by{max-width:34%;font-size:10.5px}\n}\n.time-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px}\n.time-head output{color:var(--gold);font:inherit;font-variant-numeric:tabular-nums}\n.map-row.selected .by{color:#f0dfc8}\n.joint[data-kind=CB] i{color:#221b10;background:#bf8d3f;border-color:#cca357}\n.joint.in-path[data-kind=LIB] i{box-shadow:0 0 0 3px #655331,0 0 16px #ddb75c35}\n@media(max-width:760px){\n .map-pane{--gutter:0px;--track:44px;--tool:44px;border:0;border-radius:0}\n .map-scroll{padding:0 3px 0 13px}.lanes{height:33px}.year,.corpus-name{display:none}\n #rows{gap:3px}.map-pane .book{display:grid;grid-template-columns:minmax(0,1fr);min-height:44px;gap:2px;padding-block:5px}\n .book-title{font-size:16px;white-space:normal;overflow-wrap:anywhere}.by{font-size:11px;max-width:100%}.phone-date{display:inline}\n .map-tools #read{display:block}.map-tools #read,.map-tools #source{font-size:14px;padding-inline:15px}.time{font-size:8px}\n}\n.map-sources{max-width:min(90vw,360px);max-height:70dvh;padding:14px;border:1px solid #4a4033;border-radius:10px;background:#1e1b16;color:#efe8db;font:14px var(--sans)}\n.map-sources::backdrop{background:#08090980}.map-sources h2{margin:4px 0 12px;font:22px var(--serif)}.map-sources button{display:block;width:100%;text-align:left;min-height:44px;border-bottom:1px solid #3c352b}.map-sources button:first-child{float:right;width:auto}.map-sources button:hover{background:#30291f}\n\n.map-pane .on-route .book:before{background:var(--gold)}\n.map-pane .joint.on-route i{opacity:1;border-color:var(--gold);box-shadow:0 0 0 1px #cba45e38}\n\n@media(prefers-reduced-motion:no-preference){.book,.joint i{transition:background-color .14s,border-color .14s,color .14s}}\n.map-pane{--ch:#8fb0e0;--gold:#e6b655;background:radial-gradient(ellipse at 97% 54%,#292317 0,transparent 44%),#12110f;border:1px solid #6b5a36;border-radius:10px}\n.map-bar{height:38px;flex:none;display:flex;align-items:center;gap:7px;padding:0 10px;border-bottom:1px solid #3a3222;background:#141310}\n.map-window-controls,.layer-switch,.map-arrows{display:flex;align-items:center}\n.map-window-controls{gap:0;flex:none}\n.map-window-controls button{width:22px;height:32px;padding:0;position:relative;display:grid;place-items:center;color:#b49a64;font:11px var(--mono);isolation:isolate}\n.map-window-controls button:before{content:\"\";border:1px solid #8a7444;width:13px;height:13px;border-radius:50%;position:absolute;z-index:-1}\n.map-window-controls button:hover:before,.map-window-controls button:focus-visible:before{background:#403725}\n.size-glyph{display:block;width:5px;height:7px;border:1px solid currentColor;border-radius:1px}\n[data-map-size=large] .size-glyph{width:9px}.map-tag,.book-lanes{font:9.5px var(--mono);text-transform:uppercase;letter-spacing:.085em}\n.map-tag{color:#aaa08e}.map-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:italic 15px var(--serif)}\n.layer-switch{margin-left:auto;gap:7px;position:relative}.layer-switch:before{content:\"\";height:1px;position:absolute;inset:50% 8px auto;background:#695837}\n.layer-switch button{position:relative;border:1px solid #403728;background:#15130f;color:#b8b0a0;border-radius:15px;min-height:25px;padding:2px 9px;font:12px var(--sans)}\n.layer-switch button[aria-pressed=true]{border-color:#987b41;background:#282215;color:#f5e7c6}\n.layer-switch button:before{content:\"\";background:#b77550;display:inline-block;width:5px;height:9px;border-radius:1px;margin-right:5px}\n.layer-switch .corpus-chip:before{width:6px;height:6px;transform:rotate(45deg);background:#d4a253;border-radius:0}\n.layer-switch button:disabled{opacity:.4}\n.map-surface{flex:1;min-height:0;overflow:hidden;position:relative;margin:0 11px}\n.map-plane{position:absolute;inset:0 auto 0 0;display:flex;width:max-content;transform:translateX(var(--offset,0px))}\n@media(prefers-reduced-motion:no-preference){.map-plane{transition:transform .5s cubic-bezier(.2,.8,.2,1)}}\n.map-plane>.map-scroll{width:var(--right-half,390px);flex:none;padding:0;overflow-x:hidden;scrollbar-gutter:auto}\n.map-plane .lanes,.map-plane .tree{min-width:0}.map-plane .lanes,.book-lanes{height:26px}\n.map-plane .lanes{background:#131210f5}.map-pane .map-plane{--gutter:37px;--track:clamp(19px,9.2%,38px)}\n.map-plane #rows{justify-content:center;gap:4px}\n.map-plane .map-row,.map-pane .map-plane .book{min-height:20px}.map-plane .map-row{flex:none;height:20px;max-height:none}\n.map-pane .map-plane .book{padding:1px 6px 1px 11px;min-height:20px;display:flex;gap:5px;border-radius:3px}\n.map-plane .book-title{font-size:13.5px;white-space:nowrap}.map-plane .by{font-size:10px}\n.map-plane .map-row.group-start{margin-top:7px}.map-plane .tree{padding:9px 0}\n.map-plane .joint{width:var(--track);height:27px}.map-plane .joint i{min-width:19px;height:19px;font-size:10px}.map-plane .joint[data-kind=LIB] i{min-width:15px;height:15px}\n.map-plane .corpus-name{font-size:12px;max-width:70px}.wire{stroke:#514a3a}.wire.below{stroke:#8a7444;opacity:.9;stroke-width:1}\n.map-inside{position:relative;flex:none;width:var(--left-half,328px);min-height:0}\n.book-lanes{display:flex;align-items:center;position:relative;color:var(--wb);background:#131210}\n.inner-label{position:absolute;transform:translateX(-50%)}[data-kind=CH].inner-label{color:var(--ch)}[data-kind=CL].inner-label{color:var(--cl)}[data-kind=MC].inner-label{color:var(--mc)}\n.inner-scroll,.book-wires{position:absolute;inset:26px 0 0;width:100%;height:calc(100% - 26px)}\n.inner-scroll{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;z-index:1}\n.inner-body{position:relative}.book-wires{pointer-events:none;overflow:hidden}\n.map-book-status{position:absolute;top:42%;left:8%;right:8%;color:var(--muted);font:italic 14px var(--serif);z-index:2}.map-book-status:empty{display:none}.map-book-status button{margin-left:6px;color:var(--gold);text-decoration:underline}\n.section-spine,.book-joint{position:absolute;transform:translateY(-50%);white-space:nowrap}\n.map-pane .section-spine{font:11.5px/1.1 var(--serif);color:#c9bfae;background:#25211c;border:1px solid transparent;border-radius:2px;height:14px;padding:0 4px 0 8px;overflow:hidden;text-overflow:ellipsis;text-align:left}\n.section-spine:before{content:\"\";position:absolute;left:3px;inset-block:3px;width:1.5px;background:#817361}\n.map-pane .section-spine.selected,.map-pane .section-spine:hover{background:#5d402e;color:#f6e8d6;border-color:#88664a}\n.map-pane .book-joint{transform:translate(-50%,-50%);border:1px solid var(--tone);color:var(--tone);background:#191a18;border-radius:50%;width:17px;height:17px;padding:0;font:10px var(--mono)}\n.book-joint[data-kind=CH]{--tone:#67788f}.map-pane .book-joint[data-kind=CH]{width:6px;height:6px;background:var(--tone)}.book-joint[data-kind=CL]{--tone:var(--cl)}.book-joint[data-kind=MC]{--tone:var(--mc)}\n.map-pane .book-joint.selected{border-color:var(--gold);box-shadow:0 0 0 1px #ac884b55}\n.map-plane .year{position:relative;display:flex;justify-content:flex-end;align-items:center;height:100%;font-size:9px}\n.map-pane .hinge{position:relative;width:100%;height:100%;padding:0;z-index:1}\n.hinge:after{content:\"\";position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:8px;height:14px;background:linear-gradient(#dfb79a,#dfb79a) center 3px/5px 1px no-repeat,#865238;border-radius:2px}\n.year.connected:before{content:\"\";position:absolute;left:-2px;right:0;top:50%;height:1px;background:#8a7444}.year.gold:before{background:var(--gold);height:2px}\n.map-pane .map-tools{border:0;background:none;padding:2px 9px 5px}.map-pane .time{margin-right:4px}\n.rail-readout{padding:6px 10px 2px;min-width:0;flex:none}.rail-readout>small,.rail-readout>span{display:block;font:9px/1.4 var(--mono);color:#b8ab8f}.rail-readout>small{text-transform:uppercase;color:var(--wb)}\n.rail-readout>em{display:block;font:italic 16px/1.4 var(--serif);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}\n.rail-readout>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.map-arrows{gap:4px;margin-top:6px}.map-arrows button{flex:1;height:28px;padding:0;border:1px solid #685633;border-radius:5px;color:#f0d293;font-size:18px}.map-arrows button:disabled{opacity:.25}\n[data-map-size=small] .map-bar{padding-inline:4px;gap:3px}\n[data-map-size=small] .map-tag,[data-map-size=small] .map-title,[data-map-size=small] .lanes,[data-map-size=small] .book-lanes{display:none}\n[data-map-size=small] .layer-switch{gap:3px}[data-map-size=small] .layer-switch button{font-size:10px;padding:2px 5px}\n[data-map-size=small] .map-plane{--gutter:0px;--track:calc(76% / var(--lane-count,4))}\n[data-map-size=small] .lanes{display:grid;height:0;visibility:hidden}\n[data-map-size=small] .map-plane .tree{min-height:max-content}\n[data-map-size=small] .map-plane #rows{width:24%;gap:0;justify-content:center}\n[data-map-size=small] .map-plane .map-row{min-height:16px;height:16px}\n[data-map-size=small] .map-plane .map-row.group-start{margin-top:6px}\n[data-map-size=small] .map-plane .book{flex:0 0 16px;width:16px;min-height:6px;height:6px;padding:0;border-radius:2px;background:#544033}\n[data-map-size=small] .map-plane .book:after,[data-map-size=small] .book-joint:after{content:\"\";position:absolute;inset:-3px -2px}\n[data-map-size=small] .map-plane .selected .book{background:#ac7956}\n[data-map-size=small] :is(.book-title,.by,.book:before,.year,.corpus-name,.joint b,.shelf-heading){display:none}\n[data-map-size=small] .map-plane .joint{height:16px}\n[data-map-size=small] .map-plane .joint i{min-width:10px;width:10px;height:10px;padding:0}\n[data-map-size=small] .inner-scroll,[data-map-size=small] .book-wires{top:0;height:100%}\n[data-map-size=small] .section-spine{height:5px;max-width:17px;font-size:0;padding:0}\n[data-map-size=small] .book-joint{width:10px;height:10px;font-size:0}\n[data-map-size=small] .time-head{display:none}[data-map-size=small] .map-tools{gap:0;padding-inline:6px;flex-wrap:wrap}\n[data-map-size=small] .time{flex-basis:100%;margin-bottom:4px}\n[data-map-size=small] .map-tools button{min-height:28px;min-width:26px;padding:0 5px;font-size:11px}\n@media(max-width:760px){\n .map-pane{--tool:40px}.map-pane:not([data-map-size=small]) .map-plane .map-row{height:40px}.map-pane:not([data-map-size=small]) .map-plane .book{display:grid;gap:1px;height:38px}\n .map-plane .phone-date{display:none}.map-plane .by{max-width:100%}.map-plane .corpus-name{display:none}\n .map-pane:not([data-map-size=small]) .map-plane .book-title{font-size:14px}\n .map-pane:not([data-map-size=small]) .section-spine{height:21px;font-size:12px}\n}\n\n.map-pane .book-terminal{position:absolute;z-index:2;width:9px;height:14px;padding:0;transform:translate(-50%,-50%);border:1px solid #b88456;border-radius:2px;background:linear-gradient(#dcb298,#dcb298) center 2px/5px 1px no-repeat,#835636}\n\n[data-map-size=large] .map-surface{margin-inline:12px}\n\n.map-pane .book-joint.in-path[data-kind=CH]{background:var(--ch);border-color:var(--ch)}\n[data-map-size=small] .joint.in-path:is([data-kind=CL],[data-kind=MC]) i,[data-map-size=small] .book-joint.in-path{background:var(--tone)}\n\n[data-reading-map] .rail-readout,[data-reading-map] .map-tools button{display:none}\n[data-reading-map] .map-tools{padding:0 7px 4px}\n[data-reading-map] .map-tools .time{margin:0}\n[data-reading-map][data-map-size=small] .map-bar{height:33px;gap:2px;padding:0 3px}\n[data-reading-map][data-map-size=small] .map-window-controls button{width:16px}\n[data-reading-map][data-map-size=small] .map-surface{margin-inline:5px}\n[data-follow-track] .map-surface{mask-image:linear-gradient(to bottom,transparent,#000 6px,#000 calc(100% - 6px),transparent)}\n[data-follow-track] .map-plane{transition:none;--track:var(--map-step)}\n[data-follow-track] .map-plane #rows{width:var(--map-step)}\n[data-follow-track] .map-plane .book{margin-inline-start:12%}\n[data-follow-track] .section-spine{height:6px;max-width:none}\n[data-follow-track] .section-spine.current-source,[data-follow-track] .section-spine.selected{\n  border-color:#e1ae73;background:#bb8258\n}\n[data-follow-track] .section-spine.current-source:before{background:#ffe4b7}\n[data-follow-track] .book-joint.selected,[data-follow-track] .joint.selected i{outline:1px solid var(--gold);outline-offset:1px}\n[data-follow-track] .map-scroll .tree{padding-block:calc((var(--map-view-height,0px) - 16px) / 2)}\n[data-follow-track] .map-row:not(.book-join),[data-follow-track] .map-scroll .wire:not(.lit){opacity:var(--corpus-neighbors,1)}\n[data-follow-track] .book-join:before{\n  content:\"\";position:absolute;top:50%;left:0;width:13%;height:1.8px;transform:translateY(-50%);background:var(--gold)\n}\n[data-follow-track] .map-plane .book-join .book{background:#b98158;border-color:#d7a46d}\n\n/* The engraved circuit sits in front of the dark amber and its optical bevel. */\n.map-pane[data-reading-map]{\n  border:0;border-radius:0;isolation:isolate;\n  background:linear-gradient(108deg,#94541116,transparent 28%,#391f0b14 73%,#9e641018),rgba(32,22,13,.79);\n  -webkit-backdrop-filter:blur(2px) saturate(.72) sepia(.36);\n  backdrop-filter:blur(2px) saturate(.72) sepia(.36);\n  box-shadow:inset 1px 0 #e6c28a36,inset -1px 0 #64432888,2px 0 6px -3px #130d07a0;\n}\n[data-reading-map] .map-glass{position:absolute;inset:0;z-index:-1;pointer-events:none;overflow:hidden}\n.map-glass::before,.map-glass::after{\n  content:\"\";position:absolute;inset-block:-1px;width:4px;\n  background:linear-gradient(90deg,#482b127a 0%,#c69a5e30 27%,#f4deb54a 40%,#d8a15a16 62%,transparent);\n  backdrop-filter:url(#map-glass-optics);-webkit-backdrop-filter:blur(.65px);\n}\n.map-glass::after{right:0;transform:scaleX(-1)}\n[data-reading-map] .map-bar,[data-reading-map] .map-tools,[data-reading-map] .book-lanes,[data-reading-map] .map-plane .lanes{background:transparent;border:0}\n[data-reading-map] .wire.lit{stroke:#ecc276;filter:drop-shadow(0 0 1.3px #eab14e70)}\n[data-reading-map] .map-row.in-path .book,[data-reading-map] .book-joint.selected,[data-reading-map] .joint.selected i{box-shadow:0 0 3px #eab14e68}\n[data-reading-map] .map-node-tip{\n  position:absolute;z-index:8;pointer-events:none;max-width:min(27rem,calc(100% - 6px));\n  padding:4px 8px;border:1px solid #a7875266;border-radius:4px;background:#241d14f5;\n  color:#f7e9ce;font:12px/1.35 var(--sans);overflow-wrap:anywhere;box-shadow:0 2px 6px #0005;\n}\n[data-reading-map]:not([data-overview]) .map-plane{will-change:transform}\n[data-overview]{--overview-wb:var(--map-step)}\n.map-pane[data-overview]{background:radial-gradient(ellipse at 55% 35%,#2c2217,#1d1914 76%);backdrop-filter:none}\n[data-overview] .map-glass{display:none}\n[data-overview] .map-surface{margin:0 clamp(10px,2.5vw,46px) 4px}\n[data-overview] .map-plane{transition:none;--gutter:0px;--track:calc((100% - var(--overview-wb)) / var(--lane-count));}\n[data-overview] .map-scroll,[data-overview] .inner-scroll{overflow:hidden}\n[data-overview] .lanes,[data-overview] .book-lanes{height:24px;position:relative;color:#bd9f75;font:9px/1 var(--mono)}\n[data-overview] .lanes span,[data-overview] .source-label{font-size:0}\n[data-overview] .lanes span:after,[data-overview] .source-label:after{content:\"WB\";font-size:9px}\n[data-overview] .source-label:after{content:\"Source\"}\n[data-overview] .book-wires,[data-overview] .inner-scroll{top:24px;height:calc(100% - 24px)}\n[data-overview] .map-plane .tree{min-height:0;flex:1 1 0;padding-block:var(--overview-top,0px) 0}\n[data-overview] .map-plane #rows{width:var(--overview-wb);justify-content:flex-start;gap:0}\n.map-pane:is([data-overview],[data-follow-track]) .map-plane .map-row{height:var(--wb-pitch);min-height:0;max-height:none;flex:none;margin:0}\n.map-pane:is([data-overview],[data-follow-track]) .map-plane .map-row.group-start{margin-top:var(--wb-group-gap)}\n[data-overview] :is(.book-title,.by,.year,.corpus-name,.joint b,.shelf-heading){display:none}\n.map-pane[data-overview] .map-plane .book,.map-pane[data-overview] .section-spine{\n  margin:0;border:0;padding:0;border-radius:2px;min-height:0;min-width:0;font-size:0;background:transparent;box-shadow:none;\n}\n.map-pane[data-overview] .map-plane .book{flex:0 1 76%;height:100%;display:block}\n.map-pane[data-overview] .section-spine{height:min(18px,var(--section-pitch))}\n.map-pane[data-overview] :is(.section-spine,.book)::before{\n  content:\"\";display:block;position:absolute;inset:0;margin:auto;width:100%;height:clamp(1px,55%,7px);border-radius:3px;background:#8a674b;\n}\n.map-pane[data-overview] .shelf-book .book::before{background:transparent;border:1px solid #80664c;box-sizing:border-box}\n.map-pane[data-overview] :is(.map-row.selected .book,.current-source,.section-spine.selected)::before{background:#e3a56d;box-shadow:0 0 3px #dfaa6766}\n[data-overview] .map-plane .joint{width:20px;height:clamp(5px,1.2vh,14px)}\n[data-overview] .map-plane .joint i,[data-overview] .book-joint{width:clamp(3px,var(--wb-pitch),9px);min-width:0;height:clamp(3px,var(--wb-pitch),9px);padding:0;font-size:0}\n.map-pane[data-overview] .book-joint[data-kind=CH]{width:clamp(1px,calc(var(--section-pitch)*.65),6px);height:clamp(1px,calc(var(--section-pitch)*.65),6px)}\n[data-overview] .map-plane .joint[data-kind=LIB] i{min-width:7px;box-shadow:0 0 6px #e8c26b77}\n[data-overview] .book-joint.in-path,[data-overview] .joint.in-path i{background:var(--tone)}\n[data-overview] .book-join{z-index:1}\n@media(prefers-reduced-transparency:reduce),(forced-colors:active){\n .map-pane[data-reading-map]{background:#211c16;backdrop-filter:none}\n [data-reading-map] .map-glass{display:none}\n}\n\n[data-reading-map] .map-tools button:is(#read,#source,#search-map){display:none}\n[data-reading-map] :is(.map-scroll,.inner-scroll){overflow-anchor:none;scrollbar-width:none}\n[data-reading-map] :is(.map-scroll,.inner-scroll)::-webkit-scrollbar{display:none}\n@container ordinary-map (max-width:40px){\n  [data-reading-map]:not([data-mini]) .map-bar{padding:0;justify-content:center}\n  [data-reading-map]:not([data-mini]) .map-window-controls button{width:16px}\n  [data-reading-map]:not([data-mini]) .map-surface{margin-inline:2px}\n}\n@media(max-width:760px){[data-overview] .source-label:after{content:\"Src\"}}\n/* The pull stays at the desk edge when the map is put away. */\n.map-pane .map-drawer-pull{\n  position:absolute;z-index:7;inset:50% 0 auto auto;transform:translateY(-50%);\n  width:14px;height:48px;padding:0;border:1px solid #ab855d80;border-right:0;\n  border-radius:6px 0 0 6px;background:linear-gradient(90deg,#30261e,#493a2a);color:#d5b58a\n}\n.map-drawer-pull::before,.map-drawer-pull::after{content:\"\";position:absolute;inset:15px 5px;border-left:1px solid currentColor}\n.map-drawer-pull::after{inset:18px 8px;opacity:.55}\n.map-pane .map-drawer-pull:hover,.map-pane .map-drawer-pull:focus-visible{color:#ffdfad;background:#56432e}\n.map-pane[data-mini]{border:0;background:transparent;box-shadow:none;backdrop-filter:none}\n.map-pane[data-mini]>:not(.map-drawer-pull){display:none}\n.map-pane[data-mini] .map-drawer-pull{width:100%;height:100%;border:1px solid #987751;border-left:0;border-radius:0 7px 7px 0}\n.map-pane[data-drawer] .map-surface{\n  margin:0 17px 0 7px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none\n}\n[data-drawer] .map-surface::-webkit-scrollbar{display:none}\n[data-drawer] .map-plane{position:relative;inset:auto;height:var(--drawing-height,100%)}\n.map-pane[data-drawer] .map-scroll,.map-pane[data-drawer] .inner-scroll{overflow:visible}\n.map-pane[data-drawer] :is(.lanes,.book-lanes){position:sticky;top:0;z-index:3;background:#211b15}\n@container ordinary-map (max-width:340px){\n  .map-pane[data-drawer] .source-label::after{content:\"Src\"}\n  .map-pane[data-drawer] .map-tag{display:none}\n}\n[data-map-style=visor][data-map-size=small]:not([data-mini]) .map-window-controls button{width:24px;height:28px}\n[data-map-style=visor][data-map-size=small]:not([data-mini]) .map-bar{height:28px;min-height:28px}\n[data-map-style=visor][data-follow-track] .map-plane .book{min-height:3px;height:3px;width:62%;flex:0 0 62%}\n[data-map-style=visor][data-follow-track] .section-spine{height:3px}\n[data-map-style=visor][data-follow-track] :is(.book-joint,.joint i){width:5px;height:5px;min-width:5px;border-width:1px}\n[data-map-style=visor][data-follow-track] .map-plane .joint{height:3px}\n[data-map-style=visor][data-follow-track] .wire{stroke-width:.8px}\n[data-map-style=visor][data-follow-track] .wire.lit{stroke-width:1.5px}\n[data-map-style=visor][data-follow-track] .map-scroll .tree{padding-block:calc((var(--map-view-height) - 8px) / 2)}\n\n/* The last cluster branches enter the corpus rail at their own heights. */\n.map-inscription,.map-book-date,.period-fork{display:none}\n[data-corpus-bus]:is([data-follow-track],[data-overview]) .lanes{grid-template-columns:var(--map-step) repeat(var(--branch-lanes),var(--map-step)) minmax(0,1fr)}\n.map-pane[data-corpus-bus] .map-plane .corpus-bus{min-height:8px;max-width:12px;width:12px}\n.corpus-bus :is(i,.corpus-name){display:none}\n[data-corpus-bus] :is(.corpus-line,.corpus-joins){fill:none;stroke:var(--cb);stroke-linecap:round}\n[data-corpus-bus] .corpus-line{stroke-width:4px}\n[data-corpus-bus] .corpus-joins{stroke-width:7px}\n[data-corpus-bus] .wire.to-corpus{stroke:var(--cb)}\n[data-corpus-bus] .tree:has(.corpus-bus:is(:hover,:focus-visible)) .corpus-line{stroke-width:5px}\n.map-pane[data-overview] :is(.source-label,.lanes span){width:var(--map-step);text-align:center;padding:0}\n.map-pane[data-overview] .map-plane .book{\n  display:flex;flex:0 0 76%;margin-left:12%;align-items:center;gap:4px;height:100%;padding-left:5px;padding-right:3px;\n}\n.map-pane[data-overview] .book-join::before{content:\"\";position:absolute;left:0;top:50%;width:12%;height:1.8px;transform:translateY(-50%);background:var(--gold)}\n.map-pane[data-overview] .map-plane .book::before,.map-pane[data-overview] .section-spine::before{\n  left:0;right:auto;width:2px;height:65%;border-radius:.5px;background:#ac855d\n}\n.map-pane[data-overview] .map-plane .book-title,.map-pane[data-overview] .map-book-date{\n  display:block;font:clamp(2px,calc(var(--wb-pitch,6px)*.87),8px)/1 var(--mono);color:#e4ceb0\n}\n.map-pane[data-overview] .map-book-date{flex:none;color:#bca37d;font-size:clamp(2px,calc(var(--wb-pitch,6px)*.78),7px)}\n.map-pane[data-overview] .section-spine{\n  padding-left:5px;height:min(17px,var(--section-pitch));font:clamp(2px,calc(var(--section-pitch)*.76),9px)/1 var(--mono);color:#d4b794\n}\n[data-overview] .map-inscription{\n  position:absolute;display:block;left:50%;bottom:calc(50% + 3px);text-align:left;\n  width:max-content;max-width:calc(var(--right-half)*.16);pointer-events:none;\n  font:7px/1.15 var(--mono);color:#d2c2ab;font-variant-numeric:tabular-nums\n}\n[data-overview] .map-inscription span,[data-overview] .map-inscription small,[data-overview] .book-joint .map-inscription{\n  display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\n}\n[data-overview] .book-joint .map-inscription{max-width:calc(var(--map-step)*.77);font-size:min(8px,calc(var(--section-pitch)*.7))}\n[data-overview] .map-inscription small{font-size:.88em;color:#b49c75}\n[data-drawer] .joint .map-inscription{max-width:calc(var(--map-step) - 5px)}\n[data-drawer] .joint .map-inscription>span,[data-drawer] .book-joint .map-inscription{white-space:normal}\n[data-drawer] .map-title{white-space:normal;line-height:1.1;font-variant-numeric:lining-nums}\n[data-overview] .period-fork{\n  display:block;position:absolute;left:calc(50% - 5px);top:calc(50% + var(--fork-top));height:var(--fork-height);\n  width:3px;border:solid #c0a77a65;border-width:1px 0 1px 1px;pointer-events:none\n}\n[data-reading-map] .map-node-tip small,[data-reading-map] .map-node-tip em{display:block}\n[data-reading-map] .map-node-tip small{color:#ddbd84;font:9px/1.5 var(--mono)}\n[data-reading-map] .map-node-tip em{font:italic 13px/1.2 var(--serif)}\n[data-overview] .map-node-tip{padding:8px 12px;background:#261f16fa;box-shadow:0 4px 22px #0006,0 0 0 1px #b9986330}\n[data-overview] .map-node-tip em{font-size:clamp(16px,1.45vw,23px)}\n@media(prefers-reduced-motion:no-preference){\n [data-overview] .map-node-tip:not([hidden]){animation:map-lens-in .14s ease-out}\n @keyframes map-lens-in{from{opacity:.3;transform:translateY(2px) scale(.97)}to{opacity:1;transform:none}}\n}\n@container ordinary-map (max-width:140px){\n [data-overview] .map-inscription,[data-overview] .map-book-date,[data-overview] .book-title,[data-overview] .period-fork{display:none!important}\n [data-overview] .map-plane .lanes,.map-pane[data-overview] .book-lanes{font-size:4px}\n [data-overview] .map-plane .lanes span:after,[data-overview] .source-label:after{font-size:4px}\n .map-pane[data-overview] .map-surface{margin-inline:2px}\n .map-pane[data-overview] .section-spine{font-size:0;padding:0}\n .map-pane[data-overview] .map-plane .book{padding:0}\n .map-pane[data-overview] .map-plane .book::before,.map-pane[data-overview] .section-spine::before{width:85%}\n .map-pane[data-overview] :is(.joint i,.book-joint){width:3px;height:3px;min-width:0}\n}\n.corpus-end-stamp{display:none}\n[data-follow-track] .corpus-end-stamp{\n  display:block;position:absolute;bottom:3px;writing-mode:vertical-rl;pointer-events:none;\n  transform:translateX(2px);opacity:var(--end-exposure,0);font:7px/1 var(--mono);\n  letter-spacing:.12em;text-transform:uppercase;color:#e7c88e\n}\n.map-pane .map-titles{\n  display:flex;align-items:center;gap:7px;padding:4px 9px;border:1px solid #776549;\n  border-radius:4px;color:#d9c7a6;font:11px var(--sans)\n}\n.map-titles::before{content:\"\";width:6px;height:6px;border:1px solid #ab9368;border-radius:50%}\n.map-titles[aria-pressed=true]::before{background:#ecc27c;box-shadow:0 0 4px #e5b46288}\n[data-overview]:not([data-map-titles]) :is(.map-inscription,.map-book-date,.book-title,.period-fork){display:none!important}\n.map-pane[data-overview]:not([data-map-titles]) .section-spine{font-size:0}\n.map-pane[data-overview]:not([data-map-titles]) :is(.section-spine,.map-plane .book)::before{\n  inset-inline-start:auto;inset-inline-end:0;width:min(72%,38px);height:clamp(1px,58%,7px);border-radius:2px\n}\n.map-pane[data-overview]:not([data-map-titles]) .map-plane .book{flex-basis:min(62%,38px);padding:0}\n.map-pane[data-overview]:not([data-map-titles]) .map-plane .book::before{width:100%}\n.map-pane[data-overview] .book-join .book::before{background:#e3a56d}\n[data-reading-map]{--book-mark-width:16px;--mark-height:6px;--joint-size:10px;--chapter-size:6px}\n[data-map-style=visor]{--book-mark-width:62%;--mark-height:3px;--joint-size:5px;--chapter-size:5px}\n[data-reading-map] .inner-label{color:color-mix(in srgb,var(--tone) 63%,#fff5ed)}\n[data-reading-map] .source-label{color:color-mix(in srgb,var(--source) 63%,#fff5ed)}\n[data-reading-map] .lanes span{color:color-mix(in srgb,var(--wb) 63%,#fff5ed)}\n[data-reading-map] .book-joint{--node-ink:color-mix(in srgb,var(--tone) 63%,#fff5ed);border-color:var(--node-ink)}\n.map-pane[data-reading-map] .book-joint:is([data-kind=CH],.in-path){background:var(--node-ink);border-color:var(--node-ink)}\n.map-pane:is([data-follow-track],[data-drawer]) .book-joint,.map-pane:is([data-follow-track],[data-drawer]) .joint i{\n  min-width:0;width:var(--joint-size);height:var(--joint-size);font-size:0\n}\n.map-pane:is([data-follow-track],[data-drawer]) .book-joint[data-kind=CH]{width:var(--chapter-size);height:var(--chapter-size)}\n.map-pane:is([data-follow-track],[data-drawer]):not([data-map-titles]) .map-plane .book{\n  flex:0 0 var(--book-mark-width);margin-left:12%;padding:0;height:100%;min-height:0;\n  background:transparent;border:0;box-shadow:none\n}\n.map-pane:is([data-follow-track],[data-drawer]):not([data-map-titles]) .section-spine{\n  height:var(--mark-height);padding:0;border:0;background:transparent;box-shadow:none\n}\n.map-pane:is([data-follow-track],[data-drawer]):not([data-map-titles]) :is(.map-plane .book,.section-spine)::before{\n  content:\"\";display:block;position:absolute;inset:0;margin:auto;width:100%;height:var(--mark-height);\n  border-radius:2px;background:var(--mark-ink,var(--wb))\n}\n[data-reading-map] .section-spine{--mark-ink:var(--tone)}\n[data-reading-map] .book-join .book{--mark-ink:color-mix(in srgb,var(--wb) 70%,#fff5ed)}\n[data-reading-map] .section-spine:is(.current-source,.selected){--mark-ink:color-mix(in srgb,var(--tone) 70%,#fff5ed)}\n.map-pane[data-drawer][data-map-titles] .book::before{background:var(--wb)}\n.map-pane[data-drawer][data-map-titles] .section-spine::before{background:var(--tone)}\n.map-pane[data-compact-titles] .map-plane .book{display:grid;grid-template-columns:minmax(0,1fr);align-content:center;gap:0;padding-inline:4px 0}\n[data-compact-titles] .map-book-date{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}\n.map-pane[data-compact-titles][data-map-style=visor] .map-book-date{display:none}\n[data-route-map] .map-plane .wire:not(.lit){opacity:.32}\n[data-route-map] .map-plane .wire.context{stroke:#b89760;opacity:.78;stroke-dasharray:2 2}\n.map-pane[data-route-map][data-map-size=small] .map-surface{margin-inline:2px}\n.map-pane[data-route-map][data-map-size=small] .lanes{display:grid;visibility:visible}\n.map-pane[data-route-map][data-map-size=small] :is(.lanes,.book-lanes){height:9px;font-size:4px;letter-spacing:0}\n.map-pane[data-route-map][data-map-size=small] .book-lanes{display:block}\n.map-pane[data-route-map][data-map-size=small] :is(.source-label,.lanes span)::after{font-size:4px}\n.map-pane[data-route-map][data-map-size=small] :is(.book-wires,.inner-scroll){top:9px;height:calc(100% - 9px)}\n[data-route-map] .on-route:is(.book-joint,.section-spine),[data-route-map] .joint.on-route i,[data-route-map] .on-route .book::before{filter:drop-shadow(0 0 2px #ffe3aa);outline:1px solid #f4d9a8;outline-offset:1px}\n</style><section class=\"map-pane\" aria-label=\"Corpus map\">\n  <div class=\"map-scroll\" tabindex=\"0\" aria-label=\"Books and their branches\">\n    <div class=\"lanes\" aria-label=\"Map layers\"></div>\n    <div class=\"tree\"><svg class=\"wires\" aria-hidden=\"true\"></svg><div id=\"rows\"></div><div id=\"joints\"></div></div>\n    <p id=\"empty\" hidden>No matching books. <button type=\"button\" id=\"clear\">Clear search</button></p>\n  </div>\n  <div class=\"map-tools\">\n    <div class=\"time\" id=\"time\" aria-label=\"Works in time\"></div>\n    <button type=\"button\" id=\"search-map\" aria-label=\"Find a book or author\" aria-expanded=\"false\" aria-controls=\"map-search\"><span class=\"glass\" aria-hidden=\"true\"></span></button>\n    <button type=\"button\" id=\"read\">Read</button><button type=\"button\" id=\"source\">Source</button>\n  </div>\n  <div id=\"map-search\" hidden><input type=\"search\" aria-label=\"Filter map by book or author\" placeholder=\"Book or author\" autocomplete=\"off\"><button type=\"button\" id=\"close-search\" aria-label=\"Close search\">Done</button></div>\n</section>\n";
+// References come from the same registered edition that supplies the Source and CH sliders.
+function mapBookTree(stack, book, levelOf=CORPUS_BOOK_READER.mcLevel) {
+  const links=stack.map_links || {}, units=links.units || {}, nodes=new Map(), rows=[], columns=[];
+  const add=(id,kind,title,lane,number)=>{const n={id,kind,title,lane,number,children:[],parents:[]};nodes.set(id,n);return n;};
+  const connect=(parent,child)=>{
+    if(!parent || !child || parent===child || parent.children.includes(child.id))return;
+    parent.children.push(child.id);child.parents.push(parent.id);
+  };
+  for(const chapter of stack.chapters || []){
+    const n=add(chapter.raw_unit_id,'SOURCE',chapter.heading_title || chapter.title,'SOURCE',rows.length+1);
+    n.readable=chapter.readable!==false;rows.push(n);
+  }
+  for(const kind of ['CH','CL','MC']){
+    const counts=new Map();
+    for(const option of stack.sheet_options?.[kind] || []){
+      if(option.available===false)continue;
+      const level=kind==='MC'?levelOf(option):0;
+      const lane=level?'MC:'+level:kind;
+      counts.set(lane,(counts.get(lane)||0)+1);
+      const node=add(option.id,kind,option.identity?.title||option.title,lane,counts.get(lane));
+      node.rangeLabel=option.identity?.range_label;
+    }
+    for(const lane of [...counts.keys()].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})))
+      columns.push({id:lane,kind,label:counts.size>1?lane.replace(':',' '):kind});
+  }
+  const root=add(book.id,'WB',book.title,'WB',1);
+  for(const section of rows)connect(nodes.get(links.chapters?.[section.id]), section);
+  const order=new Map(['SOURCE',...columns.map(c=>c.id),'WB'].map((lane,i)=>[lane,i]));
+  // Some older books contain upward pointers or unavailable intermediate sheets.
+  // Walk past the latter, and accept only links toward a lower displayed level.
+  for(const n of nodes.values()){
+    if(n.kind==='SOURCE'||n.kind==='CH')continue;
+    const visited=new Set();
+    function visit(id){
+      if(visited.has(id))return;
+      visited.add(id);
+      const child=nodes.get(id);
+      if(child){if(order.get(child.lane)<order.get(n.lane))connect(n,child);}
+      else (units[id]||[]).forEach(visit);
+    }
+    (units[n===root?book.unit:n.id]||[]).forEach(visit);
+  }
+  // Keep CH sheets navigable even when their original source is unavailable.
+  for(const n of nodes.values())if(n.kind==='CH'&&!n.children.length)rows.push(n);
+  return {nodes,rows,columns,root};
+}
+function mapWalk(nodes,start,direction){
+  const seen=new Set(),queue=[start];
+  while(queue.length){
+    const id=queue.pop();
+    if(seen.has(id)||!nodes.has(id))continue;
+    seen.add(id);queue.push(...(nodes.get(id)[direction]||[]));
+  }
+  return seen;
+}
+function mapMiddle(points){
+  const sorted=points.slice().sort((a,b)=>a-b),i=Math.floor(sorted.length/2);
+  return sorted.length%2?sorted[i]:(sorted[i-1]+sorted[i])/2;
+}
+function mapWirePath(from,to){
+  const {x,y}=from,dx=to.x-x,dy=to.y-y,r=Math.min(6,Math.abs(dy),Math.abs(dx)/2);
+  return r?`M${x} ${y}H${to.x-r}Q${to.x} ${y} ${to.x} ${y+Math.sign(dy)*r}V${to.y}`:`M${x} ${y}H${to.x}V${to.y}`;
+}
+
+// Keep nearby bends at their natural height. For a distant branch, translate
+// its whole column by the same amount so sibling spacing and order survive.
+function railLaneOffset(anchor, book, height) {
+  if (!Number.isFinite(anchor)) return 0;
+  const distance = anchor - book, limit = height * .27;
+  return Math.max(-limit, Math.min(limit, distance)) - distance;
+}
+
+// One drawing. The corpus half stays mounted when the book half slides into view.
+function mountCorpusMapWindow(panel, model, api, settings, actions){
+  const make=(tag,cls,txt)=>{const el=document.createElement(tag);el.className=cls;if(txt!=null)el.textContent=txt;return el;};
+  const button=(cls,label,txt)=>{const b=make('button',cls,txt);b.type='button';b.title=label;b.setAttribute('aria-label',label);return b;};
+  if(!['mini','small','medium','large'].includes(settings.size))settings.size='medium';
+  if(!['book','corpus'].includes(settings.layer))settings.layer='corpus';
+  const phone=matchMedia('(max-width:760px)'), outer=new Map(model.nodes.map(n=>[n.id,n]));
+  const reading=Boolean(actions.readingBook);
+  if(settings.size==='mini'&&!actions.canDock)settings.size='small';
+  if(reading && settings.size==='medium')settings.size='large';
+  const periods=corpusWorkPeriods(model.books.map(id=>outer.get(id)));
+  const head=make('header','map-bar'),controls=make('div','map-window-controls');
+  const minimise=createPaneControl(document,'minimize','−'),size=createPaneControl(document,'size','');
+  size.append(make('i','size-glyph'));controls.append(minimise,size);
+  const title=make('em','map-title'),switcher=make('div','layer-switch');
+  switcher.setAttribute('role','group');switcher.setAttribute('aria-label','Map layer');
+  const bookChip=button('book-chip','Book layer','Book'), corpusChip=button('corpus-chip','Corpus layer','Corpus');
+  head.append(controls,make('span','map-tag','Map'),title);
+  const titles=button('map-titles','Show titles and dates','Titles');
+  if(reading){
+    titles.onclick=()=>{
+      settings.titles=!settings.titles;actions.setTitles?.(settings.titles);paintView();
+    };
+    head.append(titles);
+  }
+  if(!reading){switcher.append(bookChip,corpusChip);head.append(switcher);}
+  const corpus=panel.querySelector('.map-scroll'),surface=make('div','map-surface'),plane=make('div','map-plane');
+  const pull=button('map-drawer-pull','Close map drawer','');
+  if(reading){
+    surface.id='map-drawing';surface.setAttribute('aria-label','Library map layers');
+    pull.setAttribute('aria-controls',surface.id);panel.append(pull);
+  }
+  const inside=make('div','map-inside'),labels=make('div','book-lanes'),inner=make('div','inner-scroll'),body=make('div','inner-body');
+  inner.tabIndex=0;inner.setAttribute('aria-label','Sections and branches of the open book');
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('class','book-wires');svg.setAttribute('aria-hidden','true');
+  const wires=['wire','wire below','wire context','wire lit'].map(cls=>{
+    const path=document.createElementNS(svg.namespaceURI,'path');
+    path.setAttribute('class',cls);svg.append(path);return path;
+  });
+  const status=make('div','map-book-status');status.setAttribute('role','status');
+  const terminal=button('book-terminal','Whole book','');
+  terminal.hidden=true;
+  terminal.onclick=()=>go(currentBook);
+  inner.append(body);inside.append(labels,inner,svg,status,terminal);corpus.before(head,surface);plane.append(inside,corpus);surface.append(plane);
+  const endStamp=make('span','corpus-end-stamp','Corpus');endStamp.setAttribute('aria-hidden','true');surface.append(endStamp);
+  const readout=make('div','rail-readout'),kind=make('small',''),name=make('em',''),trail=make('span',''),arrows=make('div','map-arrows');
+  const steps=['Down a scale','Previous at this scale','Next at this scale','Up a scale'].map((label,i)=>button('',label,['‹','⌃','⌄','›'][i]));
+  arrows.append(...steps);readout.append(kind,name,trail,arrows);panel.querySelector('.map-tools').before(readout);
+  let graph=null,graphKey='',currentBook='',frame=0,scrollBook=false,innerPick='',lastStack=null;
+  let markedUnits=new Set(),markedEdges=null,lastReveal='',railAnchor='',railGeometry='';
+  let centreOnOpen=true, bookOffset=null, railTop=0, innerTop=0;
+  let elements=new Map(),pins=new Map(),sourceRows=[],xs=new Map(),revealInner=false;
+  const mini=()=>settings.size==='mini',small=()=>mini()||settings.size==='small',both=()=>settings.size==='large'&&(reading||!phone.matches);
+  const overview=()=>reading&&(both()||Boolean(actions.route && small()&&!mini()));
+  const needsBook=()=>settings.layer==='book'||both()||overview();
+  const ownBook=()=>actions.readingBook||api.state().book;
+  const innerNode=()=>graph?.nodes.get(innerPick);
+  const value=()=>innerNode() || api.state().selected;
+  const queue=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;layout();});};
+  const tip=make('div','map-node-tip');
+  tip.hidden=true;tip.setAttribute('aria-hidden','true');
+  if(reading)panel.append(tip);
+  function showTip(event){
+    const el=event.target.closest?.('[data-node],[data-book-node]');
+    if(!el||!plane.contains(el)){tip.hidden=true;return;}
+    if(el.contains(event.relatedTarget))return;
+    const node=outer.get(el.dataset.node)||graph?.nodes.get(el.dataset.bookNode);
+    if(!node){tip.hidden=true;return;}
+    const code=node.kind==='WB'?'WB '+(model.books.indexOf(node.id)+1):
+      node.short!==node.title&&node.short?node.short:(node.lane||node.kind)+' '+(node.number||'');
+    const period=periods.get(node.id)?.label;
+    const date=node.kind==='WB'?(node.year==null?'Undated':node.year<0?Math.abs(node.year)+' BCE':String(node.year)):period;
+    const range=node.rangeLabel||period,generated=node.sheet?.title||node.title;
+    tip.replaceChildren(make('small','',[code,range?'':date].filter(Boolean).join(' · ')),make('em','',range||node.title));
+    if(range&&range!==generated)tip.append(make('span','',generated));
+    tip.hidden=false;
+    const rect=el.getBoundingClientRect(),bounds=panel.getBoundingClientRect();
+    const left=rect.left-bounds.left+rect.width/2-tip.offsetWidth/2;
+    const above=rect.top-bounds.top-tip.offsetHeight-6;
+    tip.style.left=Math.max(3,Math.min(left,bounds.width-tip.offsetWidth-3))+'px';
+    const below=el.classList.contains('corpus-bus')?event.clientY-bounds.top:rect.bottom-bounds.top+6;
+    tip.style.top=Math.max(2,Math.min(above>=0?above:below||8,bounds.height-tip.offsetHeight-2))+'px';
+  }
+  if(reading){
+    plane.addEventListener('pointerover',showTip);plane.addEventListener('focusin',showTip);
+    plane.addEventListener('pointerleave',()=>{tip.hidden=true;});
+    plane.addEventListener('focusout',()=>{tip.hidden=true;});
+  }
+
+  function changeSize(next){
+    if(reading && !mini() && (next==='large'||next==='mini')){
+      const row=corpus.querySelector('.book-join'),box=surface.getBoundingClientRect();
+      if(row && box.height){
+        const rect=row.getBoundingClientRect();
+        bookOffset=(rect.top+rect.bottom-box.top-box.bottom)/2;
+      }
+    }
+    if(next==='mini')settings.reopenSize=both()?'large':'small';
+    centreOnOpen=next==='large';
+    settings.size=!reading&&phone.matches&&next==='large'?'medium':next;
+    tip.hidden=true;railAnchor='';railGeometry='';api.redraw();
+    paintView();actions.save();
+    if(reading&&mini())pull.focus({preventScroll:true});
+  }
+  function changeLayer(layer){
+    if(layer==='book'&&!ownBook().work)return;
+    if(layer==='book' && actions.openBook){actions.openBook(ownBook());return;}
+    settings.layer=layer;
+    if(both())settings.size='medium';
+    paintView();actions.save();
+  }
+  minimise.onclick=()=>changeSize(reading?(mini()||both()||!actions.canDock?'small':'mini'):small()?'medium':'small');
+  const toggleDrawer=()=>changeSize(mini()?(settings.reopenSize==='large'?'large':'small'):'mini');
+  pull.onclick=toggleDrawer;
+  if(actions.drawerShortcut)pull.setAttribute('aria-keyshortcuts','Meta+\\');
+  size.onclick=()=>changeSize(reading?(small()?'large':'small'):small()?'medium':both()?'medium':phone.matches?'small':'large');
+  bookChip.onclick=()=>changeLayer('book');corpusChip.onclick=()=>changeLayer('corpus');
+  function paintView(){
+    if(!reading&&phone.matches&&settings.size==='large')settings.size='medium';
+    const b=ownBook(),oldBook=currentBook;
+    if(oldBook!==b.id){
+      actions.release(outer.get(oldBook));
+      currentBook=b.id;innerPick='';graph=null;graphKey='';lastStack=null;inner.scrollTop=0;scrollBook=true;
+      if(!b.work)settings.layer='corpus';
+    }
+    panel.dataset.mapSize=mini()?'small':settings.size;panel.dataset.mapLayer=settings.layer;
+    panel.toggleAttribute('data-mini',mini());
+    surface.inert=mini();
+    const drawer=reading&&both();
+    panel.toggleAttribute('data-drawer',drawer);
+    surface.tabIndex=drawer?0:-1;inner.tabIndex=corpus.tabIndex=drawer?-1:0;
+    const drawerLabel=mini()?'Open map drawer':'Close map drawer';
+    pull.title=actions.drawerShortcut?drawerLabel+' (⌘\\)':drawerLabel;
+    pull.setAttribute('aria-label',drawerLabel);pull.setAttribute('aria-expanded',String(!mini()));
+    panel.toggleAttribute('data-overview',overview());
+    panel.toggleAttribute('data-route-map',Boolean(actions.route));
+    titles.hidden=!both();
+    titles.setAttribute('aria-pressed',String(Boolean(settings.titles)));
+    panel.toggleAttribute('data-map-titles',Boolean(settings.titles)&&both());
+    actions.size(settings.size);
+    const activeBook=needsBook(),activeCorpus=settings.layer==='corpus'||both()||overview();
+    const reveal=activeCorpus&&!activeBook?api.state().selected.id:'';
+    if(reveal && reveal!==lastReveal && !(small()&&actions.readingWindow?.()))api.reveal(reveal,Boolean(actions.readingWindow));
+    lastReveal=reveal;
+    bookChip.disabled=!b.work;
+    for(const [el,on] of [[bookChip,activeBook],[corpusChip,activeCorpus]])el.setAttribute('aria-pressed',String(on));
+    const smallLabel=reading?(mini()?'Restore map':both()?'Return to ruler':'Minimise map'):small()?'Restore map':'Minimise map';
+    minimise.title=smallLabel;minimise.setAttribute('aria-label',smallLabel);
+    const next=small()||both()?'medium':phone.matches?'small':'large';
+    size.title=reading?(small()?'Show full map':'Return to reading'):'Map size · '+settings.size+'. Change to '+next;size.setAttribute('aria-label',size.title);
+    if(reading)size.setAttribute('aria-expanded',String(both()));
+    title.textContent=activeBook&&!activeCorpus?b.title:actions.title;
+    title.title=reading&&activeCorpus?(outer.get(model.corpus)?.sheet?.title||model.title):title.textContent;
+    // The year becomes the clickable hinge for the current book.
+    for(const row of corpus.querySelectorAll('.map-row')){
+      const id=row.querySelector('.book').dataset.node,year=row.querySelector('.year');
+      if(!year)continue;
+      if(id===b.id&&b.work){
+        if(!year.firstElementChild){
+          const hinge=button('hinge','Inside '+b.title,'');hinge.onclick=()=>changeLayer('book');year.replaceChildren(hinge);
+        }
+      }else if(year.firstElementChild)year.textContent=String(outer.get(id)?.year??'').replace('-','−');
+    }
+    inside.inert=!activeBook;corpus.inert=!activeCorpus;inside.setAttribute('aria-hidden',String(!activeBook));corpus.setAttribute('aria-hidden',String(!activeCorpus));
+    const stack=actions.stack(b);
+    if(activeBook && b.work && !stack && !actions.error(b))actions.load(b);
+    if((activeBook||reading) && b.work && stack && stack!==lastStack){
+      lastStack=stack;
+      const key=JSON.stringify([b.id,stack.map_links,stack.chapters,stack.sheet_options]);
+      if(key!==graphKey){graph=mapBookTree(stack,b,actions.mcLevel);graphKey=key;renderInside();}
+    }else if(!graph && (oldBook!==b.id||elements.size))renderInside();
+    status.replaceChildren();
+    if(activeBook&&!graph?.rows.length){
+      const error=actions.error(b);
+      status.textContent=!b.work?'This saved input has no source book.':error||(!stack?'Opening book…':'No registered sections in this book.');
+      if(error){const retry=button('','Retry opening this book','Retry');retry.onclick=()=>actions.retry(b);status.append(retry);}
+    }
+    readout.hidden=!small();paintReadout();queue();
+  }
+  function selectInner(id,notify=true){
+    const n=graph?.nodes.get(id);if(!n)return;
+    if(n.kind==='SOURCE'&&n.readable===false&&n.parents.length){selectInner(n.parents[0],notify);return;}
+    if(n===graph.root && notify){innerPick='';changeLayer('corpus');api.select(ownBook().id);return;}
+    if(!notify && innerPick===id)return;
+    innerPick=id;settings.inner=id;settings.owner=ownBook().id;
+    if(both())settings.layer='book';
+    revealInner=true;
+    paintReadout();queue();
+    if(notify)actions.selectInside(n,ownBook());else actions.highlight();
+  }
+  function renderInside(){
+    labels.replaceChildren();body.replaceChildren();for(const wire of wires)wire.removeAttribute('d');
+    elements=new Map();pins=new Map();sourceRows=[];
+    if(!graph)return;
+    if(innerPick&&!graph.nodes.has(innerPick))innerPick='';
+    if(settings.owner===currentBook && graph.nodes.has(settings.inner))innerPick=settings.inner;
+    const heading=make('span','source-label','Source · '+graph.rows.length+' sections');labels.append(heading);
+    for(const col of graph.columns){
+      const label=make('span','inner-label',col.label);label.dataset.kind=col.kind;label.dataset.lane=col.id;
+      if(actions.bookColor)label.style.setProperty('--tone',actions.bookColor(col.kind,Number(col.id.split(':')[1])));
+      labels.append(label);
+    }
+    const leaves=new Set(graph.rows);
+    for(const n of graph.nodes.values()){
+      if(n===graph.root)continue;
+      const leaf=leaves.has(n);
+      const el=button(leaf?'section-spine':'book-joint',[n.rangeLabel,n.title,leaf?'':n.lane+' '+n.number].filter(Boolean).join(' · '),leaf?n.title:n.kind==='CH'?'':String(n.number));
+      if(reading)el.removeAttribute('title');
+      if(!leaf){
+        const label=n.rangeLabel?.replace(/\bChapters?\b/g,'Ch.').replace(/\bParts?\b/g,'Pt.');
+        el.append(make('span','map-inscription',label||n.number+' · '+n.title));
+      }
+      el.dataset.bookNode=n.id;el.dataset.kind=n.kind;
+      if(actions.bookColor)el.style.setProperty('--tone',actions.bookColor(n.kind,n.id));
+      el.onclick=()=>selectInner(n.id);body.append(el);elements.set(n.id,el);
+    }
+    sourceRows=graph.rows.map(n=>{
+      const sheet=n.kind==='CH'?n:graph.nodes.get(n.parents[0]);
+      const cluster=sheet?.parents.find(id=>graph.nodes.get(id)?.kind==='CL');
+      return {n,cluster,meta:graph.nodes.get(cluster)?.parents[0]};
+    });
+  }
+  function targets(){
+    const selected=value(),b=ownBook(),isInner=Boolean(innerNode()),isRoot=selected.id===b.id;
+    const nodes=isInner?graph.nodes:outer;
+    const peers=isInner?[...nodes.values()].filter(n=>n.lane===selected.lane):model.nodes.filter(n=>(n.lane||n.kind)===(selected.lane||selected.kind));
+    const i=peers.findIndex(n=>n.id===selected.id);
+    let down=isInner?selected.children[0]:selected.kind==='WB'?(b.work?'@inside':null):selected.children.find(id=>id===b.id||b.path.includes(id))||selected.children[0];
+    const up=isRoot&&settings.layer==='book'?'@corpus':isInner?selected.parents[0]:model.nodes.find(n=>n.children?.includes(selected.id))?.id;
+    if(isRoot&&settings.layer==='book'&&graph)down=graph.root.children[0]||graph.rows[0]?.id;
+    return [down,peers[i-1]?.id,peers[i+1]?.id,up];
+  }
+  function go(id){
+    if(!id)return;
+    if(id==='@inside'){changeLayer('book');return;}
+    if(id==='@corpus'){changeLayer('corpus');return;}
+    if(id===currentBook&&settings.layer==='book'&&small()){api.select(id);return;}
+    if(graph?.nodes.has(id)&&id!==currentBook){if(!needsBook())changeLayer('book');selectInner(id);return;}
+    if(settings.layer==='book')changeLayer('corpus');
+    api.select(id);
+  }
+  steps.forEach((btn,i)=>btn.onclick=()=>go(targets()[i]));
+  function keyStep(event){
+    if(reading&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&
+       ['Enter',' ','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','PageUp','PageDown','Home','End','Escape'].includes(event.key))
+      event.stopPropagation();
+    if(reading && both() && event.key==='Escape'){
+      event.preventDefault();changeSize('small');
+      (phone.matches?minimise:size).focus({preventScroll:true});return;
+    }
+    if(mini()||!small()||event.target.closest('input,.map-bar,.map-tools,.map-drawer-pull,dialog,#map-search'))return;
+    const i=['ArrowLeft','ArrowUp','ArrowDown','ArrowRight'].indexOf(event.key);
+    if(i>=0&&targets()[i]){event.preventDefault();event.stopPropagation();go(targets()[i]);}
+  }
+  panel.addEventListener('keydown',keyStep);
+  function paintReadout(){
+    const selected=value(),b=ownBook();
+    kind.textContent=innerNode()?(selected.kind==='SOURCE'?'Section '+selected.number+' of '+graph.rows.length:selected.lane+' · '+selected.number):selected.kind==='WB'?'WB · Book':selected.kind+' · '+(selected.number||'Library');
+    const period=!innerNode() && periods.get(selected.id);
+    if(period){kind.textContent+=' · '+period.label;kind.title=period.detail;}else kind.removeAttribute('title');
+    name.textContent=selected.title;
+    const above=innerNode()||selected.kind==='WB'?b.path:b.path.slice(b.path.indexOf(selected.id)+1);
+    const path=above.map(id=>outer.get(id)?.short).filter(Boolean);
+    const ancestry=[];
+    if(innerNode())for(const id of mapWalk(graph.nodes,innerPick,'parents')){
+      if(id===innerPick)continue;
+      const n=graph.nodes.get(id);
+      if(n.kind!=='CH')ancestry.push(n===graph.root?b.title:n.lane+' '+n.number);
+    }
+    trail.textContent=(innerNode()?[...ancestry,...path]:[selected.kind==='WB'&&b.year!=null?String(b.year).replace('-','−'):'',...path]).filter(Boolean).join(' › ');
+    trail.title=trail.textContent;
+    targets().forEach((id,i)=>steps[i].disabled=!id);
+    const source=panel.querySelector('#source');
+    if(innerNode()){source.disabled=!b.work;source.textContent='Source';source.setAttribute('aria-label','Read the source of '+selected.title);}
+  }
+  function layout(stripOnly=false){
+    if(mini()||!surface.clientWidth)return;
+    const fit=overview(),drawer=reading&&both();
+    const readingView=reading&&!actions.route&&actions.readingWindow?.();
+    const track=!fit&&small()&&readingView;
+    const visor=panel.dataset.mapStyle==='visor';
+    const span=readingView?Math.min(readingView.lanes.length,Math.max(1,readingView.span)*(visor?1.45:1)):1;
+    // The Corpus sheet has a full pane, but its map terminal needs only a narrow rail.
+    const laneCount=model.columns.filter(col=>col.kind!=='LIB'&&col.kind!=='CB').length;
+    const lanes=graph?.columns||[],bookSpan=1+lanes.length;
+    const fullLanes=bookSpan+1+laneCount;
+    if(drawer){
+      // Unfold the rail's existing columns. Titles can use wider lanes for their text.
+      const railStep=readingView?(readingView.railWidth-10)/span:(visor?24:32);
+      const wanted=settings.titles?Math.max(82,railStep):railStep;
+      actions.drawerWidth(fullLanes*wanted+Math.max(14,wanted*.24)+24);
+    }
+    const width=surface.clientWidth;
+    const step=fit?Math.min(width/(fullLanes+.24),Math.max(0,width-14)/fullLanes):track?width/span:0;
+    panel.toggleAttribute('data-compact-titles',drawer&&settings.titles&&step<65);
+    const terminalWidth=Math.max(14,step*.24);
+    const corpusWidth=fit||track?(1+laneCount)*step+terminalWidth:small()?width:Math.min(width,390);
+    const bookWidth=fit?bookSpan*step:track?track.seam*step:small()?width:both()?Math.max(0,width-corpusWidth):Math.min(328,Math.round(width*.84));
+    const exposure=track?.endExposure||0;
+    const left=track?Math.max(0,Math.min(track.seam+corpusWidth/step-span,(track.left+track.right-span)/2))+span*.13*exposure:0;
+    panel.toggleAttribute('data-follow-track',Boolean(track));
+    if(fit||track){
+      const gap=step.toFixed(2)+'px';
+      if(panel.style.getPropertyValue('--map-step')!==gap){
+        panel.style.setProperty('--map-step',gap);api.redraw();
+      }
+    }
+    if(track){
+      panel.style.setProperty('--end-exposure',exposure.toFixed(3));
+      endStamp.style.left=(bookWidth+corpusWidth-terminalWidth/2-left*step)+'px';
+      panel.style.setProperty('--map-view-height',surface.clientHeight+'px');
+      panel.style.setProperty('--corpus-neighbors',Math.max(0,Math.min(1,(track.right-track.seam-.65)/1.2)));
+    }
+    panel.style.setProperty('--left-half',bookWidth+'px');panel.style.setProperty('--right-half',corpusWidth+'px');
+    const pan=fit?(width-bookWidth-corpusWidth)/2:track?-step*left:!both()&&settings.layer==='corpus'?-bookWidth:0;
+    panel.style.setProperty('--offset',pan+'px');
+    if(track){
+      inside.inert=left>=track.seam;corpus.inert=left+span<=track.seam;
+      inside.setAttribute('aria-hidden',String(inside.inert));corpus.setAttribute('aria-hidden',String(corpus.inert));
+    }
+    // A sideways swipe usually changes only the plane transform and exposure.
+    // Redraw the branches for a changed sheet, viewport, style or selection.
+    const geometry=track?JSON.stringify([track.ids,track.lanes,step.toFixed(3),width,surface.clientHeight,visor,currentBook]):'';
+    if(stripOnly && geometry && geometry===railGeometry)return;
+    railGeometry=geometry;
+    api.frameBranch(track?currentBook:'',track?track.ids.slice(track.seam+1):[],track?surface.clientHeight:0);
+    if(!track)railAnchor='';
+    terminal.hidden=Boolean(track)||!small()||!graph||!needsBook();
+    const row=corpus.querySelector('.book[data-node="'+CSS.escape(currentBook)+'"]')?.parentElement;
+    if(!row)return;
+    if(track||fit){
+      const old=corpus.querySelector('.map-row.book-join');
+      if(old!==row){old?.classList.remove('book-join');row.classList.add('book-join');}
+    }
+    if(!fit&&(!graph||(!needsBook()&&!track))){
+      if(track)anchorRail(row,null,0);
+      return;
+    }
+    if(fit){inner.scrollTop=0;corpus.scrollTop=0;scrollBook=false;}
+    if(!drawer)surface.scrollTop=0;
+    if(scrollBook&&!track&&!fit){const r=row.getBoundingClientRect(),c=corpus.getBoundingClientRect();if(r.bottom>c.bottom||r.top<c.top+22)corpus.scrollTop+=r.top-(c.top+c.height*.5);scrollBook=false;}
+    const rail=small(),w=inside.clientWidth,h=inner.clientHeight;
+    const rowEnd=fit||track?step*.70:Math.round(w*(rail ? .16 : .70)),first=Math.round(w*(rail ? .28 : .75));
+    xs=new Map(lanes.map((col,i)=>[col.id,fit?(i+1.5)*step:track?(track.lanes.indexOf(col.id)+.5)*step:first+(w-first-(rail?12:16))*i/lanes.length]));
+    for(const label of labels.querySelectorAll('[data-lane]'))label.style.left=xs.get(label.dataset.lane)+'px';
+    const pitch=fit||track?(visor?8:15):rail?9:phone.matches?24:16;
+    const clusterGap=visor?pitch*.28:fit||rail?3:4,metaGap=visor?pitch*.5:fit||rail?4:8;
+    let y=pitch/2,prior=null;
+    pins=new Map();
+    for(const entry of sourceRows){
+      if(prior&&entry.cluster!==prior.cluster)y+=entry.meta===prior.meta?clusterGap:metaGap;
+      pins.set(entry.n.id,{x:rowEnd,y});y+=pitch;prior=entry;
+    }
+    for(const lane of lanes)for(const n of graph.nodes.values()){
+      if(n.lane!==lane.id||pins.has(n.id))continue;
+      const children=n.children.map(id=>pins.get(id)).filter(Boolean);
+      if(children.length)pins.set(n.id,{x:xs.get(lane.id),y:mapMiddle(children.map(p=>p.y))});
+    }
+    const endX=track||fit?w:w-(rail?7:1);
+    const tips=graph?.root.children.map(id=>pins.get(id)).filter(Boolean)||[];
+    const centre=tips.length?mapMiddle(tips.map(p=>p.y)):y/2;
+    let scale=1;
+    if(fit||track){
+      const wbPitch=visor?8:16,groupGap=visor?2:6;
+      if(fit){
+        // Measure both trees at reading scale, joined at the current WB.
+        let corpusHeight=0,bookY=0;
+        for(const entry of corpus.querySelectorAll('.map-row')){
+          if(entry.classList.contains('group-start'))corpusHeight+=groupGap;
+          if(entry===row)bookY=corpusHeight+wbPitch/2;
+          corpusHeight+=wbPitch;
+        }
+        const top=Math.min(0,bookY-centre);
+        const bottom=Math.max(corpusHeight,bookY-centre+y-pitch/2);
+        const extent=bottom-top;
+        const visibleHeight=surface.clientHeight-labels.offsetHeight;
+        if(!drawer)scale=Math.min(1,Math.max(0,visibleHeight-8)/Math.max(1,extent));
+        // The rail can centre either end of the drawing. Keep that travel when it opens.
+        const contentHeight=drawer?extent+visibleHeight:visibleHeight;
+        if(drawer)plane.style.setProperty('--drawing-height',(labels.offsetHeight+contentHeight)+'px');
+        const inset=((contentHeight-extent*scale)/2-top*scale)+'px';
+        if(panel.style.getPropertyValue('--overview-top')!==inset){
+          panel.style.setProperty('--overview-top',inset);api.redraw();
+        }
+        panel.style.setProperty('--section-pitch',pitch*scale+'px');
+        for(const point of pins.values())point.y*=scale;
+      }
+      const wbHeight=wbPitch*scale+'px';
+      if(panel.style.getPropertyValue('--wb-pitch')!==wbHeight){
+        panel.style.setProperty('--wb-pitch',wbHeight);
+        api.redraw();
+      }
+      panel.style.setProperty('--wb-group-gap',groupGap*scale+'px');
+    }
+    if(!graph)return;
+    const anchor=row.getBoundingClientRect(),rowY=anchor.top+anchor.height/2-inner.getBoundingClientRect().top;
+    let low=0,high=y;
+    if(track){
+      const offsets=new Map();
+      for(let i=0;i<track.seam;i++){
+        const anchor=pins.get(track.ids[i]);
+        if(anchor)offsets.set(track.lanes[i],railLaneOffset(anchor.y,centre,h));
+      }
+      for(const [id,point] of pins){
+        point.y+=offsets.get(graph.nodes.get(id).lane)||0;
+        low=Math.min(low,point.y-pitch/2);high=Math.max(high,point.y+pitch/2);
+      }
+    }
+    const start=fit?rowY-centre*scale:track?h/2-low:Math.max(4,Math.min(rowY-centre,h-y+pitch/2-4));
+    body.style.height=(fit?inner.clientHeight:Math.ceil(Math.max(h,high+start+(track?h/2:0))))+'px';
+    if(drawer&&centreOnOpen&&surface.clientHeight){
+      const bounds=surface.getBoundingClientRect();
+      surface.scrollTop+=(anchor.top+anchor.bottom-bounds.top-bounds.bottom)/2-(bookOffset??0);
+      centreOnOpen=false;
+    }
+    if(track)anchorRail(row,centre,start);
+    else if(!fit && revealInner && (pins.has(innerPick)||innerPick===graph.root.id)){
+      const y=start+(pins.get(innerPick)?.y??centre);
+      if(y<inner.scrollTop+10 || y>inner.scrollTop+h-10)inner.scrollTop=Math.max(0,y-h*.5);
+      revealInner=false;
+    }
+    const offset=start-inner.scrollTop;
+    const aligned=row.getBoundingClientRect();
+    const hingeY=track?aligned.top+aligned.height/2-inner.getBoundingClientRect().top:rowY;
+    terminal.style.top=(hingeY+labels.offsetHeight)+'px';terminal.style.left=endX+'px';terminal.title='Whole book · '+ownBook().title;terminal.setAttribute('aria-label',terminal.title);
+    const pick=innerNode(),path=pick?mapWalk(graph.nodes,pick.id,'parents'):new Set();
+    if(track||fit){
+      const sourcePath=mapWalk(graph.nodes,lastStack?.active_raw_unit_id,'parents');
+      if(!actions.route&&(!pick||sourcePath.has(pick.id)))for(const id of sourcePath)path.add(id);
+    }
+    for(const id of markedUnits)for(const parent of mapWalk(graph.nodes,id,'parents'))path.add(parent);
+    const below=mapWalk(graph.nodes,pick?.id||graph.root.id,'children');
+    const paths=[[],[],[],[]];
+    for(const [id,el] of elements){
+      const n=graph.nodes.get(id),p=pins.get(id);
+      el.hidden=!p;if(!p)continue;
+      el.style.top=start+p.y+'px';el.style.left=el.classList.contains('section-spine')?'0px':p.x+'px';
+      if(el.classList.contains('section-spine'))el.style.width=rowEnd+'px';
+      el.classList.toggle('on-route',Boolean(actions.route)&&markedUnits.has(id));
+      el.classList.toggle('in-path',path.has(id));el.classList.toggle('selected',id===innerPick);
+      if(reading)el.classList.toggle('current-source',id===lastStack?.active_raw_unit_id);
+      el.setAttribute('aria-pressed',String(id===innerPick));
+    }
+    function link(n,to){
+      for(const id of n.children){
+        const p=pins.get(id);if(!p)continue;
+        if(!drawer&&((p.y+offset<0&&to.y<0)||(p.y+offset>h&&to.y>h)))continue;
+        const active=path.has(id)&&path.has(n.id);
+        const rank=active?(markedEdges&&!markedEdges.has(id+'|'+n.id)?2:3):below.has(id)&&below.has(n.id)?1:0;
+        paths[rank].push(mapWirePath({x:p.x,y:p.y+offset},to));
+      }
+    }
+    for(const n of graph.nodes.values()){
+      const p=pins.get(n.id);
+      if(n===graph.root)link(n,{x:endX,y:hingeY});
+      else if(p)link(n,{x:p.x,y:p.y+offset});
+    }
+    paths.forEach((list,rank)=>{
+      const path=list.join('');
+      if(wires[rank].getAttribute('d')!==path)wires[rank].setAttribute('d',path);
+    });
+    const hinge=row.querySelector('.year');hinge?.classList.toggle('connected',Boolean(tips.length));hinge?.classList.toggle('gold',path.has(graph.root.id));
+  }
+  // The current WB is the hinge between the two scrollers. Its position is
+  // independent of swipe speed, direction and the currently nearest pane.
+  function anchorRail(row,centre,start){
+    const viewport=corpus.getBoundingClientRect(),rect=row.getBoundingClientRect();
+    if(!viewport.height)return;
+    const bookY=rect.top+rect.height/2-viewport.top+corpus.scrollTop;
+    const key=[currentBook,bookY.toFixed(1),centre,start,viewport.height].join('|');
+    if(key===railAnchor)return;
+    railAnchor=key;
+    corpus.scrollTop=bookY-viewport.height/2;
+    if(centre!==null)inner.scrollTop=start+centre-inner.clientHeight/2;
+    railTop=corpus.scrollTop;innerTop=inner.scrollTop;
+  }
+  function followStrip(){
+    // The reader already batches scroll events into one animation frame.
+    // Flush any pending selection/resize work in that same frame.
+    // A reader can inspect the rail vertically until the next sideways gesture.
+    if(railAnchor&&(Math.abs(corpus.scrollTop-railTop)>1||Math.abs(inner.scrollTop-innerTop)>1)){
+      railAnchor='';railGeometry='';
+    }
+    const stripOnly=!frame;
+    cancelAnimationFrame(frame);frame=0;
+    layout(stripOnly);
+  }
+  inner.onscroll=queue;corpus.addEventListener('scroll',queue);
+  const observer=new ResizeObserver(()=>{queue();api.redraw();});observer.observe(surface);
+  phone.addEventListener('change',paintView);
+  paintView();
+  return {showReading:()=>changeSize('small'),toggleDrawer,refresh:paintView,draw:queue,followStrip,selection:innerNode,mark(ids,edges=null){markedUnits=new Set(ids);markedEdges=edges;queue();},
+    restoreFocus(){elements.get(innerPick)?.focus({preventScroll:true});},
+    clearInner(){innerPick='';settings.inner='';},
+    followReading(id){if(graph?.nodes.has(id))selectInner(id,false);},
+    search(value){if(value&&settings.layer==='book'&&!both())changeLayer('corpus');else paintView();},
+    outerSelection(){innerPick='';settings.inner='';if(both())settings.layer='corpus';},
+    destroy(){inner.onscroll=null;panel.removeEventListener('keydown',keyStep);observer.disconnect();phone.removeEventListener('change',paintView);corpus.removeEventListener('scroll',queue);cancelAnimationFrame(frame);}};
+}
+// Every book contributes once to each actual ancestor, including shared branches.
+function corpusWorkPeriods(books){
+  const spans=new Map();
+  for(const book of books){
+    for(const id of new Set(book.path)){
+      const span=spans.get(id)||{first:Infinity,last:-Infinity,dated:0,total:0};
+      span.total++;
+      if(Number.isInteger(book.year)){
+        span.first=Math.min(span.first,book.year);span.last=Math.max(span.last,book.year);span.dated++;
+      }
+      spans.set(id,span);
+    }
+  }
+  const periods=new Map();
+  for(const [id,{first,last,dated,total}] of spans){
+    let label='Undated';
+    if(dated){
+      if(first===last)label=first<0?Math.abs(first)+' BCE':String(first);
+      else if(last<0)label=Math.abs(first)+'–'+Math.abs(last)+' BCE';
+      else label=(first<0?Math.abs(first)+' BCE':first)+'–'+last+(first<0?' CE':'');
+    }
+    periods.set(id,{label,detail:'Work dates · '+dated+' of '+total+' dated'});
+  }
+  return periods;
+}
+
+// Keep the native strip and its scroll, pinning, bookmarks and route handlers intact.
+function attachBookMap(runtime) {
+  const {root,data}=runtime, model=data.book_map, strip=root.querySelector(':scope > [data-strip]');
+  const mappedRoute=data.connection?.id==='map-corpus:'+model?.corpus && data.connection.reference;
+  if(!model || !strip || (data.connection?.id && !mappedRoute) || data.studio_embed)return ()=>{};
+  const whole=strip.querySelector('.desk-window[data-layer="WB"]');
+  const divider=document.createElement('button');
+  divider.type='button';divider.className='corpus-layer-divider';
+  divider.setAttribute('aria-expanded','false');divider.setAttribute('aria-label','Enter corpus');
+  const dividerLabel=document.createElement('span');dividerLabel.textContent='Corpus';
+  divider.append(dividerLabel);
+  if(whole && !mappedRoute && !runtime.isRouting())whole.after(divider);
+  if(!model.current){
+    const first=model.nodes.find(n=>n.id===model.books[0]);
+    divider.onclick=()=>runtime.api.setTriggerValue('book_action',{action:'map_book',work:data.stack.work.id,
+      target:first.work,corpus:model.corpus,corpus_focus:first.path[0],nonce:String(Date.now())});
+    return ()=>divider.remove();
+  }
+  const host=document.createElement('aside');
+  host.className='ordinary-map';host.setAttribute('aria-label','Library map');
+  const shadow=host.attachShadow({mode:'open'});shadow.innerHTML=CORPUS_MAP_SURFACE;
+  const panel=shadow.querySelector('.map-pane'), work=data.stack.work.id;
+  const doc=root.ownerDocument;
+  divider.title='Enter corpus · Open map (⌘\\)';
+  panel.dataset.readingMap='';
+  for(const kind of ['SOURCE','CH','CL','WB','CB'])
+    panel.style.setProperty('--'+kind.toLowerCase(),layerColor(kind));
+  const styleKey='care-reading-map-style-v1',picker=root.querySelector('[data-reading-map-style]');
+  function applyStyle(value){
+    const style=value==='visor'?'visor':'slide-rule';
+    root.dataset.mapStyle=style;panel.dataset.mapStyle=style;
+    if(picker)picker.value=style;
+  }
+  let savedStyle=runtime.readingMapStyle;
+  try{savedStyle=studyDeskStorage(root)?.getItem(styleKey)||savedStyle;}catch(_){}
+  applyStyle(savedStyle);
+  function chooseStyle(){
+    applyStyle(picker.value);
+    runtime.readingMapStyle=picker.value;
+    try{studyDeskStorage(root)?.setItem(styleKey,picker.value);}catch(_){}
+    mapWindow.showReading();
+    if(runtime.workspaceMenuRegistration)contextMenus(root.ownerDocument.defaultView)?.refresh();
+  }
+  picker?.addEventListener('change',chooseStyle);
+  // The red channel bends the backdrop horizontally towards each bevel.
+  const bevel='<svg xmlns="http://www.w3.org/2000/svg" width="200" height="1"><defs><linearGradient id="edge"><stop stop-color="#208080"/><stop offset=".08" stop-color="#ac8080"/><stop offset=".18" stop-color="#808080"/><stop offset=".82" stop-color="#808080"/><stop offset=".93" stop-color="#568080"/><stop offset="1" stop-color="#dd8080"/></linearGradient></defs><rect width="200" height="1" fill="url(#edge)"/></svg>';
+  const glass=document.createElement('div');glass.className='map-glass';glass.setAttribute('aria-hidden','true');
+  glass.innerHTML='<svg width="0" height="0" aria-hidden="true"><filter id="map-glass-optics" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feImage preserveAspectRatio="none" width="100%" height="100%" href="data:image/svg+xml,'+encodeURIComponent(bevel)+'"/><feDisplacementMap in="SourceGraphic" scale="13" xChannelSelector="R" yChannelSelector="G"/></filter></svg>';
+  panel.prepend(glass);
+  const settings=runtime.ordinaryMapViews ||= new Map();
+  const tabKey=[model.tab||work,model.corpus,work].join('|'),storageKey='care-corpus-view:'+tabKey;
+  if(!settings.has(tabKey)){
+    let last=null;
+    try{last=JSON.parse(studyDeskStorage(root,'sessionStorage')?.getItem(storageKey)||'null');}catch(_){}
+    settings.set(tabKey,{size:'small',layer:'book',...last});
+  }
+  const view=settings.get(tabKey);
+  function saveView(){
+    try{
+      const storage=studyDeskStorage(root,'sessionStorage');
+      if(view.entered)storage?.setItem(storageKey,JSON.stringify({entered:true,size:view.size,layer:view.layer,
+        reopenSize:view.reopenSize,unit:view.unit,entryNonce:view.entryNonce,routeReturn:view.routeReturn}));
+      else storage?.removeItem(storageKey);
+    }catch(_){}
+  }
+  try{view.titles=studyDeskStorage(root)?.getItem('care-reading-map-titles')==='true';}catch(_){}
+
+  const current=model.nodes.find(n=>n.id===model.current);
+  const mapStack={...data.stack,map_links:data.book_map_links};
+  const nativeWhole=mapStack.sheet_options?.WB?.[0]?.id;
+  if(nativeWhole && current.unit!==nativeWhole)
+    mapStack.map_links={...mapStack.map_links,units:{...mapStack.map_links.units,
+      [current.unit]:mapStack.map_links.units[nativeWhole]||[]}};
+  const handoff=(action,destination)=>{
+    runtime.mapHandoffUntil=Date.now()+8000;
+    runtime.api.setTriggerValue('book_action',{action,work,corpus:model.corpus,...destination,nonce:String(Date.now())});
+  };
+  const nodes=new Map(model.nodes.map(node=>[node.id,node]));
+  const periods=corpusWorkPeriods(model.books.map(id=>nodes.get(id)));
+  const corpusName=periods.get(model.corpus)?.label||model.title;
+  // Each corpus layer owns its own stops. Book CL and corpus CL must never share a picker.
+  const sheetOptions={};
+  for(const node of nodes.values()){
+    if(!node.sheet)continue;
+    const key='corpus:'+node.lane;
+    (sheetOptions[key]||=[]).push({id:node.id,title:node.sheet.title||node.title,range_label:periods.get(node.id)?.label,sequence_number:node.number,
+      work_period:periods.get(node.id),slider_stop_label:node.short,slider_label:'Corpus '+drawerUnitNoun(node.kind)});
+  }
+  const corpusStack={work:{id:work,title:corpusName},sheet_options:sheetOptions};
+  runtime.bookMapSliderOptions=sheetOptions;
+  let branchBook=current,preview=[],frame=0;
+  const boundBook=model.bookSheet;
+  if(whole && boundBook && !data.reference && !data.connection?.id){
+    whole.dataset.corpusScope=boundBook.scope;
+    for(const card of whole.querySelectorAll('[data-select-axiom]'))card.dataset.selectionUnit=boundBook.unit;
+  }
+  let restoreBookControls=null;
+  function bindBookCollection(){
+    if(!whole||restoreBookControls)return;
+    const options=model.books.map((id,i)=>{
+      const book=nodes.get(id),group=nodes.get(book.path[0]);
+      const when=book.year==null?'Undated':book.year<0?Math.abs(book.year)+' BCE':String(book.year);
+      const title=book===current?mapStack.care_path?.find(p=>p.type==='WB')?.identity?.title:
+        model.neighborReadings?.[id]?.title;
+      return {id:book.id,title:title||book.title,sequence_number:i+1,slider_stop_label:'WB '+(i+1),
+        work_period:{label:[when,group?.short].filter(Boolean).join(' · ')}};
+    });
+    const position=options.findIndex(o=>o.id===current.id);
+    const slider=readingSlider(options,position,{layer:'WB',key:'corpus:WB',label:'Corpus book',docked:true});
+    const parts=[];
+    function replace(selector,html){
+      const old=whole.querySelector(selector);
+      if(!old)return;
+      const template=document.createElement('template');template.innerHTML=html;
+      const fresh=template.content.firstElementChild;old.replaceWith(fresh);parts.push([fresh,old]);
+    }
+    sheetOptions['corpus:WB']=options;
+    replace('[data-pane-slider-heading]',slider.heading);
+    replace('[data-slider-control]',slider.rail);
+    replace('[data-drawer-count]',unitDrawerCount(position,options.length));
+    replace('[data-drawer-tabs]','<div class="unit-drawer-tabs" data-drawer-tabs data-drawer-index="'+position+'" role="group" aria-label="Nearby corpus books">'+drawerTabs(options,position,'WB')+'</div>');
+    const input=whole.querySelector('[data-sheet-slider="corpus:WB"]');
+    if(input)keepSliderVisible(input,true);
+    restoreBookControls=()=>{
+      for(const [fresh,old] of parts)fresh.replaceWith(old);
+      delete sheetOptions['corpus:WB'];restoreBookControls=null;
+    };
+  }
+  function corpusOpen(open){
+    view.entered=open;
+    saveView();
+    root.toggleAttribute('data-corpus-open',open);
+    divider.setAttribute('aria-expanded',String(open));
+    divider.setAttribute('aria-label',open?'Return to book':'Enter corpus');
+    divider.title=(open?'Return to book':'Enter corpus')+' · Map drawer (⌘\\)';
+    if(open)bindBookCollection();
+    else{
+      restoreBookControls?.();for(const pane of preview)pane.remove();preview=[];
+      view.branch=current.id;view.layer='book';view.unit='';
+      api.sync(current.id,current.id);mapWindow?.refresh();
+    }
+  }
+  let arrival=null, originalFace=null, choosingSheet=false, sheetOffset=null, mounting=true;
+  let pendingControls=[];
+  const offsetOf=pane=>pane.getBoundingClientRect().left-strip.getBoundingClientRect().left;
+  const destinationPane=focus=>focus==='WB'?whole:preview.find(p=>p.dataset.corpusNode===focus);
+  function alignPane(pane,offset){
+    if(!pane)return;
+    if(!Number.isFinite(offset)){runtime.focus(pane.dataset.pane);return;}
+    const scale=readerLayoutScale(strip,strip.getBoundingClientRect());
+    strip.scrollLeft+=(offsetOf(pane)-offset)/scale;
+    runtime.focused=pane.dataset.pane;
+    runtime.focusScrollLeft=strip.scrollLeft;
+    runtime.paintFocus();runtime.followBookMapFocus?.(pane);
+  }
+  function clearArrival(){
+    if(arrival){arrival.replaceWith(originalFace);arrival=null;originalFace=null;}
+    for(const control of pendingControls)control.disabled=false;
+    pendingControls=[];
+    whole?.removeAttribute('data-book-pending');
+    whole?.removeAttribute('aria-busy');
+  }
+  function paintArrival(book,focus,offset){
+    clearArrival();
+    if(!whole || mappedRoute || runtime.isRouting())return;
+    const reading=model.neighborReadings?.[book.id];
+    if(focus==='WB'){
+      const input=whole.querySelector('[data-sheet-slider="corpus:WB"]');
+      if(input)runtime.paintSlider(input,model.books.indexOf(book.id),true);
+      whole.setAttribute('aria-busy','true');
+      whole.dataset.bookPending=book.id;
+      pendingControls=[...whole.querySelectorAll('.window-titlebar :is([data-bookmark-toggle],[data-sheet-version-menu]):enabled')];
+      for(const control of pendingControls)control.disabled=true;
+      if(reading){
+        const title=reading.title,unit={...reading,type:'WB',reader_slot:'corpus:WB',reader_option_id:book.id,identity:{title}};
+        const template=document.createElement('template');
+        template.innerHTML=carePane(unit,0,'',null,{work:{id:book.work,title},sheet_options:sheetOptions});
+        const face=template.content.querySelector('.unit-drawer-face');
+        originalFace=whole.querySelector('.unit-drawer-face');
+        if(face&&originalFace){
+          arrival=face;
+          // Citation and editing controls belong to the committed desk.
+          for(const card of face.querySelectorAll('[data-select-axiom]')){
+            for(const attr of ['data-select-axiom','data-ref-id','role','tabindex','aria-pressed','aria-describedby'])card.removeAttribute(attr);
+          }
+          originalFace.replaceWith(face);
+          face.closest('.window-body').scrollTop=0;
+        }
+      }
+    }
+    showBranch(book);
+    alignPane(destinationPane(focus),offset);
+  }
+  const jumpKey='care-corpus-jump:'+model.tab+'|'+model.corpus;
+  let jump=null,jumpTimer=0;
+  try{if(model.tab)jump=JSON.parse(studyDeskStorage(root,'sessionStorage')?.getItem(jumpKey)||'null');}catch(_){}
+  function saveJump(){
+    if(!model.tab)return;
+    try{
+      const store=studyDeskStorage(root,'sessionStorage');
+      if(jump)store?.setItem(jumpKey,JSON.stringify(jump));else store?.removeItem(jumpKey);
+    }catch(_){}
+  }
+  function finishJump(){
+    clearTimeout(jumpTimer);jump=null;saveJump();runtime.mapHandoffUntil=0;
+  }
+  function sendJump(){
+    clearTimeout(jumpTimer);
+    if(!jump||!host.isConnected)return;
+    if(jump.sent===current.id)jump.sent='';
+    if(!jump.sent&&jump.target===current.id){
+      const {focus,offset,readingTop,openSections}=jump;finishJump();
+      if(!view.entered)corpusOpen(true);
+      showBranch(current);
+      const pane=destinationPane(focus);
+      if(pane&&Number.isFinite(readingTop)){
+        const body=pane.querySelector('.window-body');
+        body?.querySelectorAll('.care-section').forEach((section,i)=>{section.open=openSections?.[i]??section.open;});
+        if(body)body.scrollTop=readingTop;
+      }
+      alignPane(pane,offset);
+      if(mounting)runtime.restoreBookMapPosition=()=>alignPane(pane,offset);
+      return;
+    }
+    const elapsed=Date.now()-jump.time;
+    if(jump.sent&&elapsed<8000){
+      runtime.mapHandoffUntil=jump.time+8000;
+      jumpTimer=setTimeout(sendJump,8001-elapsed);return;
+    }
+    if(jump.sent===jump.target&&jump.retried){
+      finishJump();clearArrival();showBranch(current);api.sync(current.id,current.id);
+      const input=whole?.querySelector('[data-sheet-slider="corpus:WB"]');
+      if(input)runtime.paintSlider(input,model.books.indexOf(current.id),true);
+      panel.querySelector('.map-book-status').textContent='Book could not open. Select it to retry.';
+      return;
+    }
+    const target=nodes.get(jump.target);
+    if(!target){finishJump();return;}
+    jump.retried=jump.sent===jump.target;jump.sent=target.id;jump.time=Date.now();saveJump();
+    handoff('map_book',{target:target.work,corpus_focus:jump.focus});
+    jumpTimer=setTimeout(sendJump,8001);
+  }
+  function followBook(book,focus){
+    if(book.id===current.id&&!jump)return false;
+    if(view.size==='large')mapWindow.showReading();
+    if(book.id===current.id){clearArrival();showBranch(current);}
+    else paintArrival(book,focus,sheetOffset);
+    jump={...jump,target:book.id,focus,offset:sheetOffset,readingTop:null,openSections:null};
+    saveJump();sendJump();
+    return true;
+  }
+  function showBranch(book){
+    const previousPath=branchBook.path;
+    branchBook=book;view.branch=book.id;
+    if(preview.length && previousPath.length===book.path.length &&
+      previousPath.every((id,i)=>id===book.path[i]))return;
+    const path=book.path.map(id=>nodes.get(id)).filter(n=>n && n.kind!=='LIB');
+    // An unbound work has no corpus parents. Only the Library endpoint is available there.
+    if(!path.length && model.corpus)path.push(nodes.get(model.corpus));
+    const panels=path.filter(Boolean);
+    const previous=new Map(preview.map(pane=>[pane.dataset.corpusNode,pane]));
+    preview=panels.map(node=>{
+      if(previous.has(node.id))return previous.get(node.id);
+      const lane=node.lane||node.kind, range=periods.get(node.id)?.label;
+      const name=range||node.title;
+      const accent=corpusStageColor(node.kind,node)||layerColor(node.kind,node.id);
+      const sheet=node.sheet;
+      if(sheet && book.path.includes(node.id)){
+        const title=sheet.title||node.title;
+        const unit={id:node.id,type:node.kind,title,sequence_number:node.number,sections:sheet.sections,
+          reader_slot:'corpus:'+lane,pane_accent:accent,identity:{title},range_label:range,work_period:periods.get(node.id)};
+        const template=document.createElement('template');
+        template.innerHTML=carePane(unit,0,'',null,corpusStack);
+        const pane=template.content.firstElementChild;
+        pane.classList.add('corpus-preview');pane.dataset.corpusNode=node.id;
+        pane.dataset.corpusScope=sheet.scope;
+        pane.setAttribute('aria-label',name);
+        return pane;
+      }
+      const el=document.createElement('section');
+      el.className='desk-window care-pane corpus-preview';
+      el.dataset.pane='corpus-preview:'+node.id;el.dataset.corpusNode=node.id;el.dataset.unitDrawer='';
+      el.dataset.layer='CORPUS_'+lane;el.style.setProperty('--pane-accent',accent);
+      el.setAttribute('aria-label',name);el.tabIndex=-1;
+      const state=book.path.length===1?'Outside this corpus':model.planned?'Awaiting corpus sheet':'Saved sheet unavailable';
+      el.innerHTML=routeDrawerTitlebar(lane,name)+
+        '<div class="window-body">'+routeDrawerBand(node.kind+' · '+node.number)+
+        '<div class="unit-drawer-face">'+unitDrawerHeading({label:lane,title:name})+
+        '<small class="corpus-preview-state">'+esc(state)+'</small></div></div>';
+      return el;
+    });
+    if(!divider.isConnected){if(whole)whole.after(divider);else strip.append(divider);}
+    let left=divider;
+    for(const pane of preview){
+      if(left.nextElementSibling!==pane)left.after(pane);
+      left=pane;
+      if(previous.delete(pane.dataset.corpusNode))continue;
+      decorateReadingActions(runtime,pane);
+      const input=pane.querySelector('[data-sheet-slider]');
+      if(input)keepSliderVisible(input,true);
+    }
+    for(const pane of previous.values())pane.remove();
+    runtime.paintSelection();
+    if(runtime.paneControlState)installPaneControls({ownerDocument:root.ownerDocument,querySelectorAll:()=>preview},
+      runtime.paneControlState,()=>{runtime.queueTrackZoom();runtime.queueThreads();},work,
+      pane=>runtime.togglePanePin?.(pane));
+  }
+  const openCorpus=(unit,book=current)=>{
+    if(followBook(book,unit))return;
+    if(mappedRoute){
+      view.routeReturn={book:book.id,unit,ready:true};
+      saveView();
+      runtime.connectionAction({action:'clear_reference'});
+      return;
+    }
+    corpusOpen(true);showBranch(book);
+    const pane=preview.find(p=>p.dataset.corpusNode===unit)||preview[0];
+    if(!pane)return;
+    view.unit=pane.dataset.corpusNode;view.layer='corpus';mapWindow?.clearInner();api.sync(pane.dataset.corpusNode,book.id);mapWindow?.refresh();
+    alignPane(pane,sheetOffset);
+  };
+  function revealReading(target){
+    const source=target.kind==='SOURCE';
+    if(source && mapStack.active_raw_unit_id!==target.id)return false;
+    const id=source?'source':target.id;
+    const pane=strip.querySelector(':scope > [data-pane="'+CSS.escape(id)+'"]');
+    if(!pane||pane.hidden)return false;
+    runtime.focus(id);
+    return true;
+  }
+  function choose(node){
+    const source=node.kind==='SOURCE', id=node.id;
+    runtime.mapReadingTarget=null;
+    if(!mappedRoute&&!runtime.isRouting()&&revealReading(node))return;
+    runtime.mapReadingTarget={work,kind:node.kind,id};
+    if(mappedRoute||runtime.isRouting()){handoff("map_reading",source?{chapter:id}:{unit:id});return;}
+    if(!studyNavigationChoose(runtime,node.kind,id,{preview:false}))
+      runtime.api.setTriggerValue(source?'open_chapter':'open_sheet',id);
+  }
+  let mapWindow;
+  const api=mountSavedLibraryMap(model,{
+    stageColor:corpusStageColor,library:true,railLaneOffset,draw(){mapWindow?.draw();},filter(query){mapWindow?.search(query);},
+    select({selected,book}){
+      mapWindow?.outerSelection();
+      if(view.size==='large')mapWindow.showReading();
+      if(selected.kind==='LIB')runtime.api.setTriggerValue('open_library',true);
+      else if(selected.kind!=='WB')openCorpus(selected.id,book);
+      else if(followBook(selected,'WB'))return;
+      else if(mappedRoute && nativeWhole)choose({kind:'WB',id:nativeWhole});
+      else if(nativeWhole)runtime.focus(nativeWhole);
+    },
+    read({selected,book}){
+      if(selected.kind==='WB' && book.work===work)runtime.focus(nativeWhole||'source');
+      else if(selected.kind==='LIB')runtime.api.setTriggerValue('open_library',true);
+      else openCorpus(selected.id,book);
+    },
+    source({book}){if(book.work===work && mappedRoute)choose({kind:'SOURCE',id:data.stack.active_raw_unit_id});else if(book.work===work)runtime.focus('source');else handoff('map_book',{target:book.work});}
+  },panel);
+  runtime.chooseBookMapSheet=(id,input)=>{
+    // Removing a focused range can synchronously dispatch its final change.
+    if(choosingSheet)return;
+    choosingSheet=true;
+    sheetOffset=offsetOf(input.closest('.desk-window'));
+    try{api.select(id,true);}finally{choosingSheet=false;sheetOffset=null;}
+    preview.find(p=>p.dataset.corpusNode===id)?.querySelector('[data-slider-jump]')?.focus({preventScroll:true});
+  };
+  const routeNode=mappedRoute&&model.nodes.find(n=>n.sheet?.scope===mappedRoute.source_pane);
+  const savedBook=current;
+  if(mappedRoute)view.layer=routeNode?'corpus':'book';
+  if(view.routeReturn&&(mappedRoute||data.reference)){view.routeReturn.ready=true;saveView();}
+  if(mappedRoute){view.entered=true;saveView();}
+  root.toggleAttribute('data-corpus-open',Boolean(view.entered));
+  api.sync(routeNode?.id||(view.layer==='corpus'&&savedBook.path.includes(view.unit)?view.unit:savedBook.id),savedBook.id);
+  runtime.markBookMapAxiom=(unit,id)=>{
+    if(boundBook?.unit===unit){api.mark([current.id]);return;}
+    const item=nodes.get(unit)?.sheet?.sections.flatMap(s=>s.items).find(item=>item.id===id);
+    if(item)api.mark([unit,...item.sources]);
+  };
+  runtime.openBookMapRoute=id=>{
+    let unit=runtime.selectedAxiom?.unit_id;
+    if(!unit||runtime.selectedAxiom.axiom_id!==id)return false;
+    let sheet=boundBook?.unit===unit?boundBook:nodes.get(unit)?.sheet;
+    if(view.entered && model.bookRoute && (unit===nativeWhole||unit===model.bookRoute.unit)){
+      unit=model.bookRoute.unit;sheet=model.bookRoute;
+    }
+    const local=view.entered&&model.bookRoute&&!sheet&&!runtime.isRouting()&&
+      mapStack.care_path?.find(p=>p.id===unit&&['CH','CL','MC'].includes(p.type)&&(!p.rendition_type||p.rendition_type==='canonical'));
+    if(!sheet&&!local)return false;
+    view.routeReturn={book:branchBook.id,unit,id};
+    saveView();
+    handoff('map_route',{unit,reference:id,...(local?{book_layer:true}:{})});
+    return true;
+  };
+  root.append(host);
+  root.dataset.bookMap='true';
+  const deskHost=root.getRootNode().host?.closest('.st-key-care_study_workspace_desk');
+  function sizeMap(size){
+    root.dataset.bookMapSize=size;
+    deskHost?.setAttribute('data-reading-ruler',size);
+  }
+  const readingPanes=()=>[...strip.children].filter(p=>p.matches('.desk-window[data-layer]')&&!p.hidden&&p.offsetWidth);
+  function readingWindow(){
+    if(mappedRoute||runtime.isRouting())return null;
+    const panes=readingPanes(),box=strip.getBoundingClientRect();
+    const tracks=panes.map(p=>({key:p.dataset.corpusNode?'corpus:'+nodes.get(p.dataset.corpusNode).lane:
+      p.dataset.mcLevel?'MC:'+p.dataset.mcLevel:p.dataset.layer,rect:p.getBoundingClientRect()}));
+    const seam=tracks.findIndex(t=>t.key==='WB');
+    if(seam<0||!box.width)return null;
+    // Express each viewport edge as a fraction of the pane it crosses.
+    const project=x=>{
+      const i=tracks.findIndex(t=>t.rect.right>x);
+      if(i<0)return tracks.length;
+      const r=tracks[i].rect;
+      return i+Math.max(0,Math.min(1,(x-r.left)/r.width));
+    };
+    const railWidth=parseFloat(getComputedStyle(root).getPropertyValue('--rail-width'));
+    const start=box.left;
+    const left=project(start),right=project(box.right);
+    const ids=panes.map(p=>p.dataset.corpusNode||(p.dataset.layer==='SOURCE'?mapStack.active_raw_unit_id:
+      p.dataset.layer==='WB'?current.id:p.dataset.pane));
+    // Estimate zoom from the pane sizes, independently of which edge is crossing a gap.
+    const widths=tracks.map(t=>t.rect.width).sort((a,b)=>a-b);
+    const span=(box.right-start)/(widths[Math.floor(widths.length/2)]+12);
+    const end=tracks.find(t=>t.key==='corpus:CB')?.rect;
+    const endExposure=end?Math.max(0,Math.min(1,(box.right-end.left)/end.width)):0;
+    return {left,right,seam,ids,span,endExposure,railWidth,lanes:tracks.map(t=>t.key)};
+  }
+  mapWindow=mountCorpusMapWindow(panel,model,api,view,{
+    title:corpusName,mcLevel,bookColor:layerColor,route:mappedRoute||data.reference,readingWindow,readingBook:current,canDock:true,stack:()=>mapStack,
+    drawerShortcut:true,
+    drawerWidth(width){host.style.setProperty('--map-drawer-width',Math.ceil(width)+'px');},
+    error:()=>'',retry:()=>{},load:()=>{},
+    release:()=>{},save:saveView,highlight:()=>{},size:sizeMap,
+    setTitles(on){try{studyDeskStorage(root)?.setItem('care-reading-map-titles',String(on));}catch(_){}},
+    selectInside:choose
+  });
+  function onMapShortcut(event){
+    if(event.defaultPrevented||event.repeat||event.isComposing||event.key!=='\\'||
+      !event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||!host.isConnected||
+      !root.getClientRects().length||event.composedPath().some(node=>
+        node.isContentEditable||node.matches?.('input,textarea,select,[role="dialog"]')))return;
+    event.preventDefault();
+    if(view.entered)mapWindow.toggleDrawer();
+    else{
+      corpusOpen(true);
+      if(!runtime.isRouting()&&!mappedRoute)showBranch(current);
+      mapWindow.showReading();
+    }
+  }
+  doc.addEventListener('keydown',onMapShortcut);
+  const focusId=runtime.focused==='source'?data.stack.active_raw_unit_id:runtime.focused;
+  const reference=mappedRoute||data.reference;
+  if(reference){
+    const cards=[reference,...Object.values(reference.route_layers||{}).flat(),...(reference.route_nodes||[])].filter(n=>n.resolved!==false);
+    const innerCards=cards.filter(n=>!n.work_id||n.work_id===work||n.work_id===current.id);
+    const stageByScope=new Map(model.nodes.filter(n=>n.sheet).map(n=>[n.sheet.scope,n.id]));
+    const bookByWork=new Map(model.nodes.filter(n=>n.kind==='WB').map(n=>[n.work,n.id]));
+    const innerIds=new Map(),outerIds=new Map();
+    for(const n of cards){
+      const key=n.node_id||n.id;
+      const outerId=n.layer==='WB'?bookByWork.get(n.work_id||work):stageByScope.get(n.source_pane);
+      if(outerId)outerIds.set(key,outerId);
+    }
+    for(const n of innerCards){
+      const id=n.layer==='WB'?current.id:n.raw_unit_id||n.unit_id||n.care_unit_id;
+      if(id)innerIds.set(n.node_id||n.id,id);
+    }
+    // Two highlighted sheets can belong to different forks. Colour their
+    // connecting wire only when an actual axiom edge crosses between them.
+    const links=ids=>new Set((reference.route_edges||[]).flatMap(edge=>{
+      const from=ids.get(edge.source_node_id||edge.source_id),to=ids.get(edge.target_node_id||edge.target_id);
+      return from&&to?[from+'|'+to]:[];
+    }));
+    mapWindow.mark([...new Set(innerIds.values())],links(innerIds));
+    api.mark([...outerIds.values()],[current.id,...current.path.filter(id=>id!=='library')],links(outerIds));
+  }
+  if(view.layer==='book'&&!reference)mapWindow.followReading(data.reference?.unit_id||focusId||data.stack.active_raw_unit_id);
+  function followReadingPane(pane){
+    if(jump||mappedRoute||runtime.isRouting())return;
+    if(pane.dataset.corpusNode){
+      if(view.layer!=='corpus'||panel.dataset.selected!==pane.dataset.corpusNode){
+        view.unit=pane.dataset.corpusNode;view.layer='corpus';mapWindow.clearInner();api.sync(pane.dataset.corpusNode,branchBook.id);mapWindow.refresh();
+      }
+      return;
+    }
+    view.bookPane=pane.dataset.pane;
+    if(view.layer!=='book'||api.state().book.id!==current.id){
+      view.layer='book';api.sync(current.id,current.id);mapWindow.refresh();
+    }
+    if(!reference)api.mark([]);
+    const id=pane.dataset.pane==='source'?data.stack.active_raw_unit_id:pane.dataset.pane;
+    mapWindow.followReading(id===nativeWhole?current.id:id);
+  }
+  runtime.followBookMapFocus=pane=>{
+    followReadingPane(pane);mapWindow.draw();
+  };
+  function followPane(e){
+    if(e.composedPath().includes(host))return;
+    const pane=e.target.closest?.('.desk-window[data-pane]');
+    if(pane && strip.contains(pane))runtime.followBookMapFocus(pane);
+  }
+  strip.addEventListener('focusin',followPane);strip.addEventListener('click',followPane);
+  function followScroll(){
+    frame=0;
+    const bounds=strip.getBoundingClientRect(),first=(preview[0]||divider).getBoundingClientRect();
+    const source=strip.querySelector('[data-pane="source"][data-pane-pinned="start"]');
+    const pinned=source?.offsetWidth||0;
+    // Let the pinned source travel away with its WB as the corpus passes it.
+    const release=Math.max(-pinned-16,Math.min(0,first.left-bounds.left-pinned));
+    strip.style.setProperty('--book-source-exit',release+'px');
+    const id=runtime.focusScrollLeft!=null&&Math.abs(strip.scrollLeft-runtime.focusScrollLeft)<1?runtime.focused:runtime.nearest();
+    const target=id&&strip.querySelector('[data-pane="'+CSS.escape(id)+'"]');
+    if(target)followReadingPane(target);
+    mapWindow.followStrip();
+  }
+  const scrolled=()=>{
+    if(!frame)frame=requestAnimationFrame(followScroll);
+  };
+  if(model.corpus && !runtime.isRouting() && !mappedRoute){
+    const returning=view.routeReturn?.ready&&view.routeReturn;
+    const entry=model.entry&&model.entry.nonce!==view.entryNonce?model.entry:null;
+    if(entry)view.entryNonce=entry.nonce;
+    if(view.entered||returning||entry){
+      corpusOpen(true);showBranch(savedBook);
+      scrolled();
+    }
+    if(!entry&&!returning&&!jump&&Number.isFinite(view.stripLeft))strip.scrollLeft=view.stripLeft;
+    divider.onclick=()=>{
+      if(view.entered){
+        corpusOpen(false);runtime.focus(whole.dataset.pane);divider.focus({preventScroll:true});
+      }else openCorpus(current.path[0]);
+    };
+    if(entry&&!jump)requestAnimationFrame(()=>{
+      if(!host.isConnected||jump)return;
+      if(entry.focus==='WB')runtime.focus(whole?.dataset.pane||'source');
+      else openCorpus(entry.focus);
+    });
+    strip.addEventListener('scroll',scrolled,{passive:true});
+    if(returning){
+      delete view.routeReturn;
+      saveView();
+      const pane=model.bookRoute?.unit===returning.unit?whole:
+        preview.find(p=>p.dataset.corpusNode===returning.unit)||strip.querySelector('[data-pane="'+CSS.escape(returning.unit)+'"]');
+      const card=returning.id&&pane?.querySelector('[data-select-axiom="'+CSS.escape(returning.id)+'"]');
+      if(pane)requestAnimationFrame(()=>{
+        if(!pane.isConnected)return;
+        if(pane.dataset.corpusNode)openCorpus(returning.unit,branchBook);
+        else{runtime.focus(pane.dataset.pane);followReadingPane(pane);}
+        if(!card)return;
+        card.closest('details').open=true;
+        runtime.selectAxiom(card);
+        card.scrollIntoView({block:'nearest',inline:'nearest'});
+      });
+    }
+  }
+  const fit=()=>{
+    mapWindow.draw();
+  };
+  const observer=new ResizeObserver(fit);observer.observe(strip);fit();
+  if(jump){
+    if(jump.target!==current.id&&nodes.has(jump.target))paintArrival(nodes.get(jump.target),jump.focus,jump.offset);
+    sendJump();
+  }else if(mappedRoute||data.reference)runtime.mapHandoffUntil=0;
+  const readingTarget=runtime.mapReadingTarget;
+  if(readingTarget?.work===work&&!mappedRoute&&!runtime.isRouting()){
+    const restore=runtime.restoreBookMapPosition;
+    runtime.restoreBookMapPosition=()=>{
+      restore?.();
+      if(runtime.mapReadingTarget===readingTarget&&revealReading(readingTarget))runtime.mapReadingTarget=null;
+    };
+  }
+  mounting=false;
+  return ()=>{
+    delete runtime.restoreBookMapPosition;
+    // Removing the corpus columns can clamp the strip all the way back to WB.
+    if(!mappedRoute&&!runtime.isRouting())view.stripLeft=strip.scrollLeft;
+    if(jump){
+      const pane=destinationPane(jump.focus);
+      if(pane&&Number.isFinite(jump.offset))jump.offset=offsetOf(pane);
+      if(pane&&(arrival||pane.dataset.corpusNode===jump.focus)){
+        const body=pane.querySelector('.window-body');
+        jump.readingTop=body?.scrollTop;
+        jump.openSections=[...pane.querySelectorAll('.care-section')].map(section=>section.open);
+      }
+      saveJump();
+    }
+    clearTimeout(jumpTimer);clearArrival();picker?.removeEventListener('change',chooseStyle);delete root.dataset.mapStyle;
+    doc.removeEventListener('keydown',onMapShortcut);
+    observer.disconnect();strip.removeEventListener('focusin',followPane);strip.removeEventListener('click',followPane);
+    delete runtime.markBookMapAxiom;delete runtime.openBookMapRoute;delete runtime.followBookMapFocus;
+    cancelAnimationFrame(frame);strip.removeEventListener('scroll',scrolled);
+    strip.style.removeProperty('--book-source-exit');for(const el of preview)el.remove();
+    delete runtime.bookMapSliderOptions;delete runtime.chooseBookMapSheet;
+    restoreBookControls?.();delete root.dataset.corpusOpen;divider.remove();mapWindow.destroy();api.destroy();host.remove();delete root.dataset.bookMap;delete root.dataset.bookMapSize;
+    deskHost?.removeAttribute('data-reading-ruler');
+  };
+}
+
+return attachBookMap;})();
+function layerColor(layer,identity=null){
+  const kind=String(layer||"").toUpperCase()
+  if(identity?.role==="corpus_stage"){
+    const accent=corpusStageColor(kind,identity)
+    if(accent)return accent
+  }
+  return kind==="MC"?mcLevelColor(identity):({...LAYER_COLORS,SOURCE:"#8a431d",PASSAGE:"#8a431d",TRACE:"#3d3d3d"})[kind]||"#333"
+}
 const readerLayerLabel = (layer,identity=null) => String(layer||"").toUpperCase()==="MC"?mcLevelLabel(identity):String(layer||"")
 const textClip = (value, limit=250) => { const text=String(value??""); return text.length>limit ? `${text.slice(0,limit).trim()}…` : text }
 const TEXT_SCALES = [.86,1,1.16,1.32]
@@ -514,7 +2348,7 @@ function installStudyPanePins(runtime){
     runtime.trackZoomState().mode==="read"&&frameWidth()>=960
   const scope=JSON.stringify([data?.stack?.work?.id||"",data?.connection?.id||""])
   const preferences=runtime.panePinPreferences||(runtime.panePinPreferences=new Map())
-  if(!preferences.has(scope))preferences.set(scope,{start:"source",end:""})
+  if(!preferences.has(scope))preferences.set(scope,{start:"",end:""})
   const pins=preferences.get(scope)
   const eventScope=runtime.eventScope||""
   const panes=()=>[...strip.children].filter(pane=>pane.matches(".desk-window[data-pane]"))
@@ -859,8 +2693,9 @@ function readerMenuBar(data,tabs,options={}){
   const editSource=options.file==null&&!data?.studio_book_file&&!data?.corpus_sheet&&!data?.corpus_build&&!isRouteReference(data?.reference)&&!data?.connection?.reference?readingSourceEditControl(data?.stack?.active_chapter):''
   const lineage=data?.lineage_available&&data?.stack?.work?.id?`<button type="button" class="desk-tab" data-open-reading-lineage><svg viewBox="0 0 20 20" aria-hidden="true">${lineageMenuIcon}</svg><span>Open in CARE Lineage</span></button>`:''
   const fileActions=lineage+editSource+(data?.write_beside_available?'<button type="button" class="desk-tab" data-write-beside-section>Write beside this section</button>':'')+(data?.send_library_book_available&&data?.stack?.work?.id?'<button type="button" class="desk-tab" data-send-reading-book aria-haspopup="dialog">Send book…</button>':'')
+  const mapStyle=data?.book_map?.current&&!data.studio_embed&&(!data.connection?.id||data.connection.id==='map-corpus:'+data.book_map.corpus)?'<label class="reader-display-choice"><span>Map style</span><select aria-label="Map style" data-reading-map-style><option value="slide-rule">Slide rule</option><option value="visor">Visor</option></select></label>':''
   const routeLayout=options.routeLayout?`<span class="desk-menu-heading">Route layout</span>${options.routeLayout}<div class="desk-menu-rule"></div>`:''
-  return `<div class="desk-reader-controls" role="group" aria-label="CARE reading menus">${readerMenu('book','File',fileActions+(fileActions?'<div class="desk-menu-rule"></div>':'')+routeLayout+readingFileControls(data)+book)}${readerMenu('navigate','Go',navigate)}${readerMenu('connections','Connections',connections||'<span class="desk-menu-empty">No connected readings available.</span>')}${readerMenu('view','View',portraitViews+studioFilter+view)}<section class="desk-menu-panel desk-layer-menu" data-reader-layers-panel role="dialog" aria-label="Reading layers" hidden>${connectionTabRail(tabs,data)}</section></div>`
+  return `<div class="desk-reader-controls" role="group" aria-label="CARE reading menus">${readerMenu('book','File',fileActions+(fileActions?'<div class="desk-menu-rule"></div>':'')+mapStyle+routeLayout+readingFileControls(data)+book)}${readerMenu('navigate','Go',navigate)}${readerMenu('connections','Connections',connections||'<span class="desk-menu-empty">No connected readings available.</span>')}${readerMenu('view','View',portraitViews+studioFilter+view)}<section class="desk-menu-panel desk-layer-menu" data-reader-layers-panel role="dialog" aria-label="Reading layers" hidden>${connectionTabRail(tabs,data)}</section></div>`
 }
 function portraitMenuAction(runtime,event){
   const control=event.target.closest('[data-portrait-open]');if(!control)return false
@@ -1195,7 +3030,7 @@ function paneTab(id,label){return `<button type="button" class="desk-tab" data-p
 const buildVersionName=option=>option?.version_number?`Version ${option.version_number}`:String(option?.version_label||option?.label||"Version").split(" · ")[0]
 function buildVersionControl(data){
   const options=arr(data?.build_versions),selected=String(data?.selected_build_id||data?.stack?.work?.id||"")
-  if(!options.length)return ""
+  if(!options.length||data?.book_map)return ""
   const current=options.find(option=>String(option.work_id||option.id)===selected)
   return `<button type="button" class="desk-tab desk-build-version" data-build-version-menu aria-label="Book versions · ${esc(buildVersionName(current))}" title="Choose book version" aria-haspopup="menu" aria-expanded="false"><span>${esc(buildVersionName(current))}</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg></button>`
 }
@@ -1301,6 +3136,67 @@ function bookmarkMenu(data,focused){
   return `<div class="pane-bookmark-heading"><div><strong>Bookmarks in this book</strong><small>${esc(data?.stack?.work?.title||"Your reading")}</small></div><button type="button" data-bookmark-close aria-label="Close bookmarks">×</button></div>${current}${rows?`<div class="pane-bookmark-list" role="group" aria-label="Saved readings">${rows}</div>`:`<div class="pane-bookmark-empty">${bookmarkIcon()}<strong>Keep a place worth returning to</strong><p>Bookmark a source passage, whole chapter or CARE pane to find it here.</p></div>`}${unit?"":'<p class="pane-bookmark-footnote">Use the bookmark beside a passage or in a reading pane.</p>'}`
 }
 
+function paintBookmarkButton(button,active,saveLabel,removeLabel){
+  const wasActive=button.getAttribute('aria-pressed')==='true'
+  if(wasActive===active)return
+  const before=wasActive?removeLabel:saveLabel,after=active?removeLabel:saveLabel
+  button.setAttribute('aria-pressed',String(active))
+  for(const attribute of ['aria-label','title']){
+    const label=button.getAttribute(attribute)
+    if(label?.startsWith(before))button.setAttribute(attribute,after+label.slice(before.length))
+  }
+}
+function paintPaneBookmarkButtons(root,bookmarks){
+  for(const button of root.querySelectorAll('[data-bookmark-toggle]')){
+    if(button.closest('.pane-bookmark-menu,[data-connection-book],[data-connection-field]'))continue
+    const {bookmarkToggle,bookmarkPassage,bookmarkLayer,sourcePane}=button.dataset
+    const active=bookmarks.some(row=>String(row.care_unit_id)===bookmarkToggle&&
+      String(row.passage_id||'')===(bookmarkPassage||'')&&
+      (bookmarkLayer!=='SOURCE'||String(row.source_pane||'')===(sourcePane||'')))
+    paintBookmarkButton(button,active,'Bookmark ','Remove bookmark for ')
+  }
+}
+function paintAxiomBookmarkButtons(runtime){
+  const favourites=new Set(arr(runtime.data?.favourite_axiom_ids).map(String))
+  for(const button of runtime.root.querySelectorAll('[data-favourite-axiom]')){
+    const row=button.closest('.axiom-row')
+    const card=row?.querySelector('[data-select-axiom]')
+    const target=runtime.axiomBookmarkTarget?.(card)||corpusAxiomBookmarkTarget(runtime.data,card)
+    if(runtime.axiomBookmarkTarget&&!target)continue
+    const active=target?.active??favourites.has(button.dataset.favouriteAxiom)
+    paintBookmarkButton(button,active,'Save axiom','Remove saved axiom')
+    row?.classList.toggle('reader-axiom-saved',active)
+  }
+}
+function paintStudyDeskBookmarks(runtime){
+  const {root,data}=runtime,bookmarks=bookBookmarks(data)
+  paintPaneBookmarkButtons(root,bookmarks)
+  paintAxiomBookmarkButtons(runtime)
+  for(const anchor of root.querySelectorAll('[data-bookmark-menu]')){
+    const count=bookmarks.length, badge=anchor.querySelector('small')
+    anchor.setAttribute('aria-label',`Bookmarks in this book${count?` · ${count}`:''}`)
+    if(!count){badge?.remove();continue}
+    const label=badge||root.ownerDocument.createElement('small')
+    label.textContent=String(count)
+    if(!badge){label.setAttribute('aria-hidden','true');anchor.append(label)}
+  }
+  const popup=runtime.bookmarkMenu?.element
+  if(!popup)return
+  const focused=popup.querySelector(':focus'),list=popup.querySelector('.pane-bookmark-list')
+  const scroll=list?.scrollTop||0
+  popup.innerHTML=bookmarkMenu(data,runtime.focused)
+  const nextList=popup.querySelector('.pane-bookmark-list')
+  if(nextList)nextList.scrollTop=scroll
+  if(focused){
+    const selector=focused.hasAttribute('data-bookmark-toggle')?'[data-bookmark-toggle]':'[data-bookmark-open]:not(:disabled)'
+    const buttons=[...popup.querySelectorAll(selector)]
+    const next=buttons.find(button=>Object.entries(focused.dataset).every(([name,value])=>button.dataset[name]===value))
+      || popup.querySelector('[data-bookmark-close]')
+    next?.focus({preventScroll:true})
+  }
+  runtime.positionBookmarkMenu?.()
+}
+
 const etchedRouteIcon=()=>'<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v4c0 3 8 1 8 5v3M6 8v8"/><circle cx="6" cy="3" r="1.4"/><circle cx="6" cy="17" r="1.4"/><circle cx="14" cy="17" r="1.4"/></svg><span class="reader-action-tip" aria-hidden="true">Routes</span>'
 const noRoutesMark='<span class="reader-no-routes" role="img" aria-label="No routes" title="No routes"></span>'
 function bookmarkableAxioms(data){
@@ -1314,6 +3210,13 @@ function bookmarkableAxioms(data){
   const reference=data?.reference
   if(reference){add(reference,reference.unit_id,reference.layer);for(const rows of Object.values(reference.route_layers||{}))for(const item of arr(rows))add(item,item.unit_id,item.layer)}
   return targets
+}
+function corpusAxiomBookmarkTarget(data,card){
+  const pane=card?.closest("[data-corpus-node][data-corpus-scope]"),id=card?.dataset.selectAxiom
+  const scope=pane?.dataset.corpusScope,work=data?.stack?.work?.id
+  if(!scope||!id||!work)return null
+  return {work_id:work,unit_id:pane.dataset.corpusNode,corpus_scope:scope,
+    active:arr(data.corpus_axiom_bookmarks?.[scope]).includes(id)}
 }
 function decorateAxiomStudioUse(axiom,id,count){
   const row=axiom.closest(".axiom-row"),heading=axiom.querySelector(".axiom-id,.route-card-id")
@@ -1657,9 +3560,9 @@ function setupStudioPaneFilters(runtime){
     runtime.queueThreads?.()
   }
 }
-function decorateReadingActions(runtime){
-  const root=runtime.root,targets=bookmarkableAxioms(runtime.data),favourites=new Set(arr(runtime.data?.favourite_axiom_ids).map(String))
-  const studioCounts=runtime.data?.studio_axiom_draft_counts,paintStudio=studioCounts||runtime.hasStudioAxiomUses,studioPlacements=[]
+function decorateReadingActions(runtime,root=runtime.root){
+  const targets=bookmarkableAxioms(runtime.data),favourites=new Set(arr(runtime.data?.favourite_axiom_ids).map(String))
+  const studioCounts=runtime.data?.studio_axiom_draft_counts,paintStudio=root===runtime.root&&(studioCounts||runtime.hasStudioAxiomUses),studioPlacements=[]
   root.querySelectorAll("[data-open-axiom-routes],[data-open-passage-routes]").forEach(button=>{
     if(!button.classList.contains("reader-route-action")){button.classList.add("reader-route-action");button.innerHTML=etchedRouteIcon()}
   })
@@ -1669,18 +3572,24 @@ function decorateReadingActions(runtime){
     if(studioPlacement)studioPlacements.push(studioPlacement)
     if(runtime.data?.reading_bookmarks_available===false)return
     if(axiom.closest("[data-connection-book],[data-connection-field]"))return
-    const target=runtime.axiomBookmarkTarget?runtime.axiomBookmarkTarget(axiom):targets.get(id)
+    const target=runtime.axiomBookmarkTarget?runtime.axiomBookmarkTarget(axiom):corpusAxiomBookmarkTarget(runtime.data,axiom)||targets.get(id)
     const row=axiom.closest(".axiom-row")
     if(!row||!target)return
     const active=target.active??favourites.has(id),label=`${active?"Remove saved axiom":"Save axiom"} · ${id}`
     let button=row.querySelector("[data-favourite-axiom]")
-    if(!button){button=root.ownerDocument.createElement("button");button.type="button";button.classList.add("reader-axiom-mark");button.setAttribute("data-favourite-axiom",id);button.innerHTML=bookmarkIcon();row.append(button)}
+    if(!button){
+      button=root.ownerDocument.createElement("button")
+      button.type="button";button.classList.add("reader-axiom-mark");button.setAttribute("data-favourite-axiom",id);button.innerHTML=bookmarkIcon()
+      row.append(button)
+    }
     button.setAttribute("aria-pressed",String(active));button.setAttribute("aria-label",label);button.title=label
     if(target.scope)button.dataset.compareAxiomBookmark=`${target.scope}|${id}`
     row.classList.add("reader-has-mark");row.classList.toggle("reader-axiom-saved",active)
   })
-  placeAxiomStudioUses(runtime,studioPlacements)
-  runtime.hasStudioAxiomUses=Boolean(studioCounts)
+  if(root===runtime.root){
+    placeAxiomStudioUses(runtime,studioPlacements)
+    runtime.hasStudioAxiomUses=Boolean(studioCounts)
+  }
   if(runtime.data?.reading_bookmarks_available===false){
     root.querySelectorAll("[data-bookmark-toggle],[data-favourite-axiom]").forEach(button=>button.remove())
     return
@@ -1697,15 +3606,24 @@ function decorateReadingActions(runtime){
   })
 }
 function setupAxiomFavourites(runtime){
-  runtime.toggleAxiomFavourite=id=>{
+  runtime.toggleAxiomFavourite=(id,card)=>{
     if(runtime.data?.reading_bookmarks_available===false)return
-    const care_item_id=String(id||""),target=bookmarkableAxioms(runtime.data).get(care_item_id)
+    const care_item_id=String(id||""),target=corpusAxiomBookmarkTarget(runtime.data,card)||bookmarkableAxioms(runtime.data).get(care_item_id)
     if(!target)return
-    runtime.api?.setTriggerValue("axiom_favourite_action",{care_item_id,work_id:target.work_id,active:!arr(runtime.data?.favourite_axiom_ids).map(String).includes(care_item_id),token:`${Date.now()}-${Math.random().toString(36).slice(2)}`})
+    const active=target.active??arr(runtime.data?.favourite_axiom_ids).includes(care_item_id)
+    const corpus=target.corpus_scope?{corpus_scope:target.corpus_scope,unit_id:target.unit_id}:{}
+    runtime.api?.setTriggerValue("axiom_favourite_action",{care_item_id,work_id:target.work_id,active:!active,...corpus,token:`${Date.now()}-${Math.random().toString(36).slice(2)}`})
   }
   const click=runtime.onClick;runtime.onClick=event=>{
     const button=event.target?.closest?.("[data-favourite-axiom]")
-    if(button){event.preventDefault();event.stopPropagation?.();if(!button.disabled&&!button.closest("[data-connection-book],[data-connection-field]"))runtime.toggleAxiomFavourite(button.dataset.favouriteAxiom);return}
+    if(button){
+      event.preventDefault();event.stopPropagation?.()
+      if(!button.disabled&&!button.closest("[data-connection-book],[data-connection-field]")){
+        const card=button.closest(".axiom-row")?.querySelector("[data-select-axiom]")
+        runtime.toggleAxiomFavourite(button.dataset.favouriteAxiom,card)
+      }
+      return
+    }
     return click(event)
   }
 }
@@ -1842,24 +3760,24 @@ function sheetBuildVersionChoices(unit){
   return choices.some(option=>!option.current)?choices:[]
 }
 const sheetVersionHeading=(choices,readingModes=false)=>choices.length||readingModes?"Language & versions":"Language & translation"
-function activeTranslationSheet(data,focused){
+function activeTranslationSheet(data,focused,{paneMenu=false}={}){
   if(data?.studio_book_file||isRouteReference(data?.reference))return null
   const chapter=data?.stack?.active_chapter
-  if(focused==="source"&&chapter?.source_versions&&arr(chapter.source_versions.options).length)return sourceTranslationSheet(chapter)
+  if(focused==="source"&&chapter?.raw_unit_id&&(paneMenu||arr(chapter.source_versions?.options).length))return sourceTranslationSheet(chapter)
   const unit=arr(data?.stack?.care_path).find(row=>String(row.id)===String(focused))
   if(!unit||!["CH","CL","MC","WB"].includes(String(unit.type).toUpperCase()))return null
-  return arr(unit.sheet_versions?.options).length||canSwitchSheetBuilds(data)?unit:null
+  return paneMenu||arr(unit.sheet_versions?.options).length||canSwitchSheetBuilds(data)?unit:null
 }
 function sourceTranslationSheet(chapter){return {id:chapter.raw_unit_id,type:"SOURCE",title:chapter.title,sheet_versions:chapter.source_versions}}
-function sheetVersionTrigger(unit,{pane=false,allowSingle=false,readingModes=false,buildChoices=sheetBuildVersionChoices(unit)}={}){
+function sheetVersionTrigger(unit,{pane=false,allowSingle=false,paneMenu=false,readingModes=false,buildChoices=sheetBuildVersionChoices(unit)}={}){
   const versions=unit?.sheet_versions,options=arr(versions?.options)
-  if(!unit||!options.length&&!buildChoices.length&&!readingModes)return ""
+  if(!unit||!options.length&&!buildChoices.length&&!readingModes&&!paneMenu)return ""
   const languages=new Set(options.filter(option=>option.available!==false).map(option=>String(option.language_code||"").toLowerCase()).filter(Boolean))
   const hasQuotationReading=options.some(option=>option.available!==false&&option.translate_quotations===true)
-  if(pane&&!allowSingle&&languages.size<2&&!hasQuotationReading&&!buildChoices.length)return ""
-  const label=sheetVersionHeading(buildChoices,readingModes)+' · '+(unit.identity?.title||unit.title||unit.id)
+  if(pane&&!allowSingle&&!paneMenu&&languages.size<2&&!hasQuotationReading&&!buildChoices.length)return ""
+  const label=(paneMenu?"CARE menu":sheetVersionHeading(buildChoices,readingModes))+' · '+(unit.identity?.title||unit.title||unit.id)
   const content=pane?'':'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M9 3v2M5 5c1 6 5 9 9 11M13 5c-1 6-5 9-10 12M14 21l4-10 4 10M15.5 17h5"/></svg>'
-  return `<button type="button" class="${pane?'pane-language':'desk-tab desk-sheet-version'}" data-sheet-version-menu="${esc(unit.id)}"${readingModes?" data-version-mode-entry":""} aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(label)}" title="${esc(label)}">${content}</button>`
+  return `<button type="button" class="${pane?'pane-language':'desk-tab desk-sheet-version'}" data-sheet-version-menu="${esc(unit.id)}"${paneMenu?' data-care-pane-menu':''}${readingModes?" data-version-mode-entry":""} aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(label)}" title="${esc(label)}">${content}</button>`
 }
 const translationLanguages=(versions,translateQuotations=false)=>arr(versions?.[translateQuotations?"quotation_language_options":"language_options"])
 const translationOptionsMarkup=(languages,selected)=>languages.map(option=>`<option value="${esc(option.code)}"${String(option.code)===String(selected)?" selected":""}>${esc(option.label||option.code)}</option>`).join("")
@@ -1883,9 +3801,10 @@ function paneTranslationState(runtime,unit){
       ?String(feedback.message||""):""
   return {busy:Boolean(pending),message}
 }
-function sheetBuildVersionPicker(choices,workId,canCompare,{adding=false}={}){
+function sheetBuildVersionPicker(choices,workId,canCompare,{adding=false,compareOnly=false}={}){
   const eligible=choices.filter(option=>option.available===true).length
   const compareControl=canCompare&&eligible>1?`<button type="button" data-compare-build-mode aria-expanded="false">Compare…</button>`:""
+  if(compareOnly&&!compareControl)return "";
   const rows=choices.map(option=>{
     const id=String(option.work_id),current=id===workId,available=option.available===true
     const name=option.model_label||option.version_label||option.label||id
@@ -1896,7 +3815,28 @@ function sheetBuildVersionPicker(choices,workId,canCompare,{adding=false}={}){
   }).join("")
   if(adding)return `<section class="sheet-build-version-picker" aria-label="Versions to add" data-comparing="true"><div class="sheet-build-version-list">${rows}</div><div class="sheet-build-version-footer"><span data-compare-add-count aria-live="polite"></span><button type="button" data-compare-reading-action="add_readings" disabled>Add selected</button></div></section>`
   const footer=compareControl?`<div class="sheet-build-version-footer" hidden><span data-compare-build-count aria-live="polite"></span><button type="button" data-compare-build-open disabled>Compare selected</button></div>`:""
-  return `<section class="sheet-build-version-picker" aria-label="Book versions"><div class="sheet-build-version-heading"><strong>Book versions</strong>${compareControl}</div><div class="sheet-build-version-list">${rows}</div>${footer}</section>`
+  return `<section class="sheet-build-version-picker"${compareOnly?" data-compare-only":""} aria-label="Book versions"><div class="sheet-build-version-heading"><strong>Book versions</strong>${compareControl}</div><div class="sheet-build-version-list">${rows}</div>${footer}</section>`
+}
+const selectedSheetBuilds=picker=>[...picker.querySelectorAll('[data-open-sheet-build][data-build-available="true"][aria-pressed="true"]')].map(row=>row.dataset.openSheetBuild)
+function paintSheetBuildComparison(picker,selected,{opening=false}={}){
+  const toggle=picker?.querySelector('[data-compare-build-mode]');if(!toggle)return
+  const comparing=selected!==null
+  picker.dataset.comparing=String(comparing)
+  toggle.setAttribute('aria-expanded',String(comparing))
+  toggle.textContent=comparing?'Cancel':'Compare…'
+  toggle.disabled=opening
+  picker.querySelector('.sheet-build-version-footer').hidden=!comparing
+  for(const row of picker.querySelectorAll('[data-open-sheet-build][data-build-available="true"]')){
+    row.disabled=opening||(!comparing&&row.hasAttribute('aria-current'))
+    if(comparing)row.setAttribute('aria-pressed',String(selected.includes(row.dataset.openSheetBuild)))
+    else row.removeAttribute('aria-pressed')
+  }
+  const count=selectedSheetBuilds(picker).length,button=picker.querySelector('[data-compare-build-open]')
+  picker.querySelector('[data-compare-build-count]').textContent=count?`${count} selected`:'Choose readings to compare'
+  button.disabled=count<2
+  if(opening)button.setAttribute('aria-disabled','true')
+  else button.removeAttribute('aria-disabled')
+  button.textContent=opening?'Opening Compare…':'Compare selected'
 }
 function compareSheetVersionActions({canClose,choices}){
   const close=canClose?'<button type="button" data-compare-reading-action="close_reading">Close this pane</button>':""
@@ -1920,7 +3860,7 @@ function setupSheetVersionMenu(runtime){
     return arr(versions?.options).some(option=>option.available!==false&&
       (runtime.data.mode!=="compare"||String(option.id)!==String(versions.selected_id)))?unit:null
   }
-  runtime.closeSheetVersionMenu=({restoreFocus=false}={})=>{const popup=runtime.sheetVersionPopover;if(!popup)return;runtime.sheetVersionPopover=null;popup.anchor.setAttribute("aria-expanded","false");popup.element.remove();if(restoreFocus&&popup.anchor.isConnected!==false)popup.anchor.focus({preventScroll:true})}
+  runtime.closeSheetVersionMenu=({restoreFocus=false,resumePrefetch=true}={})=>{const popup=runtime.sheetVersionPopover;if(!popup)return;runtime.sheetVersionPopover=null;popup.anchor.setAttribute("aria-expanded","false");popup.element.remove();if(restoreFocus&&popup.anchor.isConnected!==false)popup.anchor.focus({preventScroll:true});if(resumePrefetch&&!popup.comparisonRequest)studyNavigationPrefetch(runtime)}
   runtime.positionSheetVersionMenu=()=>{
     const popup=runtime.sheetVersionPopover;if(!popup)return
     const bounds=root.getBoundingClientRect(),anchor=popup.anchor.getBoundingClientRect(),width=Math.max(0,Math.min(360,bounds.width-16)),top=Math.max(8,Math.min(bounds.height-160,anchor.bottom-bounds.top+8))
@@ -1928,16 +3868,18 @@ function setupSheetVersionMenu(runtime){
   }
   runtime.openSheetVersionMenu=(anchor,{restore=false,sourceTitle=false}={})=>{
     const pane=anchor?.closest?.(".desk-window[data-pane]")
+    const scrollLock=anchor?.hasAttribute?.('data-care-pane-menu')&&root.dataset?.scrollLock!==undefined?root.dataset.scrollLock==='true':null
     const referencedPane=pane?.dataset.pane==="source"?"source":anchor?.dataset.sheetVersionMenu
-    const unit=sourceTitle?runtime.sourceVersionForTitle(anchor):runtime.translationUnit?.(anchor)??activeTranslationSheet(runtime.data,pane?referencedPane:runtime.focused)
+    const unit=sourceTitle?runtime.sourceVersionForTitle(anchor):runtime.translationUnit?.(anchor)??activeTranslationSheet(runtime.data,pane?referencedPane:runtime.focused,{paneMenu:scrollLock!==null})
     if(!unit||(!sourceTitle&&String(unit.id)!==anchor?.dataset.sheetVersionMenu))return
     const same=runtime.sheetVersionPopover?.anchor===anchor;runtime.closeSheetVersionMenu();if(same&&!restore)return
     runtime.closeBuildVersionMenu?.();runtime.closeConnectionDiscovery?.()
     const canSwitch=canSwitchSheetBuilds(runtime.data)&&unit.type!=="SOURCE",availableOnly=runtime.data.mode==="compare",readingModes=canSwitch||availableOnly,buildChoices=canSwitch?sheetBuildVersionChoices(unit):[]
     const stack=runtime.translationStack?.(anchor)||runtime.data.stack,compareActions=runtime.compareSheetActionsFor?.(anchor)
-    const element=doc.createElement("section");element.className="build-version-menu sheet-version-popover";if(readingModes)element.setAttribute("data-version-mode-entry","");element.setAttribute("role","dialog");element.setAttribute("aria-label",`${sheetVersionHeading(buildChoices,readingModes)} · ${unit.identity?.title||unit.title||unit.id}`);element.innerHTML=sheetVersionControl(unit,stack,{canTranslateBook:runtime.data.book_translation_available,availableOnly,canCompare:runtime.data.compare_available,readingModes,buildChoices,compareActions,...paneTranslationState(runtime,unit)})
+    const heading=scrollLock===null?sheetVersionHeading(buildChoices,readingModes):"CARE menu"
+    const element=doc.createElement("section");element.className="build-version-menu sheet-version-popover";if(readingModes)element.setAttribute("data-version-mode-entry","");element.setAttribute("role","dialog");element.setAttribute("aria-label",`${heading} · ${unit.identity?.title||unit.title||unit.id}`);element.innerHTML=sheetVersionControl(unit,stack,{canTranslateBook:runtime.data.book_translation_available,availableOnly,canCompare:runtime.data.compare_available,compareOnly:Boolean(runtime.data.book_map),readingModes,buildChoices,compareActions,scrollLock,...paneTranslationState(runtime,unit)})
     root.append(element);runtime.sheetVersionPopover={anchor,element,id:String(unit.id),workId:String(stack.work.id),pane:referencedPane&&Boolean(pane)?referencedPane:""};anchor.setAttribute("aria-expanded","true");runtime.positionSheetVersionMenu()
-    if(!restore)(element.querySelector("[data-sheet-version]")||element.querySelector("[data-compare-reading-action='open_reading'],[data-open-sheet-build]:not(:disabled),[data-sheet-reading-mode],[data-compare-return-reading]"))?.focus({preventScroll:true})
+    if(!restore)(element.querySelector("[data-pane-scroll-lock]")||element.querySelector("[data-sheet-version]")||element.querySelector("[data-compare-reading-action='open_reading'],[data-open-sheet-build]:not(:disabled),[data-sheet-reading-mode],[data-compare-return-reading]"))?.focus({preventScroll:true})
   }
   runtime.paintSheetVersionControl=()=>{
     const slot=root.querySelector("[data-sheet-version-slot]");if(!slot)return
@@ -1946,16 +3888,42 @@ function setupSheetVersionMenu(runtime){
     if(popup&&(popup.workId!==String(runtime.data?.stack?.work?.id)||(!popup.pane&&popup.id!==String(unit?.id))))runtime.closeSheetVersionMenu()
     if(slot.innerHTML!==markup&&!runtime.sheetVersionPopover)slot.innerHTML=markup
     const saved=runtime.pendingSheetVersionMenu;runtime.pendingSheetVersionMenu=null
-    if(saved&&unit&&saved.id===String(unit.id)&&saved.workId===String(runtime.data.stack.work.id)){
-      const anchor=slot.querySelector("[data-sheet-version-menu]");runtime.openSheetVersionMenu(anchor,{restore:true})
-      const popup=runtime.sheetVersionPopover?.element,input=popup?.querySelector("[data-translation-language]")
-      if(saved.translateQuotations&&popup?.querySelector("[data-translate-quotations]"))setQuotationTranslationPolicy(popup,{...unit.sheet_versions,translating:paneTranslationState(runtime,unit).busy||unit.sheet_versions.translating},true,{language:saved.language})
+    if(saved&&saved.workId===String(runtime.data?.stack?.work?.id)){
+      const paneAnchor=saved.pane&&root.querySelector(`[data-pane="${CSS.escape(saved.pane)}"] [data-sheet-version-menu="${CSS.escape(saved.id)}"]`)
+      const anchor=paneAnchor||(saved.id===String(unit?.id)?slot.querySelector("[data-sheet-version-menu]"):null)
+      if(!anchor)return
+      runtime.openSheetVersionMenu(anchor,{restore:true})
+      const restored=runtime.sheetVersionPopover
+      if(!restored)return
+      const popup=restored.element,input=popup.querySelector("[data-translation-language]")
+      const target=paneAnchor?activeTranslationSheet(runtime.data,saved.pane):unit
+      if(saved.translateQuotations&&target&&popup.querySelector("[data-translate-quotations]"))setQuotationTranslationPolicy(popup,{...target.sheet_versions,translating:paneTranslationState(runtime,target).busy||target.sheet_versions.translating},true,{language:saved.language})
       if(input&&[...input.options].some(option=>option.value===saved.language))input.value=saved.language
-      if(saved.focus)popup?.querySelector(saved.focus)?.focus({preventScroll:true})
+      const picker=popup.querySelector('.sheet-build-version-picker')
+      if(saved.builds&&picker?.querySelector('[data-compare-build-mode]')){
+        restored.comparisonRequest=saved.comparisonRequest!==runtime.data.version_action_result?saved.comparisonRequest:null
+        paintSheetBuildComparison(picker,saved.builds,{opening:Boolean(restored.comparisonRequest)})
+      }
+      if(saved.focus)popup.querySelector(saved.focus)?.focus({preventScroll:true})
+      popup.scrollTop=saved.scrollTop
     }
   }
   const paintFocus=runtime.paintFocus;runtime.paintFocus=()=>{paintFocus();runtime.paintSheetVersionControl()}
-  runtime.captureVersionMenus=()=>{const popup=runtime.sheetVersionPopover,saved=runtime.savedSheetVersionMenu;runtime.savedSheetVersionMenu=null;if(!popup)return saved?[saved]:[];const menu=popup.element,focused=menu.querySelector(":focus");return [{id:popup.id,workId:popup.workId,language:menu.querySelector("[data-translation-language]")?.value,translateQuotations:menu.querySelector("[data-translate-quotations]")?.checked===true,focus:["[data-sheet-version]","[data-open-sheet-build]:not(:disabled)","[data-compare-build-mode]","[data-sheet-reading-mode]","[data-translation-language]","[data-translate-quotations]","[data-translate-sheet]"].find(selector=>focused?.matches(selector))||null}]}
+  runtime.captureVersionMenus=()=>{
+    const popup=runtime.sheetVersionPopover,saved=runtime.savedSheetVersionMenu
+    runtime.savedSheetVersionMenu=null
+    if(!popup)return saved?[saved]:[]
+    const menu=popup.element,focused=menu.querySelector(':focus')
+    const picker=menu.querySelector('.sheet-build-version-picker[data-comparing="true"]')
+    const focusedBuild=focused?.dataset?.openSheetBuild
+    const focus=focusedBuild?`[data-open-sheet-build="${CSS.escape(focusedBuild)}"]`:
+      ['[data-pane-scroll-lock]','[data-sheet-version]','[data-compare-build-mode]','[data-compare-build-open]','[data-sheet-reading-mode]',
+       '[data-translation-language]','[data-translate-quotations]','[data-translate-sheet]'].find(selector=>focused?.matches(selector))
+    return [{id:popup.id,workId:popup.workId,pane:popup.pane,focus,scrollTop:menu.scrollTop,
+      language:menu.querySelector('[data-translation-language]')?.value,
+      translateQuotations:menu.querySelector('[data-translate-quotations]')?.checked===true,
+      builds:picker?selectedSheetBuilds(picker):null,comparisonRequest:popup.comparisonRequest}]
+  }
   runtime.restoreVersionMenus=states=>{runtime.pendingSheetVersionMenu=states[0]||null}
   runtime.onSheetPaneFocus=event=>{const pane=event.target?.closest?.("[data-pane]");if(pane&&pane.dataset.pane!==runtime.focused){runtime.focused=pane.dataset.pane;runtime.paintFocus()}}
   const onClick=runtime.onClick;runtime.onClick=event=>{
@@ -1963,6 +3931,12 @@ function setupSheetVersionMenu(runtime){
     const anchor=event.target?.closest?.("[data-sheet-version-menu]")
     if(anchor){event.preventDefault();runtime.openSheetVersionMenu(anchor);return}
     if(event.target?.closest?.("[data-sheet-version-close]")){event.preventDefault();runtime.closeSheetVersionMenu({restoreFocus:true});return}
+    const lock=event.target?.closest?.('[data-pane-scroll-lock]'),popup=runtime.sheetVersionPopover
+    if(lock&&popup?.element.contains(lock)){
+      const pane=popup.anchor.closest('[data-pane]')?.dataset.pane
+      root.dispatchEvent(new view.CustomEvent('care-scroll-lock-toggle',{bubbles:true,composed:true,detail:{enabled:lock.checked,pane}}))
+      return
+    }
     return onClick(event)
   }
   const onKey=runtime.onKey;runtime.onKey=event=>{
@@ -1972,7 +3946,7 @@ function setupSheetVersionMenu(runtime){
   }
   const outside=event=>{const popup=runtime.sheetVersionPopover,path=event.composedPath?.()||[];if(popup&&!path.includes(popup.element)&&!path.includes(popup.anchor)&&!popup.element.contains(event.target)&&!popup.anchor.contains(event.target))runtime.closeSheetVersionMenu()}
   runtime.attachSheetVersionMenu=()=>{doc.addEventListener("pointerdown",outside,true);view?.addEventListener("resize",runtime.positionSheetVersionMenu);root.addEventListener("scroll",runtime.positionSheetVersionMenu,true);for(const event of ["pointerdown","focusin","wheel"])root.addEventListener(event,runtime.onSheetPaneFocus,{passive:true})}
-  runtime.cleanupSheetVersionMenu=()=>{runtime.savedSheetVersionMenu=runtime.captureVersionMenus()[0]||null;runtime.closeSheetVersionMenu();doc.removeEventListener("pointerdown",outside,true);view?.removeEventListener("resize",runtime.positionSheetVersionMenu);root.removeEventListener("scroll",runtime.positionSheetVersionMenu,true);for(const event of ["pointerdown","focusin","wheel"])root.removeEventListener(event,runtime.onSheetPaneFocus)}
+  runtime.cleanupSheetVersionMenu=()=>{runtime.savedSheetVersionMenu=runtime.captureVersionMenus()[0]||null;runtime.closeSheetVersionMenu({resumePrefetch:false});doc.removeEventListener("pointerdown",outside,true);view?.removeEventListener("resize",runtime.positionSheetVersionMenu);root.removeEventListener("scroll",runtime.positionSheetVersionMenu,true);for(const event of ["pointerdown","focusin","wheel"])root.removeEventListener(event,runtime.onSheetPaneFocus)}
 }
 function setupVersionControls(runtime){
   const currentWork=()=>String(runtime.data?.stack?.work?.id||"")
@@ -1988,15 +3962,13 @@ function setupVersionControls(runtime){
     const unit=activeTranslationSheet(runtime.data,pane||runtime.focused)
     return unit&&String(unit.id)===menu.dataset.sheetVersions?{menu,unit,versions:unit.sheet_versions||{}}:null
   }
-  const sendReadingMode=(action,sheet,fields)=>{
-    runtime.closeSheetVersionMenu?.()
-    runtime.api?.setTriggerValue("book_action",{action,work:currentWork(),layer:sheet.unit.type,id:String(sheet.unit.id),...fields,nonce:`${Date.now()}-${Math.random()}`})
-  }
-  const selectedBuilds=picker=>[...picker.querySelectorAll('[data-open-sheet-build][data-build-available="true"][aria-pressed="true"]')].map(row=>row.dataset.openSheetBuild)
-  const updateCompareCount=picker=>{
-    const count=selectedBuilds(picker).length
-    picker.querySelector("[data-compare-build-count]").textContent=count?`${count} selected`:"Choose readings to compare"
-    picker.querySelector("[data-compare-build-open]").disabled=count<2
+  const sendReadingMode=(action,sheet,fields,picker)=>{
+    const nonce=`${Date.now()}-${Math.random()}`
+    if(action==='compare_versions'){
+      if(runtime.sheetVersionPopover)runtime.sheetVersionPopover.comparisonRequest=nonce
+      paintSheetBuildComparison(picker,fields.builds,{opening:true})
+    }else runtime.closeSheetVersionMenu?.()
+    runtime.api?.setTriggerValue("book_action",{action,work:currentWork(),layer:sheet.unit.type,id:String(sheet.unit.id),...fields,nonce})
   }
   runtime.onVersionChange=event=>{
     const input=event.target
@@ -2023,27 +3995,27 @@ function setupVersionControls(runtime){
       const mode=versionChoice.dataset.sheetReadingMode
       if(["library","lineage","laterals"].includes(mode)){sendReadingMode("reading_mode",sheet,{mode});return}
       const picker=versionChoice.closest(".sheet-build-version-picker")
-      if(!picker)return
+      if(!picker||runtime.sheetVersionPopover?.comparisonRequest)return
       const choices=sheetBuildVersionChoices(sheet.unit),comparing=picker.dataset.comparing==="true"
       if(versionChoice.hasAttribute("data-compare-build-mode")){
         if(!runtime.data.compare_available)return
-        picker.dataset.comparing=String(!comparing);versionChoice.setAttribute("aria-expanded",String(!comparing));versionChoice.textContent=comparing?"Compare…":"Cancel"
-        picker.querySelector(".sheet-build-version-footer").hidden=comparing
-        for(const row of picker.querySelectorAll('[data-open-sheet-build][data-build-available="true"]')){
-          row.disabled=comparing&&row.hasAttribute("aria-current")
-          if(comparing)row.removeAttribute("aria-pressed");else row.setAttribute("aria-pressed",String(row.hasAttribute("aria-current")))
-        }
-        updateCompareCount(picker)
+        const current=choices.find(option=>option.available===true&&String(option.work_id)===currentWork())
+        paintSheetBuildComparison(picker,comparing?null:current?[String(current.work_id)]:[])
+        runtime.positionSheetVersionMenu?.()
         return
       }
       if(versionChoice.hasAttribute("data-compare-build-open")){
-        const builds=selectedBuilds(picker).filter(id=>choices.some(choice=>choice.available===true&&String(choice.work_id)===id))
-        if(runtime.data.compare_available&&comparing&&builds.length>1)sendReadingMode("compare_versions",sheet,{builds})
+        const builds=selectedSheetBuilds(picker).filter(id=>choices.some(choice=>choice.available===true&&String(choice.work_id)===id))
+        if(runtime.data.compare_available&&comparing&&builds.length>1)sendReadingMode("compare_versions",sheet,{builds},picker)
         return
       }
       const work_id=versionChoice.dataset.openSheetBuild,option=choices.find(row=>String(row.work_id)===work_id)
       if(option?.available!==true)return
-      if(comparing){versionChoice.setAttribute("aria-pressed",String(versionChoice.getAttribute("aria-pressed")!=="true"));updateCompareCount(picker);return}
+      if(comparing){
+        const selected=selectedSheetBuilds(picker)
+        paintSheetBuildComparison(picker,selected.includes(work_id)?selected.filter(id=>id!==work_id):[...selected,work_id])
+        return
+      }
       if(work_id!==currentWork()){
         runtime.closeSheetVersionMenu?.({restoreFocus:true})
         emit({kind:"viewer_build",work_id,source_work_id:currentWork(),unit_id:String(sheet.unit.id)})
@@ -2159,6 +4131,10 @@ function sliderOptions(stack,layer){
   const active=arr(stack?.care_path).find(unit=>sheetLayerKey(unit)===layer)
   return localizedSliderOptions(options,layer,active)
 }
+function readingSliderOptions(runtime,input){
+  const key=input.dataset.sheetSlider;
+  return runtime.bookMapSliderOptions?.[key] ?? sliderOptions(runtime.data?.stack,key);
+}
 function localizedSliderOptions(options,layer,reading){
   const source=layer==="SOURCE",language=source?reading?.source_language:reading?.sheet_language
   const rendition=source?reading?.source_rendition_type:reading?.rendition_type
@@ -2185,9 +4161,12 @@ const sliderIndex=(value,length)=>Math.round(sliderPosition(value,length))
 const sliderMagneticPosition=(value,length)=>sliderIndex(value,length)
 const sliderBook=input=>input?.closest?.("[data-connection-book]")?.dataset?.connectionBook||input?.closest?.("[data-book]")?.dataset?.book||""
 const sliderMemoryKey=input=>`${sliderBook(input)}|${input.dataset.sheetSlider}`
-const sliderTitle=option=>option.identity?.title||option.title||option.label||option.id
+const sliderGeneratedTitle=option=>option.identity?.title||option.title||option.label||option.id
+const sliderRange=option=>option?.range_label||option?.identity?.range_label
+const sliderTitle=option=>sliderRange(option)||sliderGeneratedTitle(option)
 const sliderStopLabel=(option,layer,index)=>option.slider_stop_label||(layer==="ORIGINAL"?`${option.page?'PAGE':option.chapter_number?'CH':'SEC'} ${option.chapter_number||index+1}`:layer==="WB"?"WB":`${layer==="SOURCE"?"CH":readerLayerLabel(layer,option)} ${String(option.chapter_number||option.sequence_number||index+1).padStart(2,"0")}`)
 const paneSliderHeading=input=>input?.closest?.("[data-pane]")?.querySelector?.("[data-pane-slider-heading]")
+const sliderReadingId=input=>input?.closest?.("[data-pane]")?.querySelector?.("[data-reading-id]")?.dataset?.readingId
 const sliderPickerForInput=input=>(paneSliderHeading(input)||input?.closest?.("[data-slider-control]"))?.querySelector("[data-slider-jump]")
 const drawerUnitNoun=layer=>({CH:"chapter",CL:"cluster",MC:"metacluster",WB:"whole book",CB:"corpus sheet"})[layer]
 function drawerTabs(options,index,layer){
@@ -2223,8 +4202,8 @@ function unitDrawerCount(index,total){
 function unitDrawerTitlebar(label,title,heading,count="",tools="",brand=""){
   return `<div class="window-titlebar"><strong class="unit-drawer-folded-title">${esc(label)} / ${esc(title)}</strong>${brand}${count}${heading}${tools}</div>`
 }
-function unitDrawerHeading({label,work,title,tools="",actions="",imprint="",context="",preview=false,grouped=false}){
-  return `<header class="${grouped?"route-focus-head care-head unit-drawer-route-head":"care-head"}">${tools}<div class="unit-drawer-kicker"><span${preview?" data-slider-preview-drawer-label":""}>${esc(label)}</span><span class="unit-drawer-rule" aria-hidden="true"></span>${work?`<span class="unit-drawer-work" title="${esc(work)}">${esc(work)}</span>`:""}</div><div class="care-heading"><h2${preview?` title="${esc(title)}"`:""}><span${preview?" data-slider-preview-title":""}>${esc(title)}</span></h2>${actions}</div>${context}${imprint}</header>`
+function unitDrawerHeading({label,work,title,hoverTitle=title,tools="",actions="",imprint="",context="",preview=false,grouped=false}){
+  return `<header class="${grouped?"route-focus-head care-head unit-drawer-route-head":"care-head"}">${tools}<div class="unit-drawer-kicker"><span${preview?" data-slider-preview-drawer-label":""}>${esc(label)}</span><span class="unit-drawer-rule" aria-hidden="true"></span>${work?`<span class="unit-drawer-work" title="${esc(work)}">${esc(work)}</span>`:""}</div><div class="care-heading"><h2${preview?` title="${esc(hoverTitle)}"`:""}><span${preview?" data-slider-preview-title":""}>${esc(title)}</span></h2>${actions}</div>${context}${imprint}</header>`
 }
 function routeDrawerBand(label,index=-1,total=0){
   const slot=index<=0?0:index===total-1?2:1
@@ -2245,21 +4224,24 @@ function paintSliderHeading(input,option,index){
   let original=sliderHeadingOriginals.get(pane)
   if(!original||original.body!==body){
     const fields={}
-    for(const name of ["title","simple","kicker","context"]){const node=pane.querySelector(`[data-slider-preview-${name}]`);if(node)fields[name]={node,text:node.textContent}}
+    for(const name of ["title","simple","kicker","context","period","subtitle"]){const node=pane.querySelector(`[data-slider-preview-${name}]`);if(node)fields[name]={node,text:node.textContent}}
     if(!Object.keys(fields).length)return
-    original={id:String(body?.dataset?.readingId||""),body,fields}
+    original={id:String(body?.dataset?.readingId||""),body,fields,hover:fields.title?.node.parentElement?.title}
     sliderHeadingOriginals.set(pane,original)
   }
   const layer=String(input.dataset.sheetSlider).split(":")[0],identity=option.identity||{},source=layer==="SOURCE"
   const preview={title:source?(option.heading_title||option.title||sliderTitle(option)):sliderTitle(option),
     simple:paneCompactHeading({...option,sequence_number:option.sequence_number||index+1},null,layer),
     kicker:source?`CHAPTER ${option.chapter_number||index+1} · ${option.preview_rendition==="machine"?"MACHINE TRANSLATION":option.preview_rendition?"TRANSLATION":"EXACT SOURCE"}`:(identity.kicker||sliderStopLabel(option,layer,index)),
-    context:identity.context||option.id}
-  const restoring=String(option.id)===original.id||option.preview_title
+    context:identity.context||option.id,period:option.work_period?.label,subtitle:sliderRange(option)&&sliderGeneratedTitle(option)!==sliderTitle(option)?sliderGeneratedTitle(option):""}
+  // A printed opening belongs to the mounted source. Previewing another
+  // stop must not rename that page or expose its suppressed duplicate title.
+  const printedOpening=source&&body?.querySelector?.('[data-source-heading-match="true"]')
+  const restoring=printedOpening||String(option.id)===original.id||(option.preview_title&&!sliderRange(option))
   for(const [name,{node,text}] of Object.entries(original.fields)){
     const next=String((restoring?text:preview[name])??"")
     if(node.textContent!==next)node.textContent=next
-    if(name==="title"&&node.parentElement?.hasAttribute?.("title"))node.parentElement.title=next
+    if(name==="title"&&node.parentElement?.hasAttribute?.("title"))node.parentElement.title=(restoring?original.hover:preview.subtitle)||next
   }
 }
 function keepSliderVisible(input,neighbors=false){
@@ -2307,7 +4289,7 @@ function paintSliderSteps(input,index,length){
 function paintReadingSlider(input,position,options,{neighbors=false,scrubbing=false,pan=true,fixedHeading=false}={}){
   const index=sliderIndex(position,options.length),option=options[index]
   if(!option)return
-  const title=option.preview_title||sliderTitle(option),control=input.closest?.("[data-slider-control]")
+  const title=sliderRange(option)||option.preview_title||sliderTitle(option),control=input.closest?.("[data-slider-control]")
   const value=String(sliderPosition(position,options.length))
   if(input.value!==value)input.value=value
   input.setAttribute?.("aria-valuetext",`${title} · ${index+1} of ${options.length}`)
@@ -2315,7 +4297,9 @@ function paintReadingSlider(input,position,options,{neighbors=false,scrubbing=fa
   if(control){
     const header=paneSliderHeading(input)||control
     const heading=header.querySelector("[data-slider-title]")
-    if(heading&&heading.title!==title)heading.title=title
+    const hover=sliderRange(option)?sliderGeneratedTitle(option):title
+    if(heading&&heading.title!==hover)heading.title=hover
+    heading?.toggleAttribute?.("data-range-heading",Boolean(sliderRange(option)))
     if(heading&&!fixedHeading&&heading.textContent!==title)heading.textContent=title
     // Long books have over a thousand stops. A drag changes only two dots;
     // rewriting every stop on every pointer event stalls the reading line.
@@ -2328,7 +4312,7 @@ function paintReadingSlider(input,position,options,{neighbors=false,scrubbing=fa
   paintSliderSteps(input,index,options.length)
   if(!scrubbing){
     paintUnitDrawer(input.closest?.("[data-pane]"),options,index)
-    paintSliderHeading(input,option,index)
+    if(input.dataset?.sheetSlider!=="corpus:WB")paintSliderHeading(input,option,index)
     if(pan){keepSliderVisible(input,neighbors);paintSliderStopWindow(input,options,index)}
   }
 }
@@ -2339,15 +4323,21 @@ function setupReadingSliderGesture(runtime,{studioEmbed=false,afterRelease=()=>{
     const track=input.closest('[data-slider-track]')
     const touch=!studioEmbed&&event.pointerType==='touch'&&input.dataset.sheetSlider!=='ORIGINAL'
     runtime.sliderGesture=input
-    runtime.sliderPointer={track,touch,id:event.pointerId,value:input.value}
+    runtime.sliderPointer={track,touch,id:event.pointerId,value:input.value,readingId:sliderReadingId(input)}
     if(touch)track?.setAttribute('data-touch-scrubbing','')
   }
   runtime.onSliderEnd=event=>{
     const input=runtime.sliderGesture,pointer=runtime.sliderPointer,cancelled=event.type==='pointercancel'
     if(!input||!pointer||event.pointerId!==pointer.id)return
     if(pointer.touch){pointer.track?.removeAttribute('data-touch-scrubbing');pointer.touch=false}
-    // Restore the previous stop while the rail is still held in place.
-    if(cancelled&&input.isConnected!==false)runtime.paintSlider(input,pointer.value)
+    if(cancelled&&input.isConnected!==false){
+      // A reply may have mounted a new reading during the gesture. Restore
+      // that reading's stop rather than the position captured on pointer-down.
+      const readingId=sliderReadingId(input),stack=runtime.connectionStack?.(input)||runtime.data?.stack
+      const mounted=readingId&&readingId!==pointer.readingId
+        ? (runtime.bookMapSliderOptions?.[input.dataset.sheetSlider]??sliderOptions(stack,input.dataset.sheetSlider)).findIndex(option=>String(option.id)===readingId) : -1
+      runtime.paintSlider(input,mounted>=0?mounted:pointer.value)
+    }
     runtime.sliderPointer=null
     runtime.sliderGesture=null
     if(!cancelled&&input.isConnected!==false)runtime.chooseSlider(input,input.value)
@@ -2383,7 +4373,7 @@ function readingSlider(options,index,{layer,key=layer,label,item=label,staticSto
   const positions=sliderStopPositions(options.length,index)
   const stops=positions.map(position=>sliderStopMarkup(options,position,index,{layer,key,staticStop,docked})).join("")
   const input=`<input type="range" class="sheet-slider" data-sheet-slider="${esc(key)}" min="0" max="${options.length-1}" step="1" value="${index}" aria-label="${esc(label)}" aria-valuetext="${esc(title)}"${options.length<2?" disabled":""} />`
-  const titleMarkup=`<strong data-slider-title title="${esc(title)}">${esc(pickerTitle||title)}</strong>`
+  const titleMarkup=`<strong data-slider-title${sliderRange(options[index])?" data-range-heading":""} title="${esc(sliderRange(options[index])?sliderGeneratedTitle(options[index]):title)}">${esc(pickerTitle||title)}</strong>`
   const picker=staticStop?`<span class="slider-static-title">${titleMarkup}</span>`:`<button type="button" class="slider-jump-trigger" data-slider-jump aria-label="Choose ${esc(label.toLowerCase())}" aria-haspopup="dialog" aria-expanded="false">${titleMarkup}<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg></button>`
   const heading=`<div class="slider-heading"${docked?" data-pane-slider-heading":""}><span>${esc(label)}</span>${picker}</div>`
   const window=options.length>96?` data-slider-window="${positions.join(',')}" data-slider-docked="${docked}" data-slider-static="${staticStop}"`:''
@@ -2429,7 +4419,7 @@ function sliderJumpMatches(options,layer,query=""){
   const terms=sliderJumpText(query).split(/\s+/).filter(Boolean),base=String(layer).split(":")[0]
   return options.map((option,index)=>({option,index,label:sliderStopLabel(option,base,index),title:sliderTitle(option)})).filter(row=>{
     const number=row.option.chapter_number||row.option.sequence_number||row.index+1
-    const text=sliderJumpText([row.title,row.label,row.option.label,row.option.id,base==="SOURCE"?`source chapter ${number}`:`${base} sheet ${number}`].join(" "))
+    const text=sliderJumpText([row.title,row.label,sliderGeneratedTitle(row.option),row.option.label,row.option.work_period?.label,row.option.id,base==="SOURCE"?`source chapter ${number}`:`${base} sheet ${number}`].join(" "))
     return terms.every(term=>text.includes(term))
   })
 }
@@ -2465,7 +4455,7 @@ function setupSliderJumpMenu(runtime){
   runtime.filterSliderJump=()=>{
     const popup=runtime.sliderJumpMenu;if(!popup)return
     popup.matches=sliderJumpMatches(popup.options,popup.input.dataset.sheetSlider,popup.search.value)
-    popup.list.innerHTML=popup.matches.map(row=>`<button type="button" role="option" tabindex="-1" class="slider-jump-option" id="${popup.id}-option-${row.index}" data-slider-jump-choice="${row.index}" aria-selected="${row.index===popup.selected}"><small>${esc(row.label)}</small><strong>${esc(row.title)}</strong><span class="slider-jump-check" aria-hidden="true">${row.index===popup.selected?"✓":""}</span></button>`).join("")
+    popup.list.innerHTML=popup.matches.map(row=>`<button type="button" role="option" tabindex="-1" class="slider-jump-option" id="${popup.id}-option-${row.index}" data-slider-jump-choice="${row.index}" aria-selected="${row.index===popup.selected}"><small>${esc(row.label)}${row.option.work_period&&!sliderRange(row.option)?" · "+esc(row.option.work_period.label):""}</small><strong>${esc(row.title)}${sliderRange(row.option)&&row.title!==sliderGeneratedTitle(row.option)?`<span class="slider-option-subtitle">${esc(sliderGeneratedTitle(row.option))}</span>`:""}</strong><span class="slider-jump-check" aria-hidden="true">${row.index===popup.selected?"✓":""}</span></button>`).join("")
     const kind=popup.input.dataset.sheetSlider==="ORIGINAL"?originalLocationNoun(runtime.data?.stack?.original_reader?.kind):popup.input.dataset.sheetSlider==="SOURCE"?"chapter":"sheet"
     popup.status.textContent=popup.matches.length?`${popup.matches.length} ${kind}${popup.matches.length===1?"":"s"}`:"No matches. Try another title or number."
     popup.list.scrollTop=0
@@ -2476,7 +4466,7 @@ function setupSliderJumpMenu(runtime){
     runtime.closeSliderJumpMenu();if(same)return
     const input=(anchor.closest("[data-slider-control]")||anchor.closest("[data-pane]"))?.querySelector("[data-sheet-slider]")
     if(!input)return
-    const stack=runtime.sliderStack?.(input)||runtime.connectionStack?.(input)||runtime.data?.stack,options=runtime.sliderOptionsFor?.(input)??sliderOptions(stack,input.dataset.sheetSlider)
+    const stack=runtime.sliderStack?.(input)||runtime.connectionStack?.(input)||runtime.data?.stack,options=runtime.sliderOptionsFor?.(input)??runtime.bookMapSliderOptions?.[input.dataset.sheetSlider]??sliderOptions(stack,input.dataset.sheetSlider)
     if(!options.length)return
     runtime.closeBookMenu?.();runtime.closeBuildVersionMenu?.();runtime.closeSheetVersionMenu?.();runtime.closeBookmarkMenu?.();runtime.closeConnectionDiscovery?.()
     const element=doc.createElement("section"),id=`slider-jump-${++sliderJumpSequence}`,label=input.getAttribute("aria-label")||"Chapter or sheet"
@@ -2948,7 +4938,7 @@ function sourceBeautifulPassageAttributes(passage,detailsInUse=false){
   const number=sourcePassageNumber(passage)
   return `data-beautiful-passage-id="${esc(passage.id)}" data-beautiful-compact="${!detailsInUse&&beautifulSourceDetail(passage)}" data-beautiful-join-previous="${esc(passage.beautiful_join_previous||'')}" data-beautiful-passage-number="${esc(number)}" data-beautiful-omit-prefix="${esc(passage.beautiful_omit_prefix||'')}" data-beautiful-reading-html="${esc(projection)}" data-beautiful-original-html="${projection?esc(passage.reading_block_html||''):''}" data-beautiful-opening-foldable="${!detailsInUse&&beautifulHeadingDetail(passage)}"${passage.beautiful_title_page_role?` data-beautiful-title-page-role="${esc(passage.beautiful_title_page_role)}"`:''}${passage.beautiful_inline_figure===true?' data-beautiful-inline-figure="true"':''}`
 }
-function sourcePane(data,selectedId,reference,bookmarks=null,presentation=null){
+function sourcePane(data,selectedId,reference,bookmarks=null,presentation=null,{paneMenu=false}={}){
   if(isRouteReference(reference))return sourceRoutePane(data,selectedId,reference)
   const chapter=data?.active_chapter
   const manuscript=Boolean(chapter?.studio_manuscript)
@@ -2957,6 +4947,7 @@ function sourcePane(data,selectedId,reference,bookmarks=null,presentation=null){
   // Direct references can precede passage-alignment registration. Protect
   // every reference visible in the saved reading as well as the trace count.
   const sourceDetailsInUse=new Set(arr(data.care_path).flatMap(unit=>[...arr(unit.items),...arr(unit.sections).flatMap(section=>arr(section.items))]).flatMap(item=>[...arr(item.source_trace),...arr(item.deep_source_trace),...arr(item.matrix_trace),...arr(item.passage_trace_ids)]).map(String))
+  for(const row of arr(chapter.link_comparison?.differences))sourceDetailsInUse.add(row.id)
   const contents=manuscript&&Array.isArray(chapter.studio_contents)?`<nav class="manuscript-contents" aria-label="Contents">${chapter.studio_contents.map(row=>`<button type="button" class="manuscript-contents-entry" data-chapter-id="${esc(row.raw_unit_id)}" data-contents-kind="${esc(row.kind)}" style="--contents-depth:${Math.max(0,Math.min(3,Number(row.depth)||0))}"><span>${esc(row.title)}</span><span aria-hidden="true">↗</span></button>`).join("")}</nav>`:""
   const passages=arr(chapter.passages).map(passage=>{
     if(passage.route_available===false)return `<div class="passage-row"><article class="passage" ${sourceBeautifulPassageAttributes(passage,sourceDetailsInUse.has(String(passage.id)))}><span class="passage-address">${esc(passage.address||"Translated paragraph")}</span><div class="passage-text" dir="auto">${passage.reading_block_html ?? esc(passage.text)}</div></article></div>`
@@ -2968,7 +4959,8 @@ function sourcePane(data,selectedId,reference,bookmarks=null,presentation=null){
   }).join("")
   const kicker=manuscript?(chapter.studio_book_page_kind==="chapter"?`CHAPTER ${chapter.chapter_number}`:chapter.studio_book_page_kind==="part"?chapter.slider_stop_label:chapter.title):`CHAPTER ${chapter.chapter_number||""} · ${chapter.source_rendition_type==="machine"?"MACHINE TRANSLATION":chapter.source_rendition_type==="supplied"?"SUPPLIED TRANSLATION":"EXACT SOURCE"}`
   const count=slider?.options?unitDrawerCount(slider.index,slider.options.length):""
-  return bookReadingPane("desk-window source-pane","source",`data-layer="SOURCE"${count?" data-source-chapter-count":""} data-studio-manuscript="${manuscript}" data-studio-source-variant="${esc(chapter.source_rendition_type||"canonical")}" style="--pane-accent:#8a431d"`,`<div class="window-titlebar"><strong${count?' class="source-folded-title"':""}><span class="reader-full-title">SOURCE / ${esc(chapter.label||chapter.title)}</span><span class="reader-simple-title">SOURCE${chapter.chapter_number?` / ${esc(chapter.chapter_number)}`:""}</span></strong>${slider?.heading||""}${count}<span>${manuscript?"SAVED SOURCE":`${arr(chapter.passages).length} PASSAGES`}</span>${presentation?presentation.bookmark(chapter):bookmarks?sourceBookmarkButton(chapter.raw_unit_id,"",bookmarks,chapter.title):""}</div>${slider?.rail||""}<div class="window-body" data-reading-id="${esc(chapter.raw_unit_id)}"><div class="source-layout"><main class="source-copy" data-beautiful-typeset-ready="${chapter.beautiful_typeset!==false}" data-beautiful-opening-titles="${esc(JSON.stringify(beautifulTextChapterTitles(chapter)))}" data-beautiful-opening-passage-id="${esc(chapter.beautiful_opening_passage_id||'')}" data-beautiful-verified-layout="${chapter.beautiful_verified_layout===true}"><header class="source-head"><span class="pane-kicker" data-slider-preview-kicker>${esc(kicker)}</span>${presentation?"":sheetVersionTrigger(sourceTranslationSheet(chapter),{pane:true})}${chapter.reading_title_context?`<p class="source-heading-context">${esc(chapter.reading_title_context)}</p>`:""}<h2><span class="reader-full-title" data-slider-preview-title>${esc(chapter.reading_title||chapter.title)}</span><span class="reader-simple-title" data-slider-preview-simple>${esc(paneSimpleTitle(chapter,data,"SOURCE"))}</span></h2><p>${esc(data?.work?.author||"")}</p></header>${contents||passages||(manuscript?'<p class="trace-empty">This saved page is blank.</p>':'<p class="trace-empty">No registered passages in this chapter.</p>')}${chapter.reading_inline_notes_html||""}</main></div>${readingRunEnd(data,'SOURCE',chapter.raw_unit_id,{routing:isRouteReference(reference),presentation:Boolean(presentation)})}</div>`,presentation)
+  const versionTool=presentation?"":sheetVersionTrigger(sourceTranslationSheet(chapter),{pane:true,paneMenu})
+  return bookReadingPane("desk-window source-pane","source",`data-layer="SOURCE"${count?" data-source-chapter-count":""} data-studio-manuscript="${manuscript}" data-studio-source-variant="${esc(chapter.source_rendition_type||"canonical")}" style="--pane-accent:#8a431d"`,`<div class="window-titlebar"><strong${count?' class="source-folded-title"':""}><span class="reader-full-title">SOURCE / ${esc(chapter.label||chapter.title)}</span><span class="reader-simple-title">SOURCE${chapter.chapter_number?` / ${esc(chapter.chapter_number)}`:""}</span></strong>${slider?.heading||""}${count}<span>${manuscript?"SAVED SOURCE":`${arr(chapter.passages).length} PASSAGES`}</span>${presentation?presentation.bookmark(chapter):bookmarks?sourceBookmarkButton(chapter.raw_unit_id,"",bookmarks,chapter.title):""}</div>${slider?.rail||""}<div class="window-body" data-reading-id="${esc(chapter.raw_unit_id)}"><div class="source-layout"><main class="source-copy" data-beautiful-typeset-ready="${chapter.beautiful_typeset!==false}" data-beautiful-opening-titles="${esc(JSON.stringify(beautifulTextChapterTitles(chapter)))}" data-beautiful-opening-passage-id="${esc(chapter.beautiful_opening_passage_id||'')}" data-beautiful-verified-layout="${chapter.beautiful_verified_layout===true}"><header class="source-head"><span class="pane-kicker" data-slider-preview-kicker>${esc(kicker)}</span>${versionTool}${chapter.reading_title_context?`<p class="source-heading-context">${esc(chapter.reading_title_context)}</p>`:""}<h2><span class="reader-full-title" data-slider-preview-title>${esc(chapter.reading_title||chapter.title)}</span><span class="reader-simple-title" data-slider-preview-simple>${esc(paneSimpleTitle(chapter,data,"SOURCE"))}</span></h2><p>${esc(data?.work?.author||"")}</p></header>${contents||passages||(manuscript?'<p class="trace-empty">This saved page is blank.</p>':'<p class="trace-empty">No registered passages in this chapter.</p>')}${chapter.reading_inline_notes_html||""}</main></div>${readingRunEnd(data,'SOURCE',chapter.raw_unit_id,{routing:isRouteReference(reference),presentation:Boolean(presentation)})}</div>`,presentation)
 }
 function routeHistoryControls(history={},options={}){
   const historyAction=options.lateral?'data-lateral-route-history':options.connected?'data-connection-route-history':'data-route-history'
@@ -2997,7 +4989,7 @@ function carePane(unit,index,selectedId,reference,stack,relocatedIds=new Set(),v
     const items=visibleItems.map(item=>{
       const address=String(item.address||"").trim().replace(/^(?:CH|CL|MC\d*|WB|CB)\./i,"")
       const displayAddress=/^(?:[^.:]+\.)*\d+$/.test(address)?address:`${section.number||sectionIndex+1}.${String(sectionItems.indexOf(item)+1).padStart(2,"0")}`
-      const content=`<span class="axiom-id" data-reader-code="${esc(item.id)}">${esc(displayAddress)}</span><span class="axiom-text">${item.reading_html ?? esc(item.text)}</span>`
+      const content=`<span class="axiom-id" data-reader-code="${esc(item.id)}">${esc(displayAddress)}</span><span class="axiom-text">${item.reading_html ?? esc(item.reading_text ?? item.text)}</span>`
       const noRoutes=item.resolved===false||noRouteIds.has(String(item.id))
       const route=noRoutes?noRoutesMark:presentation?presentation.route(item):`<button type="button" class="axiom-routes" data-open-axiom-routes="${esc(item.id)}" aria-label="Open Routes for ${esc(item.id)}" hidden>Routes →</button>`
       if(isRoute){
@@ -3009,7 +5001,7 @@ function carePane(unit,index,selectedId,reference,stack,relocatedIds=new Set(),v
     }).join("")
     const excerpt=Boolean(savedRoute&&section.source_pane)
     const summary=excerpt?`<span class="unit-drawer-excerpt-tab">${esc(section.name)}</span>`:`<span>${esc(section.number||String(sectionIndex+1))} · ${esc(section.name)}</span>`
-    return `<details class="care-section${excerpt?" unit-drawer-excerpt":""}"${presentation?` data-section="${sectionIndex}"`:""}${section.source_pane?` data-connection-reading="${esc(section.source_pane)}"`:""} ${contains||excerpt||(!isRoute&&sectionIndex===defaultSectionIndex)?"open":""}><summary>${summary}<small>${visibleItems.length}</small></summary><div class="axiom-list">${items}</div></details>`
+    return `<details class="care-section${excerpt?" unit-drawer-excerpt":""}"${!isRoute&&!presentation?` data-scroll-lock-section="${esc(section.name)}"`:""}${presentation?` data-section="${sectionIndex}"`:""}${section.source_pane?` data-connection-reading="${esc(section.source_pane)}"`:""} ${contains||excerpt||(!isRoute&&sectionIndex===defaultSectionIndex)?"open":""}><summary>${summary}<small>${visibleItems.length}</small></summary><div class="axiom-list">${items}</div></details>`
   }).join("")
   const identity=unit.identity||{}
   const sheetItems=new Set(arr(unit.sections).flatMap(section=>arr(section.items)).map(item=>String(item.id))),levelPeers=isRoute&&mcPartition&&isFocus?routedItems.filter(item=>!sheetItems.has(String(item.id))&&String(item.id)!==selectedId):[],levelPeerMarkup=levelPeers.length?`<div class="mc-level-peers">${routeGroups(levelPeers,selectedId,stack)}</div>`:""
@@ -3019,16 +5011,18 @@ function carePane(unit,index,selectedId,reference,stack,relocatedIds=new Set(),v
   const readingId=unit.reader_option_id||unit.id,key=sheetLayerKey(unit)
   const slider=!isRoute&&(paneSliderParts(stack,unit.type,readingId,{key,docked:true})||presentation?.slider?.())
   const routeFile=isRoute||Boolean(savedRoute),drawerNoun=drawerUnitNoun(unit.type)
-  const showVersions=Boolean(versionControls),versionTool=showVersions&&!routeFile?sheetVersionTrigger(unit,{pane:true,allowSingle:Boolean(comparison||versionControls.switchBuilds),readingModes:Boolean(comparison||versionControls.switchBuilds),buildChoices:versionControls.switchBuilds?sheetBuildVersionChoices(unit):[]}):""
+  const showVersions=Boolean(versionControls),versionTool=showVersions&&!routeFile?sheetVersionTrigger(unit,{pane:true,paneMenu:Boolean(comparison||versionControls.paneMenu),allowSingle:Boolean(comparison||versionControls.switchBuilds),readingModes:Boolean(comparison||versionControls.switchBuilds),buildChoices:versionControls.switchBuilds?sheetBuildVersionChoices(unit):[]}):""
   if(!presentation&&(savedRoute||drawerNoun&&(isRoute||slider?.options))){
     const options=slider?.options||sliderOptions(stack,key),position=slider?.index??options.findIndex(option=>String(option.id)===String(readingId))
-    const number=position+1,title=savedRoute?.title||identity.title||unit.title||unit.label||unit.id,layer=readerLayerLabel(unit.type,unit)
-    const count=unitDrawerCount(position,options.length)
-    const tabs=routeFile?routeDrawerBand(`${layer} · ${number||"Route"}`,position,options.length):`<div class="unit-drawer-tabs" data-drawer-tabs data-drawer-index="${position}" role="group" aria-label="Nearby readings">${drawerTabs(options,position,unit.type)}</div>`
+    const number=position+1,generated=savedRoute?.title||identity.title||unit.title||unit.label||unit.id,layer=readerLayerLabel(unit.type,unit)
+    const range=!routeFile&&(sliderRange(unit)||sliderRange(options[position])),title=range||generated
+    const total=options.length,count=unitDrawerCount(position,total)
+    const tabs=routeFile?routeDrawerBand(`${layer} · ${number||"Route"}`,position,total):`<div class="unit-drawer-tabs" data-drawer-tabs data-drawer-index="${position}" role="group" aria-label="Nearby readings">${drawerTabs(options,position,unit.type)}</div>`
     const actions=routeRecipient?`<div class="route-recipient">${routeDrawerClose()}</div>`:routeFile?"":sectionActions
     const label=savedRoute?`${layer} · Saved route`:number?`${drawerNoun} ${number}`:drawerNoun
-    const context=savedRoute&&identity.context?`<p class="unit-drawer-route-context">${esc(identity.context)}</p>`:""
-    const heading=unitDrawerHeading({label,work:stack?.work?.title||unit.work_title,title,tools:versionTool,actions,imprint:readerPaneImprint(unit),context,preview:!routeFile,grouped:savedRoute?.grouped})
+    const period=unit.work_period;
+    const context=range?`<p class="reading-range-subtitle"><span data-slider-preview-subtitle>${esc(generated!==range?generated:"")}</span></p>`:period?`<p class="corpus-work-period" title="${esc(period.detail)}" aria-label="${esc(period.detail+': '+period.label)}"><span data-slider-preview-period>${esc(period.label)}</span></p>`:savedRoute&&identity.context?`<p class="unit-drawer-route-context">${esc(identity.context)}</p>`:""
+    const heading=unitDrawerHeading({label,work:stack?.work?.title||unit.work_title,title,hoverTitle:generated,tools:versionTool,actions,imprint:readerPaneImprint(unit),context,preview:!routeFile,grouped:savedRoute?.grouped})
     const face=`<div class="unit-drawer-face">${heading}${levelPeerMarkup}<div class="care-sections">${sections||'<p class="trace-empty">No readable axioms in this sheet.</p>'}</div></div>`
     const attributes=`data-layer="${esc(unit.type)}"${levelAttribute} data-unit-drawer${routeFile?" data-route-drawer":""}${savedRoute?.grouped?" data-route-grouped":""}${isRoute?"":" data-reading-sheet"}${unit.reader_slot?` data-reader-slot="${esc(unit.reader_slot)}"`:""} style="--pane-accent:${color}"`
     const paneTools=showVersions?paneBookmarkButton(unit,bookmarks,fieldBookmarks):""
@@ -3075,12 +5069,12 @@ function connectionAllPanes(connection){
 }
 function connectionFieldUnit(pane,items=null,connection=null){
   const sourceTitles=arr(pane.source_work_titles).length?arr(pane.source_work_titles):arr(pane.input_titles),compared=!sourceTitles.length&&pane.role!=="origin"&&connection?.field==="lateral"
-  const titles=compared?arr(connection?.bundle?.members).map(member=>member.title||member.work_title||member.work_id||member.id).filter(Boolean):sourceTitles,name=pane.work_title||pane.title||pane.unit_id||pane.id
+  const titles=compared?arr(connection?.bundle?.members).map(member=>member.title||member.work_title||member.work_id||member.id).filter(Boolean):sourceTitles,name=pane.reading_title||pane.work_title||pane.title||pane.unit_id||pane.id
   const sections=items?[{number:"",name:pane.layer==="SOURCE"?"Saved source passages":"Recorded routes",items}]:arr(pane.sections)
   return {...pane,id:pane.unit_id||pane.id,type:pane.layer||pane.type,title:name,sections,items:items||pane.items,item_count:items?items.length:arr(pane.items).length||sections.reduce((sum,section)=>sum+arr(section.items).length,0),identity:{title:name,kicker:`${pane.layer||pane.type} · ${pane.version||"Saved reading"}`,context:titles.length?`${compared?"Compared works":"Works feeding this reading"}: ${titles.join(" · ")}`:pane.description||pane.unit_id||""}}
 }
 function connectionMacroLevel(pane){return mcLevel({...pane,mc_level:pane.macro_level||pane.mc_level})}
-function connectionMacroColor(pane){return mcLevelColor({...pane,mc_level:connectionMacroLevel(pane)})}
+function connectionMacroColor(pane){return layerColor("MC",{...pane,mc_level:connectionMacroLevel(pane)})}
 function connectionLayerLabel(pane){return pane.layer==="MC"?mcLevelLabel({...pane,mc_level:connectionMacroLevel(pane)}):pane.layer}
 function groupConnectionLayers(panes,reference){
   if(!reference)return panes
@@ -3112,7 +5106,10 @@ function connectionFieldWindows(connection){
     const workId=pane=>String(pane.work_id||arr(byPane.get(pane.id)).find(card=>card.work_id)?.work_id||arr(connection.bundle?.members).find(member=>arr(member.source_unit_ids).includes(pane.unit_id))?.work_id||"")
     const side=pane=>pane.id===reference.source_pane?1:connection.field==="lateral"&&workId(pane)&&workId(pane)!==origin?2:0
     const rank=pane=>["SOURCE","PASSAGE","CH","CL","MC","WB","CB","XR","XS","SC","XA"].indexOf(pane.layer)+(pane.layer==="MC"?((connectionMacroLevel(pane)||1)-1)*.1:0)
-    visible.sort((a,b)=>side(a)-side(b)||(connection.field==="lateral"?(side(a)===2?rank(b)-rank(a):rank(a)-rank(b)):0))
+    if(String(connection.id||'').startsWith('map-corpus:')){
+      const stageRank=p=>rank(p)+((p.role==='corpus_stage'||p.layer==='CB')?10:0)
+      visible.sort((a,b)=>stageRank(a)-stageRank(b))
+    }else visible.sort((a,b)=>side(a)-side(b)||(connection.field==="lateral"?(side(a)===2?rank(b)-rank(a):rank(a)-rank(b)):0))
   }
   const displayed=groupConnectionLayers(visible,reference)
   let windows=displayed.map((pane,index)=>{
@@ -3178,6 +5175,9 @@ function connectionWindows(data){
   const tabs=field.panes.map(pane=>connectionPaneTab(connectionPaneId("field",pane.id,pane.unit_id||pane.id),`${connectionLayerLabel(pane)} · ${pane.work_title||pane.title}`)).join("")+others.map(stack=>connectionPaneTab(connectionPaneId("book",stack.work?.id,arr(stack.care_path).at(-1)?.id||"source"),stack.work?.title||"Connected book")).join("")
   return {windows:field.windows+others.map(connectionBookWindows).join(""),tabs,threePaneRoute:connection.field==="lateral"&&Boolean(connection.reference)&&field.panes.length===3&&!field.windows.includes("connection-unresolved")}
 }
+function libraryScrollLockAvailable(data){
+  return data?.mode==='workspace'&&Boolean(data.stack?.work?.id)&&!data.studio_embed&&!data.studio_book_file&&!data.corpus_nested&&!isRouteReference(data.reference)&&!data.connection?.reference
+}
 function workspace(data){
   const stack={...(data?.stack||{}),unfinished_reading_run:data?.mode==="workspace"&&!data?.studio_embed?data?.unfinished_reading_run:null},reference=data?.reference||null,selectedId=String(reference?.id||data?.selected_reference_id||"")
   const connectedRouting=Boolean(data?.connection?.reference)
@@ -3190,13 +5190,13 @@ function workspace(data){
   const tabs=(originalReaderPayload(data)?paneTab("original","ORIGINAL"):"")+(dialogueMedia(data)?paneTab("dialogue-media",dialogueMedia(data).kind==="audio"?"AUDIO":"VIDEO"):"")+(connectedRouting?"":[outgoingOnly?"":paneTab("source","SOURCE"),dialogueExchangePane(data)?paneTab("dialogue-exchange","EXCHANGE"):"",...panes.map(unit=>`${isFocus(unit)&&incomingPeers.length?paneTab(`route-${unit.type}-incoming`,`${unit.type} · IN`):""}${paneTab(unit.id,readerLayerLabel(unit.type,unit))}${isFocus(unit)&&outgoingPeers.length?paneTab(`route-${unit.type}-outgoing`,`${unit.type} · OUT`):""}`)].join(""))+connected.tabs+(dialogueThinkerPane(data)?paneTab("dialogue-thinkers","THINKERS"):"")+(dialogueWBPane(data)?paneTab("dialogue-wb","WB SOURCE"):"")
   const retained=id=>arr(data.retained_reading_panes).includes(String(id))?`<section data-retained-pane="${esc(id)}"></section>`:""
   const bookmarks=data?.reading_bookmarks_available===false?null:bookBookmarks(data)
-  const versionControls={switchBuilds:canSwitchSheetBuilds(data)}
-  const windows=originalReaderPane(data)+dialoguePane(data)+(connectedRouting?"":[outgoingOnly?"":retained("source")||sourcePane(stack,selectedId,reference,bookmarks),dialogueExchangePane(data),...panes.map((unit,index)=>`${isFocus(unit)?sameLayerRoutePane(reference,"incoming",incomingPeers,stack):""}${retained(unit.id)||carePane(unit,index,selectedId,reference,stack,isFocus(unit)?relocatedIds:new Set(),versionControls,bookmarks)}${isFocus(unit)?sameLayerRoutePane(reference,"outgoing",outgoingPeers,stack):""}`)].join(""))+connected.windows+dialogueThinkerPane(data)+dialogueWBPane(data)
+  const versionControls={switchBuilds:canSwitchSheetBuilds(data),paneMenu:libraryScrollLockAvailable(data)}
+  const windows=originalReaderPane(data)+dialoguePane(data)+(connectedRouting?"":[outgoingOnly?"":retained("source")||sourcePane(stack,selectedId,reference,bookmarks,null,versionControls),dialogueExchangePane(data),...panes.map((unit,index)=>`${isFocus(unit)?sameLayerRoutePane(reference,"incoming",incomingPeers,stack):""}${retained(unit.id)||carePane(unit,index,selectedId,reference,stack,isFocus(unit)?relocatedIds:new Set(),versionControls,bookmarks)}${isFocus(unit)?sameLayerRoutePane(reference,"outgoing",outgoingPeers,stack):""}`)].join(""))+connected.windows+dialogueThinkerPane(data)+dialogueWBPane(data)
   const activeRoute=connectedRouting?data.connection.reference:reference
   const routeLabel=routeMode(activeRoute)==="incoming"?`${esc(activeRoute?.layer)} → SOURCE`:routeMode(activeRoute)==="both"?`SOURCE → ${esc(activeRoute?.layer)} → WB`:`${esc(activeRoute?.layer)} → WB`
   const routeLayout=routeLayoutControls(windows)
   const routeToolbar=connectedRouting||isRouteReference(reference)?`<div class="route-toolbar"><span>ROUTE · ${routeLabel}</span>${routeHistoryControls((connectedRouting?data.connection.route_history:data?.route_history)||{},{connected:connectedRouting})}</div>`:""
-  return `<div class="desk-toolbar desk-menu-toolbar">${readerMenuBar(data,tabs,{routeLayout})}${routeToolbar}<div class="desk-title" title="${esc(stack?.work?.title||"CARE STUDY")}"><strong>${esc(stack?.work?.title||"CARE STUDY")}</strong><span>${esc(stack?.work?.author||"")}</span></div></div><div class="desk-strip${connected.threePaneRoute?" lateral-route-three":""}" data-strip>${windows}${connectionDiscoveryPane(data)}</div>${readingRunPocket(stack,{routing:connectedRouting||isRouteReference(reference)})}${dialogueDock(data)}<div class="desk-status"><span class="status-cell focus" data-focus-label>FOCUS · SOURCE</span><span class="status-cell">${arr(stack.chapters).length} CHAPTERS</span><span class="status-cell">${panes.length} CARE PANES</span><span class="status-help">${isRouteReference(reference)?`Select to read · Routes opens a new route · Close route returns to every sheet`:"Click to select · ↑ ↓ move axioms · Tab to Routes · [ and ] move panes"}</span></div>${isRouteReference(reference)?"":'<span id="desk-selection-help" class="desk-selection-help">Select this passage or axiom. Up and Down move through passages or expanded sections of this sheet; Home and End move to the first and last visible axiom. Tab to the Routes button to open Routes.</span>'}`
+  return `<div class="desk-toolbar desk-menu-toolbar">${readerMenuBar(data,tabs,{routeLayout})}${data.quick_book_url?'<button type="button" class="quick-book-open" data-quick-open>Quick read</button>':""}${routeToolbar}<div class="desk-title" title="${esc(stack?.work?.title||"CARE STUDY")}"><strong>${esc(stack?.work?.title||"CARE STUDY")}</strong><span>${esc(stack?.work?.author||"")}</span></div></div><div class="desk-strip${connected.threePaneRoute?" lateral-route-three":""}" data-strip>${windows}${connectionDiscoveryPane(data)}</div>${readingRunPocket(stack,{routing:connectedRouting||isRouteReference(reference)})}${dialogueDock(data)}<div class="desk-status"><span class="status-cell focus" data-focus-label>FOCUS · SOURCE</span><span class="status-cell">${arr(stack.chapters).length} CHAPTERS</span><span class="status-cell">${panes.length} CARE PANES</span><span class="status-help">${isRouteReference(reference)?`Select to read · Routes opens a new route · Close route returns to every sheet`:"Click to select · ↑ ↓ move axioms · Tab to Routes · [ and ] move panes"}</span></div>${isRouteReference(reference)?"":'<span id="desk-selection-help" class="desk-selection-help">Select this passage or axiom. Up and Down move through passages or expanded sections of this sheet; Home and End move to the first and last visible axiom. Tab to the Routes button to open Routes.</span>'}`
 }
 const SHELF_STATE_KEY="care-studio-shelf/1"
 const SHELF_SORTS=[["title","Title · A–Z"],["title-desc","Title · Z–A"],["author","Author · A–Z"],["newest","Year · newest"],["oldest","Year · oldest"],["added","Recently added"],["visited","Recently visited"],["coverage","Most CARE layers"]]
@@ -4308,7 +6308,7 @@ function setupConnectionReader(runtime){
       button.classList.toggle("axiom-selected",active);button.setAttribute("aria-pressed",String(active));const route=button.parentElement.querySelector("[data-open-axiom-routes],[data-open-passage-routes]");if(route)route.hidden=!active&&!(runtime.data?.corpus_build&&route.dataset?.routeContinuation==="true")
     })
   })
-  const select=button=>{
+  const select=(button)=>{
     const pane=button.closest("[data-connection-field],[data-connection-book]"),id=button.dataset.selectAxiom||button.dataset.selectPassage,selection={pane_id:button.closest("[data-connection-source-pane]")?.dataset.connectionSourcePane||pane.dataset.connectionField||"",work_id:pane.dataset.connectionBook||"",reference_id:id}
     runtime.connectionSelection.set(pane.dataset.pane,selection);runtime.paintConnectionSelection();button.focus({preventScroll:true})
     // The exact saved rows are already registered with the viewer. Inspection
@@ -4316,7 +6316,12 @@ function setupConnectionReader(runtime){
     // A scoped acknowledgement prevents accidentally using a newer edition
     // with the same CARE ID. Fall back if the viewer has not mounted yet.
     const view=root.ownerDocument.defaultView,scope=selection.pane_id||(selection.work_id?`work:${selection.work_id}`:"")
-    if(view?.CustomEvent){const event=new view.CustomEvent("care-reference-select",{cancelable:true,detail:{event_scope:runtime.eventScope||"",kind:button.dataset.selectPassage||pane.dataset.layer==="SOURCE"?"passage":"axiom",id,scope,open:false}});view.dispatchEvent(event);if(event.defaultPrevented)return}
+    if(view?.CustomEvent){
+      const detail={event_scope:runtime.eventScope||"",kind:button.dataset.selectPassage||pane.dataset.layer==="SOURCE"?"passage":"axiom",id,scope,open:false}
+      const event=new view.CustomEvent("care-reference-select",{cancelable:true,detail})
+      view.dispatchEvent(event)
+      if(event.defaultPrevented)return
+    }
     runtime.connectionAction({action:"select_axiom",...selection})
   }
   runtime.chooseConnectionLayer=(input,value,neighbors=true)=>{
@@ -4544,10 +6549,11 @@ function setup(root,studioEmbed=false){
   // The desk renders before the viewer during a book switch. Reapply a saved
   // browser selection once the viewer has registered the destination's cards.
   runtime.onViewerReady=()=>{
-    if(!runtime.viewerSelectionPending||!root.isConnected)return
+    if(!root.isConnected)return
     const selection=runtime.selectedAxiom,view=root.ownerDocument.defaultView
     if(!selection||selection.work_id!==runtime.workId||!view?.CustomEvent)return
     if(runtime.isRouting()&&selection.route_root_id!==runtime.referenceId)return
+    if(!runtime.viewerSelectionPending)return
     const event=new view.CustomEvent("care-reference-select",{cancelable:true,detail:{event_scope:runtime.eventScope||"",kind:selection.passage_id?"passage":"axiom",id:selection.passage_id||selection.axiom_id,open:false}})
     view.dispatchEvent(event)
     if(event.defaultPrevented)runtime.viewerSelectionPending=false
@@ -4612,8 +6618,8 @@ function setup(root,studioEmbed=false){
     })
     runtime.paintBeautifulMargins?.()
   }
-  runtime.openPreparedReference=id=>{if(!studyNavigationChoose(runtime,"ROUTE",id))runtime.api?.setTriggerValue("open_reference",id)}
-  runtime.selectAxiom=button=>{
+  runtime.openPreparedReference=id=>{if(runtime.openBookMapRoute?.(id))return;if(!studyNavigationChoose(runtime,"ROUTE",id))runtime.api?.setTriggerValue("open_reference",id)}
+  runtime.selectAxiom=(button)=>{
     if(!button||button.disabled)return
     const requested=button
     button=runtime.readingPassageTarget(button)
@@ -4629,12 +6635,20 @@ function setup(root,studioEmbed=false){
     runtime.selectedAxiom=selection
     if(!routing)runtime.originalDeskChapter?.(runtime.data?.stack?.active_raw_unit_id)
     runtime.paintSelection()
+    runtime.onReadingSelection?.(button,selection)
+    if(pane.dataset.corpusScope && runtime.markBookMapAxiom){
+      runtime.markBookMapAxiom(selection.unit_id,selection.axiom_id)
+      button.focus({preventScroll:true})
+      if(changed)runtime.api?.setStateValue("selected_axiom",{...selection,corpus_scope:pane.dataset.corpusScope})
+      return
+    }
     if(!button.parentElement?.querySelector('.reader-no-routes'))studyNavigationPrioritizeRoute(runtime,selection.passage_id||selection.axiom_id)
     button.focus({preventScroll:true})
     if(button!==requested)button.scrollIntoView({block:"nearest",inline:"nearest",behavior:"auto"})
     const view=root.ownerDocument.defaultView
     if(view?.CustomEvent){
-      const event=new view.CustomEvent("care-reference-select",{cancelable:true,detail:{event_scope:runtime.eventScope||"",kind:passage?"passage":"axiom",id:selection.passage_id||selection.axiom_id,open:false}})
+      const detail={event_scope:runtime.eventScope||"",kind:passage?"passage":"axiom",id:selection.passage_id||selection.axiom_id,open:false}
+      const event=new view.CustomEvent("care-reference-select",{cancelable:true,detail})
       view.dispatchEvent(event)
       if(event.defaultPrevented){runtime.viewerSelectionPending=false;return}
     }
@@ -4793,6 +6807,9 @@ function setup(root,studioEmbed=false){
     if(mode!==routeMode(runtime.data.reference))runtime.api?.setTriggerValue("set_route_mode",mode)
   }
   runtime.onClick=event=>{
+    const quickOpen=event.target.closest?.("[data-quick-open]")
+    if(quickOpen){openQuickBook(runtime,quickOpen);return}
+    if(event.target.closest?.("[data-quick-book]"))return
     const unfinished=event.target?.closest?.('[data-reading-import-run]');
     if(unfinished){const run=runtime.data?.unfinished_reading_run,work=String(runtime.data?.stack?.work?.id||'');if(runtime.data?.mode==='workspace'&&!runtime.data?.studio_embed&&run&&run.work_id===work&&unfinished.dataset.readingRunWork===work&&unfinished.dataset.readingImportRun===run.process_id&&String(unfinished.dataset.readingRunAttempt||'')===String(run.pipeline_run_id||''))runtime.api?.setTriggerValue('book_action',{action:'open_import_run',work_id:work,process_id:run.process_id,pipeline_run_id:run.pipeline_run_id||'',nonce:`${Date.now()}-${Math.random().toString(36).slice(2)}`});return}
     if(runtime.data?.mode==="library"){
@@ -4857,20 +6874,25 @@ function setup(root,studioEmbed=false){
     const step=event.target.closest("[data-step]");if(step){runtime.step(Number(step.dataset.step));return}
   }
   runtime.paintSlider=(input,position,neighbors=false,pan=true)=>paintReadingSlider(
-    input,position,sliderOptions(runtime.data?.stack,input.dataset.sheetSlider),{
+    input,position,readingSliderOptions(runtime,input),{
       neighbors,scrubbing:runtime.sliderPointer?.touch===true&&runtime.sliderGesture===input,pan:pan&&runtime.sliderGesture!==input
     }
   )
   runtime.paintSliderWindow=input=>{
     const stack=runtime.sliderStack?.(input)||runtime.connectionStack?.(input)||runtime.data?.stack
-    const options=runtime.sliderOptionsFor?.(input)??sliderOptions(stack,input.dataset.sheetSlider)
+    const options=runtime.sliderOptionsFor?.(input)??runtime.bookMapSliderOptions?.[input.dataset.sheetSlider]??sliderOptions(stack,input.dataset.sheetSlider)
     return paintSliderStopWindow(input,options)
   }
   runtime.chooseSlider=(input,position)=>{
     if(!input||input.disabled||runtime.isRouting())return
-    const layer=input.dataset.sheetSlider,options=sliderOptions(runtime.data?.stack,layer),index=sliderIndex(position,options.length),option=options[index]
+    const layer=input.dataset.sheetSlider,options=readingSliderOptions(runtime,input),index=sliderIndex(position,options.length),option=options[index]
     if(!option)return
     runtime.paintSlider(input,index,!runtime.sliderGesture)
+    if(runtime.bookMapSliderOptions?.[layer]){
+      runtime.sliderJumpFocus=null;
+      runtime.chooseBookMapSheet(option.id,input);
+      return
+    }
     if(layer==="ORIGINAL"){runtime.sliderJumpFocus=null;runtime.originalGo?.(option.id);return}
     const activeUnit=arr(runtime.data?.stack?.care_path).find(unit=>sheetLayerKey(unit)===layer||(!unit.reader_slot&&unit.type===layer)),active=layer==="SOURCE"?runtime.data?.stack?.active_raw_unit_id:activeUnit?.reader_option_id||activeUnit?.id
     const desired=runtime.navigation?.desired
@@ -4890,7 +6912,7 @@ function setup(root,studioEmbed=false){
   runtime.stepSlider=(input,direction)=>{
     const layer=input?.dataset?.sheetSlider,connection=input?.dataset?.connectionLayerSlider!==undefined
     if(![-1,1].includes(direction)||(!layer&&!connection)||(!connection&&runtime.isRouting()))return false
-    const length=connection?Number(input.max)+1:sliderOptions(runtime.data?.stack,layer).length
+    const length=connection?Number(input.max)+1:readingSliderOptions(runtime,input).length
     if(!length)return false
     const current=sliderIndex(input.value,length),next=sliderIndex(current+direction,length)
     if(!input.disabled&&next!==current){
@@ -4903,7 +6925,7 @@ function setup(root,studioEmbed=false){
   runtime.onSliderInput=event=>{
     const input=event.target.closest?.("[data-sheet-slider]")
     if(!input||input.disabled||runtime.isRouting())return
-    const options=sliderOptions(runtime.data?.stack,input.dataset.sheetSlider)
+    const options=readingSliderOptions(runtime,input)
     runtime.paintSlider(input,sliderMagneticPosition(input.value,options.length))
   }
   runtime.onSliderChange=event=>{
@@ -4950,7 +6972,7 @@ function setup(root,studioEmbed=false){
     event.preventDefault()
     if(stop||connectionStop)input.focus({preventScroll:true})
     const direction=moves[event.key]
-    const connection=input.dataset.connectionLayerSlider!==undefined,length=connection?Number(input.max)+1:sliderOptions(runtime.data?.stack,input.dataset.sheetSlider).length
+    const connection=input.dataset.connectionLayerSlider!==undefined,length=connection?Number(input.max)+1:readingSliderOptions(runtime,input).length
     const position=event.key==="Home"?0:event.key==="End"?length-1:sliderIndex(input.value,length)+direction
     if(connection)runtime.chooseConnectionLayer(input,position)
     else runtime.chooseSlider(input,position)
@@ -4967,8 +6989,8 @@ function setup(root,studioEmbed=false){
     if(track&&saved!==undefined)track.scrollLeft=saved
     const layer=input.dataset.sheetSlider,desired=runtime.navigation?.desired
     const readingId=layer!=="ORIGINAL"&&!input.closest("[data-connection-book]")
-      ? (desired?.layer===layer?desired.id:input.closest("[data-pane]")?.querySelector("[data-reading-id]")?.dataset?.readingId) : null
-    const index=readingId ? sliderOptions(runtime.data?.stack,layer).findIndex(option=>String(option.id)===readingId) : -1
+      ? (desired?.layer===layer?desired.id:sliderReadingId(input)) : null
+    const index=readingId ? readingSliderOptions(runtime,input).findIndex(option=>String(option.id)===readingId) : -1
     runtime.paintSlider(input,index>=0?index:input.value,!runtime.sliderGesture,!preserveOffsets||saved===undefined)
   })
   runtime.attachPaneKeyFocus=()=>{
@@ -5026,6 +7048,7 @@ function setup(root,studioEmbed=false){
     }
     runtime.focusScrollLeft=strip.scrollLeft
     runtime.paintFocus()
+    runtime.followBookMapFocus?.(target)
   }
   runtime.step=direction=>{
     const strip=root.querySelector("[data-strip]")
@@ -5065,6 +7088,7 @@ function setup(root,studioEmbed=false){
     runtime.scrollTimer=view.setTimeout(()=>{runtime.scrollTimer=null;runtime.focused=runtime.nearest();runtime.paintFocus()},90)
   }
   runtime.onWheel=event=>{
+    if(event.target?.closest?.(".ordinary-map"))return
     if(event.target?.closest?.(".desk-menu-panel"))return
     if(runtime.onSliderWheel?.(event))return
     if(event.ctrlKey||event.metaKey||event.target?.closest?.("[data-sheet-slider]"))return
@@ -5485,6 +7509,290 @@ function installReadingFind(root,options={}){
   return api
 }
 
+// The same embedded reader handles book routes and immutable corpus editions.
+const familyEscape = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c])
+const familyLayers = {CB:"Corpus", WB:"Whole book", MC:"Synthesis", CL:"Cluster", CH:"Chapter", SOURCE:"Passage", PASSAGE:"Passage", REFERENCES:"Reference", TRACE:"Reference"}
+const familyColors = {CB:"#d9a55c", WB:"#db9678", MC:"#b49bd7", CL:"#82b8af", CH:"#89abc9", SOURCE:"#b5bb90", PASSAGE:"#b5bb90"}
+const familyColor = node => familyColors[node.layer] || "#b8ae98"
+const familyType = node => familyLayers[node.layer] || node.layer
+const familySheetKey = node => JSON.stringify([node.scope, node.unit || node.id])
+const familyPassage = node => node.kind === "passage" || ["SOURCE","PASSAGE"].includes(node.layer)
+const familyLabel = node => node.source_group?"Passages":node.kind==="sheet"?"Whole sheet":String(node.address || node.id).replace(/^(CH|CL|MC\d*|WB|CB)\./i, "")
+const familyRelation = kind => ({deep_source_trace:"Deep source", sheet_member:"Cited sheet member", matrix_trace:"Matrix source", passage_trace_ids:"Passage link"})[kind] || ""
+
+function familyIndex(graph) {
+  const {nodes, root} = graph, previous = new Map([[root,null]]), depths = new Map([[root,0]])
+  const queue = [root], sheets = new Map(), ranks = [], links = new Map(), groups = new Map()
+  for (let i=0; i<queue.length; i++) {
+    const key = queue[i], node = nodes[key], depth = depths.get(key), sheet = familySheetKey(node)
+    if (!sheets.has(sheet)) sheets.set(sheet, [])
+    sheets.get(sheet).push(key)
+    const group = JSON.stringify([depth,sheet,depth===1&&nodes[root].kind==="sheet"&&!graph.overview?key:""])
+    if (!groups.has(group)) {
+      const entry = {key, keys:[], depth}
+      groups.set(group,entry)
+      ;(ranks[depth] ||= []).push(entry)
+    }
+    groups.get(group).keys.push(key)
+    for (const [source] of node.sources) {
+      if (!nodes[source] || previous.has(source)) continue
+      previous.set(source,key)
+      depths.set(source,depth+1)
+      queue.push(source)
+    }
+  }
+  // In a crowded column a mark represents several sheets. The index retains
+  // every sheet and every row; the overview never scales down the reading text.
+  const marks = [], markFor = new Map()
+  ranks.forEach((rank,depth) => {
+    const count = Math.min(18,rank.length)
+    for (let i=0;i<count;i++) {
+      const entries = rank.slice(Math.floor(i*rank.length/count),Math.floor((i+1)*rank.length/count))
+      const mark = {key:entries[0].key, grouped:entries.length>1, keys:entries.map(group=>group.key), index:marks.length,
+        x:566-(ranks.length===1?0:533*depth/(ranks.length-1)),
+        y:count===1?79:16+126*i/(count-1)}
+      marks.push(mark)
+      entries.forEach(group=>group.keys.forEach(key=>markFor.set(key,mark)))
+    }
+  })
+  for (const key of queue) for (const [source] of nodes[key].sources) {
+    const from=markFor.get(source), to=markFor.get(key)
+    if (from && to && from!==to) links.set(from.index+"|"+to.index,[from,to])
+  }
+  return {previous,sheets,marks,links,markFor,queue}
+}
+
+function createFamilyPane(host, {request, close, state, canTrace=()=>true}) {
+  const e=familyEscape, doc=host.ownerDocument
+  const count=(n,s)=>n.toLocaleString()+" "+s+(n===1?"":"s")
+  let index=null
+  const rebuild=()=>{index=state.graph?familyIndex(state.graph):null}
+  rebuild()
+  function requestView(view) {
+    const node=state.graph?.nodes[state.path.at(-1)]
+    const token=doc.defaultView.crypto?.randomUUID?.() || Date.now()+"-"+Math.random()
+    state.token=token;state.error=false
+    draw(true)
+    request({token,view,work:state.work,root_scope:state.scope,root_id:state.id,
+      id:view==="sheet"?node.id:state.id, scope:view==="sheet"?node.scope:state.scope,
+      whole_sheet:Boolean(state.whole),passage_group:node?.source_group?state.path.at(-1):"",unit:node?.unit||"",layer:node?.layer||""})
+  }
+  function receive(reply) {
+    if (!reply || !state.token || reply.token!==state.token) return
+    state.token="";state.error=false
+    if (state.view==="sheet") {
+      if (reply.sheet?.sections) state.sheet=reply.sheet
+      else state.error=true
+    } else if (reply.graph?.nodes?.[reply.graph.root]) {
+      state.graph=reply.graph
+      const root=state.graph.nodes[state.graph.root]
+      if(state.title && (!root.title||root.title===root.unit)) root.title=state.title
+      if(state.address && root.kind!=="sheet") root.address=state.address
+      state.path=[reply.graph.root];rebuild()
+    } else state.error=true
+    draw(true)
+  }
+  function jump(key) {
+    const path=[]
+    for(let cursor=key;cursor!=null;cursor=index.previous.get(cursor)) path.push(cursor)
+    state.path=path.reverse()
+  }
+  function focusNode(key,all=false) {
+    if (!state.graph.nodes[key]) return
+    if(all) jump(key)
+    else if(state.path.includes(key)) state.path=state.path.slice(0,state.path.indexOf(key)+1)
+    else state.path.push(key)
+    state.view="branch";state.sheet=null;state.error=false;state.token="";draw(true)
+  }
+  function openSheet(key) {
+    state.returnPath=[...state.path]
+    if(key!==state.path.at(-1)) jump(key)
+    state.returnView=state.view;state.view="sheet";state.sheet=null
+    const node=state.graph.nodes[key]
+    if ((familyPassage(node) && !node.source_group) || node.missing) {draw(true);return}
+    requestView("sheet")
+  }
+  function back() {
+    if(state.parent && state.view==="branch" && state.path.length<=1){
+      const parent=state.parent;Object.assign(state,parent,{parent:null,token:"",error:false});rebuild();draw(true);return
+    }
+    if(state.view==="sheet"){state.path=state.returnPath||state.path;state.token="";state.view=state.returnView||"branch";state.sheet=null;state.error=false}
+    else if(state.view==="sheets"){state.view="branch"}
+    else if(state.path.length>1) state.path.pop()
+    else {close();return}
+    draw(true)
+  }
+  function mapFigure(key) {
+    const graph=state.graph, whole=graph.nodes[graph.root].kind==="sheet", chosen=index.markFor.get(key), selected=new Set(state.path.map(k=>index.markFor.get(k)))
+    const pathPairs=new Set(state.path.slice(1).map((k,i)=>index.markFor.get(k).index+"|"+index.markFor.get(state.path[i]).index))
+    const tracks=[],feeders=[],lit=[]
+    index.links.forEach(([a,b],pair)=>{
+      const mid=(a.x+b.x)/2
+      const line='<path d="M'+a.x+' '+a.y+' C'+mid+' '+a.y+' '+mid+' '+b.y+' '+b.x+' '+b.y+'"/>'
+      if(pathPairs.has(pair)) lit.push(line)
+      else if(b===chosen) feeders.push(line)
+      else tracks.push(line)
+    })
+    const marks=index.marks.map(m=>{
+      const n=graph.nodes[m.key], active=m===chosen
+      const glyph=m.key===graph.root?'<path d="M0 -6 6 0 0 6 -6 0Z"/>':'<circle r="'+(m.grouped?4.3:3.5)+'"/>'
+      return '<g data-af-mark="'+m.index+'" transform="translate('+m.x+' '+m.y+')" style="--mark:'+familyColor(n)+'"><title>'+e(m.grouped?"Browse contributing sheets":n.title)+'</title><circle class="af-hit" r="11"/>'+(active?'<circle class="af-halo" r="10"/>':'')+'<g class="af-glyph'+(selected.has(m)?' lit':'')+'">'+glyph+'</g></g>'
+    }).join("")
+    return '<figure class="af-figure"><div class="af-axis"><span>Sources</span><span>Receiving '+(whole?"sheet":"axiom")+' ◆</span></div><svg viewBox="0 0 600 160" role="img" aria-label="Family tree from sources on the left to the receiving reading on the right"><g class="af-links">'+tracks.join("")+'</g><g class="af-feeders">'+feeders.join("")+'</g><g class="af-lit-links">'+lit.join("")+'</g>'+marks+'</svg><figcaption>'+count(index.sheets.size,"sheet")+' <i>·</i> '+count(graph.reading_count??index.queue.length,"reading")+'</figcaption></figure>'
+  }
+  function card(node,key) {
+    return '<article class="af-focus" style="--node:'+familyColor(node)+'"><div class="af-tab">'+e(familyType(node))+' <i>·</i> '+e(familyLabel(node))+'</div><h3 tabindex="-1" data-af-focus>'+e(node.title)+'</h3><p class="af-prose">'+(node.kind==='sheet'?count(node.count??node.sources.length,'reading')+(state.graph.overview?' from this sheet.':' on this sheet.'):e(node.text))+'</p>'+(node.missing?'<p class="af-note">The cited reading is unavailable in this edition.</p>':'<button type="button" data-af-sheet="'+e(key)+'" class="af-read">'+(node.source_group?"Read passages":familyPassage(node)?"Read passage":"Open sheet")+' <span aria-hidden="true">↗</span></button>')+'</article>'
+  }
+  function branches(node) {
+    const sources=new Map()
+    for(const [key,kind] of node.sources) {
+      if(!sources.has(key)) sources.set(key,new Set())
+      if(familyRelation(kind) && node.kind!=="sheet") sources.get(key).add(familyRelation(kind))
+    }
+    const rows=[...sources].map(([key,relations])=>{
+      const n=state.graph.nodes[key]
+      return '<button type="button" class="af-source" data-af-source="'+e(key)+'" style="--node:'+familyColor(n)+'"><span class="af-stem" aria-hidden="true"></span><span><small>'+e(familyType(n))+(state.graph.overview?'':' · '+e(familyLabel(n)))+'</small><strong>'+e(n.title)+'</strong><span class="af-snippet">'+(state.graph.overview?e(n.credit!==n.title?n.credit:count(n.count,'reading')):e(n.text))+'</span>'+(relations.size?'<em>'+e([...relations].join(' · '))+'</em>':'')+'</span><span class="af-arrow" aria-hidden="true">‹</span></button>'
+    }).join("")
+    return '<section class="af-sources"><h4>'+(state.graph.overview?"Source sheets":node.kind==="sheet"?"Readings on this sheet":"Sources")+' <span>' +sources.size+'</span></h4>'+(rows||'<p class="af-note">'+(familyPassage(node)?"This branch reaches the source text.":node.missing?"The registration ends here.":"No earlier source is recorded here.")+'</p>')+'</section>'
+  }
+  function sheetRows() {
+    const query=(state.query||"").trim().toLocaleLowerCase()
+    const rows=state.groupKeys ? state.groupKeys.map(k=>index.sheets.get(familySheetKey(state.graph.nodes[k]))) : [...index.sheets.values()]
+    const matches=rows.filter(keys=>!query || keys.some(key=>{
+      const n=state.graph.nodes[key]
+      return [n.title,n.credit,n.unit,n.address,familyType(n)].join(" ").toLocaleLowerCase().includes(query)
+    }))
+    const limit=state.sheetLimit||32
+    const visible=matches.slice(0,limit).map(keys=>{
+      const n=state.graph.nodes[keys[0]]
+      return '<button type="button" data-af-group="'+e(keys[0])+'" style="--node:'+familyColor(n)+'"><span class="af-sheet-icon"></span><span><small>'+e(familyType(n))+'</small><strong>'+e(n.title)+'</strong>'+(n.credit && n.credit!==n.title?'<em>'+e(n.credit)+'</em>':'')+'</span><span>'+(state.graph.overview?n.count:keys.length)+' ›</span></button>'
+    }).join("")
+    return (visible || '<p class="af-note">No matching sheets.</p>')+(matches.length>limit?'<button type="button" class="af-more" data-af-more>Show more sheets <span>('+matches.length.toLocaleString()+' total)</span></button>':'')
+  }
+  function sheetIndex() {
+    return '<section class="af-sheetlist"><h3 tabindex="-1" data-af-focus>'+(state.groupKeys?"Sheets on this branch":"Sheets in this family")+'</h3><input type="search" data-af-query aria-label="Find a sheet" placeholder="Find a sheet…" value="'+e(state.query||"")+'"><div data-af-rows>'+sheetRows()+'</div></section>'
+  }
+  function reading(node) {
+    if(!state.sheet) {
+      const excerpt=card(node,state.path.at(-1)).replace(/<button[^>]*data-af-sheet[\s\S]*?<\/button>/,"")
+      return excerpt+'<footer class="af-citation">'+(node.credit!==node.title?e(node.credit)+'<br>':'')+e(node.id)+(node.scope?'<br>'+e(node.scope):'')+'</footer>'
+    }
+    return '<section class="af-reading" style="--node:'+familyColor(node)+'"><small>'+e(familyType(node))+' · '+e(familyLabel(node))+'</small><h3 tabindex="-1" data-af-focus>'+e(state.sheet.title||node.title)+'</h3>'+state.sheet.sections.map(section=>{
+      const hasFocus=(state.graph.overview && section===state.sheet.sections[0]) || section.items.some(row=>row.id===node.id)
+      return '<details'+(hasFocus?' open':'')+'><summary>'+e(section.title)+' <span>'+section.items.length+'</span></summary>'+section.items.map(row=>'<article'+(row.id===node.id?' class="af-at" aria-current="true"':'')+'><small>'+e(row.address)+'</small><p>'+e(row.text)+'</p>'+(state.graph.overview&&!node.source_group&&!node.missing&&canTrace(node.scope,row.id)?'<button type="button" class="af-read" data-af-trace="'+e(row.id)+'">Trace axiom <span aria-hidden="true">↗</span></button>':'')+'</article>').join("")+'</details>'
+    }).join("")+'</section>'
+  }
+  function draw(moveFocus=false) {
+    const g=state.graph,key=state.path.at(-1),node=g?.nodes[key],loading=Boolean(state.token)
+    const label=state.view==="sheet"?(node&&familyPassage(node)?"Passage":"Axiom sheet"):state.whole?"Whole sheet":"Axiom"
+    const header='<header class="af-toolbar"><button type="button" data-af-back aria-label="Back">'+
+      '<span aria-hidden="true">←</span> '+(state.view==="sheet"?"Map":state.view==="sheets"||state.path.length>1||state.parent?"Back":"Reading")+'</button><span>'+label+'</span><button type="button" data-af-close aria-label="Close source map">×</button></header>'
+    const message=loading?'<p class="af-state" role="status" tabindex="-1" data-af-focus>Opening '+(state.view==="sheet"?'sheet':'source map')+'…</p>':
+      state.error?'<div class="af-state" role="status" tabindex="-1" data-af-focus>This '+(state.view==="sheet"?'sheet':'family')+' could not be opened.<button type="button" data-af-retry>Try again</button></div>':""
+    let main=message
+    if(!main && node) {
+      if(state.view==="sheet") main=reading(node)
+      else{
+        const tabs='<nav class="af-switch" aria-label="Family map views"><button type="button" data-af-view="branch" aria-pressed="'+(state.view==="branch")+'">Branch</button><button type="button" data-af-view="sheets" aria-pressed="'+(state.view==="sheets")+'">All sheets</button></nav>'
+        const crumb=state.path.length>1?'<nav class="af-trail" aria-label="Branch path">'+state.path.map((k,i)=>{const n=g.nodes[k];return (i?' <i>‹</i> ':'')+(i===state.path.length-1?'<b>':'<button type="button" data-af-step="'+i+'">')+e(familyType(n))+' '+e(familyLabel(n))+(i===state.path.length-1?'</b>':'</button>')}).join("")+'</nav>':""
+        main='<div class="af-heading"><h2>Source map</h2>'+tabs+'</div>'+mapFigure(key)+(state.view==="sheets"?sheetIndex():crumb+'<div class="af-fork">'+card(node,key)+branches(node)+'</div>')+
+          (g.limitations?.length?'<details class="af-gaps"><summary>Source availability</summary>'+g.limitations.map(note=>'<p class="af-note">'+e(note)+'</p>').join("")+'</details>':"")
+      }
+    }
+    host.innerHTML=header+'<div class="af-content">'+main+'</div>'
+    if(moveFocus) {
+      const scroll=host.closest(".window-body")||host
+      scroll.scrollTop=0
+      // Keep the overview visible and announce the newly selected reading.
+      host.querySelector("[data-af-focus]")?.focus({preventScroll:true})
+      if(state.view==="sheet"&&state.sheet) {
+        const target=host.querySelector(".af-at")
+        if(target) scroll.scrollTop+=target.getBoundingClientRect().top-scroll.getBoundingClientRect().top-65
+      }
+    }
+  }
+  const click=event=>{
+    const el=event.target.closest("button,[data-af-mark]")
+    if(!el||!host.contains(el))return
+    event.stopPropagation()
+    const d=el.dataset
+    if("afClose" in d) close()
+    else if("afBack" in d) back()
+    else if("afRetry" in d) requestView(state.view==="sheet"?"sheet":"graph")
+    else if("afStep" in d) focusNode(state.path[Number(d.afStep)])
+    else if("afSource" in d) focusNode(d.afSource)
+    else if("afTrace" in d){
+      const node=state.graph.nodes[state.path.at(-1)]
+      const parent={...state,parent:null}
+      Object.assign(state,{parent,graph:null,path:[],view:"branch",sheet:null,scope:node.scope,id:d.afTrace,whole:false,
+        title:state.sheet.title,address:el.closest("article").querySelector("small")?.textContent})
+      requestView("graph")
+    }
+    else if("afSheet" in d) openSheet(d.afSheet)
+    else if("afMark" in d){const m=index.marks[Number(d.afMark)];if(m.grouped){state.groupKeys=m.keys;state.query="";state.view="sheets";draw(true)}else openSheet(m.key)}
+    else if("afMore" in d){
+      const previous=state.sheetLimit||32
+      state.sheetLimit=previous+48;host.querySelector("[data-af-rows]").innerHTML=sheetRows()
+      host.querySelectorAll("[data-af-group]")[previous]?.focus()
+    }
+    else if("afGroup" in d) openSheet(d.afGroup)
+    else if("afView" in d){state.view=d.afView;state.groupKeys=null;state.query="";draw(true)}
+  }
+  host.oninput=event=>{if(event.target.matches("[data-af-query]")){state.query=event.target.value;state.sheetLimit=32;host.querySelector("[data-af-rows]").innerHTML=sheetRows()}}
+  host.onclick=click
+  host.onkeydown=event=>{event.stopPropagation();if(event.key==="Escape"){event.preventDefault();back()}}
+  draw()
+  return {receive,load:()=>requestView("graph")}
+}
+
+function mountDeskFamilyMap(runtime) {
+  const {root,data}=runtime
+  if(!data?.family_available) return ()=>{}
+  root.dataset.familyContext=data.corpus_nested?"corpus":"book"
+  const work=data.stack?.work?.id || "", revision=data.content_revision||"", edition=JSON.stringify([work,revision,data.workspace_context])
+  let pane,host,entry,viewer
+  function detach(restore=false) {
+    if(!host)return
+    host.remove();pane.removeAttribute("data-af-open")
+    if(restore){pane.scrollTop=runtime.familyState?.scroll||0;entry?.focus({preventScroll:true})}
+    host=null;viewer=null
+  }
+  function close(){detach(true);runtime.familyState=null}
+  function show(button,state,fresh) {
+    entry=button;pane=button.closest(".window-body");if(!pane)return
+    pane.setAttribute("data-af-open","")
+    host=root.ownerDocument.createElement("section");host.className="af-panel";host.setAttribute("aria-label","Axiom source map");pane.append(host)
+    viewer=createFamilyPane(host,{state,close,request:value=>runtime.api?.setTriggerValue("family_request",value)})
+    if(fresh)viewer.load()
+  }
+  function sourceScope(button) {
+    return button.dataset.familyScope||button.closest("[data-connection-source-pane]")?.dataset.connectionSourcePane||
+      button.closest("[data-connection-field]")?.dataset.connectionField||""
+  }
+  const click=event=>{
+    const button=event.target.closest?.("[data-family-id]")
+    if(!button)return
+    event.stopPropagation();close()
+    if(runtime.trackZoomState?.().scale<.999) runtime.focus(button.closest("[data-pane]").dataset.pane)
+    const pane=button.closest(".window-body")
+    const row=button.closest(".axiom-row"), title=pane.querySelector(".unit-drawer-heading h2,.unit-drawer-face h2,.care-heading h2")?.innerText
+    runtime.familyState={edition,work,title:title?.trim(),address:row?.querySelector(".axiom-id")?.textContent,
+      whole:button.hasAttribute("data-family-whole"),scope:sourceScope(button),id:button.dataset.familyId,pane:pane.closest("[data-pane]").dataset.pane,
+      scroll:pane.scrollTop,view:"branch",path:[],token:""}
+    show(button,runtime.familyState,true)
+  }
+  root.addEventListener("click",click,true)
+  const state=runtime.familyState
+  if(state?.edition===edition) {
+    const button=[...root.querySelectorAll("[data-family-id]")].find(b=>b.dataset.familyId===(state.parent?.id||state.id) &&
+      sourceScope(b)===(state.parent?.scope??state.scope) && b.closest("[data-pane]")?.dataset.pane===state.pane)
+    if(button)show(button,state,false);else runtime.familyState=null
+  }else runtime.familyState=null
+  runtime.familyMap={receive:reply=>viewer?.receive(reply)}
+  runtime.familyMap.receive(data.family_reply)
+  return ()=>{root.removeEventListener("click",click,true);detach();runtime.familyMap=null}
+}
+
 
 const workspaceSnapshots = new Map()
 const WORKSPACE_READER_PREFIX = 'care-study-workspace-reader-v1:'
@@ -5699,7 +8007,7 @@ function setupConnectionResolution(runtime){
 
 const paneSizeStates=new WeakMap()
 const isSourcePane=pane=>pane.dataset.layer==='SOURCE'
-const compactPaneWidths=pane=>Boolean(pane.matches?.('.care-pane:is([data-layer="CH"],[data-layer="CL"],[data-layer="MC"],[data-layer="WB"])'))
+const compactPaneWidths=pane=>Boolean(pane.matches?.('.care-pane:is(.corpus-preview,[data-layer="CH"],[data-layer="CL"],[data-layer="MC"],[data-layer="WB"])'))
 const binaryPaneWidths=pane=>isSourcePane(pane)||compactPaneWidths(pane)
 const nextPaneSize=(pane,size)=>size==="wide"&&!binaryPaneWidths(pane)?"full":size==="wide"||size==="full"?"standard":"wide"
 function fitPaneSize(pane){
@@ -5760,7 +8068,10 @@ function isTrackPanePinned(pane){
 }
 function paneTrackLeft(strip,bounds,pane){
   const pinned=pinnedTrackPane(strip)
-  return pinned&&pinned!==pane?Math.max(bounds.left,pinned.getBoundingClientRect().right):bounds.left
+  const ruler=strip?.parentElement?.querySelector?.(':scope > .ordinary-map')
+  const inset=ruler&&strip.parentElement.dataset.bookMapSize==='small'?ruler.getBoundingClientRect().width:0
+  const left=bounds.left+inset
+  return pinned&&pinned!==pane?Math.max(left,pinned.getBoundingClientRect().right):left
 }
 function paneTrackRight(strip,bounds,pane){
   const pinned=pinnedTrackPane(strip,'end'),right=bounds.right??bounds.left+(bounds.width||strip?.clientWidth||0)
@@ -5822,6 +8133,7 @@ function installPaneMouseNavigation(strip,onPaneCentred){
     stop();reset();released=null
     if(event.pointerType!=='mouse'||event.button!==0||modified(event)||!strip.contains(event.target))return
     const target=event.target,pane=target.closest('[data-pane]')
+    if(target.closest('.ordinary-map'))return
     if(pane?.parentElement!==strip||pane.matches('.care-pane-minimized,.folded')||target.closest('[data-pane-pin],[data-sheet-version-menu]'))return
     const maximum=strip.scrollWidth-strip.clientWidth
     if(maximum<=1)return
@@ -5831,7 +8143,8 @@ function installPaneMouseNavigation(strip,onPaneCentred){
     const left=paneTrackLeft(strip,bounds,pane),right=paneTrackRight(strip,bounds,pane)
     const peek=!isTrackPanePinned(pane)&&(rect.left<left-1||rect.right>right+1)&&!(rect.left<=left+1&&rect.right>=right-1)
     if(!handle&&!peek)return
-    const reserveControl=peek&&control&&!control.matches('[data-select-axiom],[data-select-passage],[data-open-item]')
+    const corpusPicker=pane.dataset.corpusNode&&control?.matches('[data-slider-jump]')
+    const reserveControl=peek&&control&&!corpusPicker&&!control.matches('[data-select-axiom],[data-select-passage],[data-open-item]')
     press={id:event.pointerId,pane,handle,peek,reserveControl,x:event.clientX,y:event.clientY,left:strip.scrollLeft,maximum,threshold:handle&&!control?1:5,
       scale:bounds.width/strip.offsetWidth||1,moved:false,lastX:event.clientX,lastTime:event.timeStamp,velocity:0}
     // Suppress the native mouse selection at its source, before a hold can
@@ -5885,6 +8198,7 @@ function installPaneMouseNavigation(strip,onPaneCentred){
     released=null
     if(!action||!event.detail||modified(event)||!strip.contains(event.target))return
     if(!action.moved){
+      if(action.pane.dataset.corpusNode&&event.target.closest('[data-slider-jump]'))return
       if(!action.peek||event.detail!==1||event.target.closest('[data-pane]')!==action.pane)return
       const selection=scope.getSelection?.()||strip.ownerDocument.getSelection?.()
       if(!action.handle&&!action.reserveControl&&selection?.isCollapsed===false)return
@@ -6036,6 +8350,10 @@ function paintPanePinControl(button,enabled,pinned,side){
   if(button.hidden!==!enabled)button.hidden=!enabled
   button.title=label;button.setAttribute('aria-label',label);button.setAttribute('aria-pressed',String(Boolean(pinned)))
 }
+function createPaneControl(doc,action,glyph){
+  const button=doc.createElement("button");button.type="button";button.dataset.paneControl=action;button.textContent=glyph
+  return button
+}
 function installPaneControls(root,states,onChange=()=>{},scope="",pinPane){
   for(const pane of root.querySelectorAll(".desk-window[data-pane],.field-pane[data-pane]")){
     const bar=pane.querySelector(":scope > .window-titlebar,:scope > .pane-top")
@@ -6054,7 +8372,7 @@ function installPaneControls(root,states,onChange=()=>{},scope="",pinPane){
       button.onclick=event=>{event.preventDefault();event.stopPropagation();if(!button.hidden)pinPane(pane)}
     }
     let controls=bar.querySelector(".care-pane-controls")
-    if(!controls){controls=root.ownerDocument.createElement("div");controls.className="care-pane-controls";controls.setAttribute("role","group");controls.setAttribute("aria-label",`Controls for ${name}`);for(const [action,glyph] of [["minimize","−"],["size","↔"],["reading","⤢"]]){const button=root.ownerDocument.createElement("button");button.type="button";button.dataset.paneControl=action;button.textContent=glyph;controls.append(button)}bar.prepend(controls)}
+    if(!controls){controls=root.ownerDocument.createElement("div");controls.className="care-pane-controls";controls.setAttribute("role","group");controls.setAttribute("aria-label",`Controls for ${name}`);for(const [action,glyph] of [["minimize","−"],["size","↔"],["reading","⤢"]]){controls.append(createPaneControl(root.ownerDocument,action,glyph))}bar.prepend(controls)}
     if(![...controls.children].some(button=>button.dataset.paneControl==="reading")){const button=root.ownerDocument.createElement("button");button.type="button";button.dataset.paneControl="reading";controls.append(button)}
     if(![...controls.children].some(button=>button.dataset.paneControl==="size")){const button=root.ownerDocument.createElement("button");button.type="button";button.dataset.paneControl="size";controls.insertBefore(button,controls.querySelector('[data-pane-control="reading"]'))}
     const sections=()=>[...pane.querySelectorAll("details")].filter(section=>!section.matches?.(".sheet-versions")&&!section.matches?.(".source-passage-context"))
@@ -6750,7 +9068,7 @@ function setupDialoguePlayer(runtime){
     const evidence=target?.closest?.('[data-dialogue-evidence]');if(evidence){const id=evidence.dataset.dialogueEvidence,card=root.querySelector(`[data-select-passage="${CSS.escape(id)}"]`);if(card){const pane=card.closest('[data-pane]');if(pane?.classList.contains('care-pane-minimized'))pane.querySelector('[data-pane-control="minimize"]')?.click();runtime.selectAxiom(card);runtime.focus(pane?.dataset.pane||'source');runtime.scrollDialogueCard(card)}else runtime.api?.setTriggerValue('open_reference',id);return}
     return click(event)
   }
-  const select=runtime.selectAxiom;runtime.selectAxiom=button=>{const id=button?.dataset?.selectPassage,player=runtime.dialoguePlayer,timing=id&&arr(player?.payload.timings).find(row=>String(row.passage_id)===id);if(timing)runtime.seekDialogue(timing.start_seconds);return select(button)}
+  const select=runtime.selectAxiom;runtime.selectAxiom=(button,...options)=>{const id=button?.dataset?.selectPassage,player=runtime.dialoguePlayer,timing=id&&arr(player?.payload.timings).find(row=>String(row.passage_id)===id);if(timing)runtime.seekDialogue(timing.start_seconds);return select(button,...options)}
   const outline=runtime.applyOutline;runtime.applyOutline=()=>{outline?.();runtime.positionDialoguePlayer();runtime.paintDialoguePlayer()}
   const zoom=runtime.applyTrackZoom;runtime.applyTrackZoom=()=>{zoom?.();runtime.positionDialoguePlayer()}
   const key=runtime.onKey;runtime.onKey=event=>{if(event.target?.closest?.('.dialogue-media-host'))return;return key?.(event)}
@@ -7905,6 +10223,21 @@ function beautifulTextOpeningTitles(source){
 
 const BEAUTIFUL_HEADING='h1,h2,h3,h4,h5,h6'
 const BEAUTIFUL_HEADING_PROTECTED='a,pre,code,kbd,samp,math,svg,table,ul,ol,li,blockquote,br,img,.care-reading-math,.katex,.MathJax,[data-verse],[data-poetry],.verse,.poem,.poetry'
+const BEAUTIFUL_LABELLED_BLOCK='.care-labelled-entry,.care-labelled-heading'
+
+function beautifulTextMergeLabelledHeading(source,article){
+  const heading=article?.querySelector(':scope>.passage-text>.care-reading-text>.care-labelled-heading[data-source-heading-match="true"]:first-child')
+  const title=source.querySelector(':scope>.source-head h2 .reader-full-title')
+  if(!heading||!title)return null
+  const plain=heading.cloneNode(true)
+  plain.querySelectorAll('.care-labelled-note-ref').forEach(note=>note.remove())
+  if(beautifulTextHeadingKey(plain.textContent)!==beautifulTextHeadingKey(title.textContent))return null
+  const copies=[...heading.querySelectorAll('.care-labelled-note-ref')].map(note=>note.cloneNode(true))
+  // The slider owns the text inside either title span. Keep the printed note
+  // beside those spans so a preview can restore the same source heading.
+  title.parentElement.append(...copies)
+  return {heading,restore:()=>copies.forEach(copy=>copy.remove())}
+}
 
 function beautifulTextParentDivision(value){
   const division='(volume|band|book|buch|livre|libro|part|teil|partie|parte|chapter|kapitel|chapitre|capítulo|capitolo)'
@@ -7984,7 +10317,8 @@ function beautifulTextProjectTitlePrefix(heading,kind){
 }
 
 function beautifulTextOpeningKind(container,verifiedTitles=null){
-  if(!container||container.matches?.(BEAUTIFUL_HEADING_PROTECTED)||container.querySelector(BEAUTIFUL_HEADING_PROTECTED))return ''
+  const protectedBlock=BEAUTIFUL_HEADING_PROTECTED+','+BEAUTIFUL_LABELLED_BLOCK
+  if(!container||container.matches?.(protectedBlock)||container.querySelector(protectedBlock))return ''
   const blocks=container.querySelectorAll('p,'+BEAUTIFUL_HEADING)
   if(blocks.length>1)return ''
   const heading=container.matches?.(BEAUTIFUL_HEADING)?container:container.querySelector(BEAUTIFUL_HEADING),text=container.textContent.trim()
@@ -8119,7 +10453,7 @@ function beautifulTextArtifactRows(texts, keepDisplayHeadings=false){
 
 function beautifulTextRemovePDFLabels(container,keepDisplayHeadings=false){
   for(const node of container.querySelectorAll('p.care-reading-figure-label,p,h1,h2,h3,h4,h5,h6')){
-    if(node.closest('blockquote,pre,code,[data-poetry],[data-verse],.poem,.poetry,.verse,[contenteditable]'))continue
+    if(node.closest('blockquote,pre,code,[data-poetry],[data-verse],.poem,.poetry,.verse,[contenteditable],.care-labelled-notes,'+BEAUTIFUL_LABELLED_BLOCK))continue
     if((beautifulTextPDFLabel(node.textContent)||!keepDisplayHeadings&&beautifulTextDisplayHeading(node.textContent))&&!node.querySelector('img,svg,math,a,code,[data-poetry],[data-verse]'))node.remove()
   }
 }
@@ -8137,7 +10471,7 @@ function beautifulTextCapitalPrefix(value){
 }
 
 function beautifulTextRemoveCapitalPrefix(container){
-  if(container.querySelector(BEAUTIFUL_HEADING_PROTECTED+',details,[contenteditable]'))return
+  if(container.querySelector(BEAUTIFUL_HEADING_PROTECTED+','+BEAUTIFUL_LABELLED_BLOCK+',details,[contenteditable]'))return
   const prefix=beautifulTextCapitalPrefix(container.textContent)
   if(!prefix)return
   const walker=container.ownerDocument.createTreeWalker(container,4)
@@ -8233,7 +10567,7 @@ function beautifulTextProseClone(container,titles){
   // Legacy public readers may provide plain text and <br> without a <p>.
   if(!paragraphs.length&&!clone.querySelector('article,div,section,'+BEAUTIFUL_TEXT_PROTECTED))paragraphs.push(clone)
   for(const paragraph of paragraphs){
-    if(paragraph.closest(BEAUTIFUL_TEXT_PROTECTED))continue
+    if(paragraph.closest(BEAUTIFUL_TEXT_PROTECTED+','+BEAUTIFUL_LABELLED_BLOCK))continue
     const stream=[]
     const walk=node=>{
       if(node.nodeType===3){stream.push({node,text:node.nodeValue||'',kind:'text'});return}
@@ -8389,13 +10723,14 @@ function beautifulTypesetSource(source){
       if(!opening)break
       const label=block.textContent.trim()
       if(block.hasAttribute('data-beautiful-duplicate-heading'))continue
+      if(block.matches(BEAUTIFUL_LABELLED_BLOCK)){opening=false;break}
       if(block.tagName==='P'&&beautifulTextOpeningLabel(label)==='heading'){
         attr(block,'data-beautiful-chapter-label','true')
       }
       else if(block.tagName==='P'&&label.length<420&&/^(?:concerning\b|dionysius\b|to\s+\w+.*:|sur\b|de\s+[“"«])/i.test(label))attr(block,'data-beautiful-subtitle','true')
       else opening=false
     }
-    const protectedBlock=node=>!node||node.tagName!=='P'||node.querySelector('br,pre,code,table,ul,ol,blockquote,math,svg,[data-verse],[data-poetry],.verse,.poem,.poetry')||node.hasAttribute('data-beautiful-chapter-label')||node.hasAttribute('data-beautiful-subtitle')
+    const protectedBlock=node=>!node||node.tagName!=='P'||node.matches(BEAUTIFUL_LABELLED_BLOCK)||node.querySelector('br,pre,code,table,ul,ol,blockquote,math,svg,[data-verse],[data-poetry],.verse,.poem,.poetry')||node.hasAttribute('data-beautiful-chapter-label')||node.hasAttribute('data-beautiful-subtitle')
     if(!empty&&previous&&article.dataset.beautifulJoinPrevious===previous.id&&!protectedBlock(first)&&!protectedBlock(previous.last)){
       const before=previous.last,oldBefore=before.getAttribute('data-beautiful-flow'),oldFirst=first.getAttribute('data-beautiful-flow')
       before.setAttribute('data-beautiful-flow',oldBefore?'middle':'start');first.setAttribute('data-beautiful-flow','end')
@@ -8621,6 +10956,11 @@ function setupBeautifulText(runtime){
       }
       for(const index of contents)if(!printedTitleFor(leading[index]))headingDuplicates.add(leading[index])
       const presentation=enabled&&!showSourceTitles&&!routeContext()
+      const labelled=presentation?beautifulTextMergeLabelledHeading(source,leading[0]):null
+      if(labelled){
+        setOpening(labelled.heading,'data-beautiful-duplicate-heading','')
+        openingPrefixes.push(labelled.restore)
+      }
       const pinnedTitle=presentation?leading.find(printedTitleFor):null
       const hierarchy=presentation&&!pinnedTitle&&source.dataset.beautifulTypesetReady==='true'?beautifulTextOpeningHierarchy(leading,titles):null
       const printedTitle=pinnedTitle||hierarchy?.title
@@ -9222,10 +11562,19 @@ function renderStudyDesk(component,localNavigation=false){
   try {
     root.dataset.studioEmbed=String(Boolean(data?.studio_embed))
     let runtime=INSTANCES.get(parentElement);if(!runtime||runtime.root!==root){runtime?.renderCleanup?.();runtime=setup(root,Boolean(data?.studio_embed));INSTANCES.set(parentElement,runtime)}
+    root.toggleAttribute("data-family-enabled", Boolean(data?.family_available))
+    if(runtime.quickDialog?.open && runtime.quickDialog.dataset.bundleUrl !== data?.quick_book_url)runtime.quickDialog.close()
+    runtime.familyMap?.receive(data?.family_reply)
     runtime.eventRoot=component.eventRoot||null;runtime.eventScope=component.eventScope||""
     data=studyNavigationReceive(runtime,component,localNavigation)
     runtime.renderNavigation=next=>renderStudyDesk({...studyNavigationState(runtime).component,data:next},true)
     data=runtime.prepareOriginalFormats(data||{})
+    const boundBook=data.book_map?.bookSheet;
+    if(boundBook && !data.reference && !data.connection?.id){
+      const care_path=data.stack.care_path.map(unit=>unit.type==='WB'?
+        {...unit,sections:boundBook.sections,version:boundBook.version,no_route_ids:[]}:unit);
+      data={...data,stack:{...data.stack,care_path}};
+    }
     const readingScope = data.mode === 'workspace' && !data.corpus_nested && data.stack?.work?.id ? 'study:' + data.stack.work.id : ''
     const menuScope = data.workspace_managed && !data.studio_embed ? readingScope : ''
     setWorkspaceMenuOwnership(runtime, Boolean(menuScope || data.workspace_menu_owned))
@@ -9235,6 +11584,8 @@ function renderStudyDesk(component,localNavigation=false){
     const reused=reuseStudyDeskRender(runtime,{...component,data},renderSignature)
     if(reused){studyNavigationPrefetch(runtime);return reused}
     const finishRender=beginStudyDeskRender(runtime)
+    const supportsScrollLock=libraryScrollLockAvailable(data)
+    if(supportsScrollLock)root.dataset.scrollLock=String(runtime.scrollLock??false)
     root.ownerDocument.defaultView?.addEventListener("care-reference-viewer-ready",runtime.onViewerReady)
     root.addEventListener("click",runtime.onClick)
     root.addEventListener("keydown",runtime.onKey)
@@ -9292,6 +11643,7 @@ function renderStudyDesk(component,localNavigation=false){
       runtime.sliderPointer=null;runtime.sliderGesture=null
     }
     if(!sameWork||!sameConnection)runtime.pendingLayer=null
+    if(!sameWork)runtime.mapReadingTarget=null
     const previousDrawers=mode==="workspace"&&sameWork&&sameConnection&&sameReference&&!nextReference&&!data?.connection?.reference&&!previousConnection?.reference&&!runtime.sliderGesture?drawerReadingBodies(root):null
     // Each workspace restores its own rail offsets, including while Routes
     // temporarily hides the ordinary reading sliders.
@@ -9305,7 +11657,9 @@ function renderStudyDesk(component,localNavigation=false){
     restoreStudyDeskServerSelection(runtime,data)
     if(!runtime.isRouting()&&runtime.readerView!=="outline"&&runtime.selectedAxiom){
       const selection=runtime.selectedAxiom,valid=selection.passage_id?String(stack.active_chapter?.raw_unit_id)===selection.unit_id&&arr(stack.active_chapter?.passages).some(item=>String(item.id)===selection.passage_id):arr(stack.care_path).some(unit=>String(unit.id)===selection.unit_id&&arr(unit.sections).some(section=>arr(section.items).some(item=>String(item.id)===selection.axiom_id)))
-      if(!valid)runtime.selectedAxiom=null
+      const mapSheet=data.book_map?.bookSheet?.unit===selection.unit_id?data.book_map.bookSheet:
+        data.book_map?.nodes.find(n=>n.id===selection.unit_id)?.sheet
+      if(!valid&&!mapSheet?.sections.some(s=>s.items.some(i=>i.id===selection.axiom_id)))runtime.selectedAxiom=null
     }
     const activeDeskElement=root.querySelector(":focus"),hadDeskFocus=Boolean(activeDeskElement)
     const activeReading=root.querySelector("[data-select-axiom]:focus,[data-open-axiom-routes]:focus,[data-select-passage]:focus,[data-open-passage-routes]:focus")
@@ -9390,6 +11744,7 @@ function renderStudyDesk(component,localNavigation=false){
     if(!reuseReading)animateDrawerChanges(root,previousDrawers)
     runtime.paintSelection()
     decorateReadingActions(runtime)
+    if(reuseReading&&JSON.stringify(previousData?.bookmarks)!==JSON.stringify(data?.bookmarks))paintStudyDeskBookmarks(runtime)
     if(!reuseReading&&sameWork&&sourceMarkFocus)root.querySelector(`[data-bookmark-toggle="${CSS.escape(sourceMarkFocus.unit)}"][data-bookmark-passage="${CSS.escape(sourceMarkFocus.passage)}"]`)?.focus({preventScroll:true})
     if(!reuseReading&&sameWork&&studioFilterFocus)root.querySelector(`[data-pane="${CSS.escape(studioFilterFocus)}"]`)?.querySelector("[data-studio-pane-filter]")?.focus({preventScroll:true})
     if(!reuseReading&&sameWork&&favouriteFocus)root.querySelector(`[data-favourite-axiom="${CSS.escape(favouriteFocus)}"]`)?.focus({preventScroll:true})
@@ -9423,6 +11778,7 @@ function renderStudyDesk(component,localNavigation=false){
     if(historyFocused){const target=root.querySelector(`[${historyAttribute}="${historyFocused}"]:not(:disabled)`)||root.querySelector(`[${historyAttribute}]:not(:disabled)`)||root.querySelector(".route-history-actions .route-close");target?.focus({preventScroll:true})}
     if(returningToConnection&&runtime.connectionReadingPosition){const saved=runtime.connectionReadingPosition;root.querySelectorAll(".window-body[data-reading-id]").forEach(body=>{const position=saved.positions.get(body.dataset.readingId);if(position){body.querySelectorAll(".care-section").forEach((section,index)=>{section.open=position.sections[index]??section.open});body.scrollTop=position.top}});if(strip)strip.scrollLeft=saved.left;runtime.focused=saved.focused;runtime.paintFocus()}
     runtime.syncConnectionShelf?.()
+    const stopBookMap=data.book_map?attachNormalBookMap(runtime):()=>{}
     installPaneControls(root,runtime.paneControlState||(runtime.paneControlState={}),()=>{runtime.queueTrackZoom();runtime.queueThreads();runtime.positionDialoguePlayer?.()},String(data?.stack?.work?.id||""),pane=>runtime.togglePanePin?.(pane))
     const stopReadingFocus=runtime.watchReadingFocus()
     runtime.mountDialoguePlayer()
@@ -9487,14 +11843,22 @@ function renderStudyDesk(component,localNavigation=false){
     runtime.applyOutline?.()
     const stopReadingRunPocket=watchReadingRunPocket(runtime)
     const stopCleanSource=installCleanSourcePane(runtime)
+    const scrollLockUnits=supportsScrollLock?new Map(arr(stack.care_path).map(unit=>[String(unit.id),unit])):null
+    const stopScrollLock=installStudyScrollLock(root,runtime,scrollLockUnits&&
+      (pane=>pane.dataset.pane==="source"?stack.active_chapter:scrollLockUnits.get(pane.dataset.pane)),false)
     const stopShelfReader=resumeShelfReader(runtime)
     const stopContextMenus=mountWorkspaceReaderMenus(runtime,menuScope)
     studyNavigationPrefetch(runtime)
+    const stopFamilyMap=mountDeskFamilyMap(runtime)
     const stopLineageReader=mountLineageReader(runtime)
     const stopWritingSource=data.mode==="workspace"&&!data.studio_embed&&!data.corpus_nested
       ?mountWritingSourceSlot(root):()=>{}
+    // A corpus tab belongs to this live strip, even when the destination book
+    // has its own older saved scroll position or a different number of panes.
+    runtime.restoreBookMapPosition?.()
+    delete runtime.restoreBookMapPosition
     publishReadingDestination(root,readingScope)
-    return finishRender(()=>{stopWritingSource();stopLineageReader();stopShelfReader();stopCleanSource();stopReadingRunPocket();stopShelfHistory();runtime.releaseLibrarySelectionControls?.();stopPaneKeyFocus();stopContextMenus();stopReadingFocus();stopPaneReading();stopStudioCopy();runtime.cleanupAxiomStudioUses?.();runtime.cleanupAxiomCopy?.();runtime.cleanupTypesetPassageDismissal?.();runtime.cleanupTitleView?.();runtime.cleanupVibrantView?.();runtime.cleanupBeautifulText?.();runtime.cleanupReaderMenus?.();runtime.cleanupConnectionView?.();view?.removeEventListener("care-reference-viewer-ready",runtime.onViewerReady);runtime.closeBookMenu();runtime.cleanupConnectionDiscovery?.();runtime.cleanupBuildVersionMenu?.();runtime.cleanupOriginalDownloads?.();runtime.cleanupOriginalFormats?.();runtime.cleanupSheetVersionMenu?.();runtime.cleanupPaneBookmarks?.();runtime.cleanupSliderJumpMenu?.();root.removeEventListener("contextmenu",runtime.onBookContextMenu);root.removeEventListener("scroll",runtime.onBookMenuScroll,true);root.ownerDocument.removeEventListener("pointerdown",runtime.onBookMenuOutside,true);root.ownerDocument.removeEventListener("pointerdown",runtime.onShelfActionsOutside,true);view?.removeEventListener("resize",runtime.onBookMenuResize);stopPaneScrollbar();stopTrackZoom();stopWorkspaceWatch();stopDialogueWatch();runtime.stopOriginalReader?.();runtime.stopOriginalReader=null;stopWorkspaceFit();resize?.disconnect();const current=INSTANCES.get(parentElement);if(current!==runtime)return;root.removeEventListener("click",runtime.onClick);root.removeEventListener("keydown",runtime.onKey);root.removeEventListener("wheel",runtime.onWheel,true);root.removeEventListener("input",runtime.onShelfInput);root.removeEventListener("change",runtime.onShelfInput);root.removeEventListener("change",runtime.onConnectionChange);root.removeEventListener("change",runtime.onVersionChange);root.removeEventListener("scroll",runtime.onConnectionTabsScroll,true);root.removeEventListener("pointerdown",runtime.onSliderStart);root.ownerDocument.removeEventListener("pointerup",runtime.onSliderEnd);root.ownerDocument.removeEventListener("pointercancel",runtime.onSliderEnd);root.removeEventListener("input",runtime.onSliderInput);root.removeEventListener("change",runtime.onSliderChange);root.removeEventListener("pointerup",runtime.onSliderChange);root.removeEventListener("input",runtime.onRouteDirectionInput);root.removeEventListener("change",runtime.onRouteDirectionChange);root.removeEventListener("scroll",runtime.queueThreads,true);root.removeEventListener("toggle",runtime.queueThreads,true);root.removeEventListener("toggle",runtime.onSectionToggle,true);root.removeEventListener("toggle",runtime.onRouteReadingToggle,true);for(const event of ["pointerover","pointerout","focusin","focusout"])root.removeEventListener(event,runtime.onRouteHover);if(runtime.threadFrame&&view){view.cancelAnimationFrame(runtime.threadFrame);runtime.threadFrame=null}if(runtime.scrollTimer&&view)view.clearTimeout(runtime.scrollTimer)})
+    return finishRender(()=>{stopFamilyMap();stopScrollLock();stopWritingSource();stopLineageReader();stopShelfReader();stopCleanSource();stopReadingRunPocket();stopShelfHistory();runtime.releaseLibrarySelectionControls?.();stopPaneKeyFocus();stopContextMenus();stopReadingFocus();stopPaneReading();stopStudioCopy();runtime.cleanupAxiomStudioUses?.();runtime.cleanupAxiomCopy?.();runtime.cleanupTypesetPassageDismissal?.();runtime.cleanupTitleView?.();runtime.cleanupVibrantView?.();runtime.cleanupBeautifulText?.();runtime.cleanupReaderMenus?.();runtime.cleanupConnectionView?.();view?.removeEventListener("care-reference-viewer-ready",runtime.onViewerReady);runtime.closeBookMenu();runtime.cleanupConnectionDiscovery?.();runtime.cleanupBuildVersionMenu?.();runtime.cleanupOriginalDownloads?.();runtime.cleanupOriginalFormats?.();runtime.cleanupSheetVersionMenu?.();runtime.cleanupPaneBookmarks?.();runtime.cleanupSliderJumpMenu?.();root.removeEventListener("contextmenu",runtime.onBookContextMenu);root.removeEventListener("scroll",runtime.onBookMenuScroll,true);root.ownerDocument.removeEventListener("pointerdown",runtime.onBookMenuOutside,true);root.ownerDocument.removeEventListener("pointerdown",runtime.onShelfActionsOutside,true);view?.removeEventListener("resize",runtime.onBookMenuResize);stopBookMap();stopPaneScrollbar();stopTrackZoom();stopWorkspaceWatch();stopDialogueWatch();runtime.stopOriginalReader?.();runtime.stopOriginalReader=null;stopWorkspaceFit();resize?.disconnect();const current=INSTANCES.get(parentElement);if(current!==runtime)return;root.removeEventListener("click",runtime.onClick);root.removeEventListener("keydown",runtime.onKey);root.removeEventListener("wheel",runtime.onWheel,true);root.removeEventListener("input",runtime.onShelfInput);root.removeEventListener("change",runtime.onShelfInput);root.removeEventListener("change",runtime.onConnectionChange);root.removeEventListener("change",runtime.onVersionChange);root.removeEventListener("scroll",runtime.onConnectionTabsScroll,true);root.removeEventListener("pointerdown",runtime.onSliderStart);root.ownerDocument.removeEventListener("pointerup",runtime.onSliderEnd);root.ownerDocument.removeEventListener("pointercancel",runtime.onSliderEnd);root.removeEventListener("input",runtime.onSliderInput);root.removeEventListener("change",runtime.onSliderChange);root.removeEventListener("pointerup",runtime.onSliderChange);root.removeEventListener("input",runtime.onRouteDirectionInput);root.removeEventListener("change",runtime.onRouteDirectionChange);root.removeEventListener("scroll",runtime.queueThreads,true);root.removeEventListener("toggle",runtime.queueThreads,true);root.removeEventListener("toggle",runtime.onSectionToggle,true);root.removeEventListener("toggle",runtime.onRouteReadingToggle,true);for(const event of ["pointerover","pointerout","focusin","focusout"])root.removeEventListener(event,runtime.onRouteHover);if(runtime.threadFrame&&view){view.cancelAnimationFrame(runtime.threadFrame);runtime.threadFrame=null}if(runtime.scrollTimer&&view)view.clearTimeout(runtime.scrollTimer)})
   } catch(error) {
     delete root.dataset.careReadingReady
     INSTANCES.get(parentElement)?.disposeDialoguePlayer?.()
@@ -9765,7 +12129,7 @@ function resumeShelfReader(runtime) {
   return () => observer.disconnect();
 }
 
-const cleanSourceShell="\u003c!doctype html>\u003chtml lang=\"und\">\u003chead>\u003cmeta charset=\"utf-8\">\u003cmeta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\u003cmeta name=\"care-source-page\" content=\"original\">\u003ctitle>Source section \u00b7 Source pane | CARE Library\u003c/title>\u003cmeta name=\"description\" content=\"Read Source section in Source pane by . Download the complete und edition in plain text.\">\u003clink rel=\"canonical\" href=\"/pane/001-source-section/\">\u003cmeta name=\"robots\" content=\"index,follow\">\u003clink rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\u003cmeta property=\"og:type\" content=\"book\">\u003cmeta property=\"og:title\" content=\"Source section \u00b7 Source pane | CARE Library\">\u003cmeta property=\"og:description\" content=\"Read Source section in Source pane by . Download the complete und edition in plain text.\">\u003cmeta property=\"og:url\" content=\"/pane/001-source-section/\">\u003clink rel=\"alternate\" type=\"text/plain\" href=\"#download\">\u003cscript type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Chapter\",\"@id\":\"/pane/001-source-section/#source\",\"name\":\"Source section\",\"url\":\"/pane/001-source-section/\",\"identifier\":\"pane\",\"position\":1,\"inLanguage\":\"und\",\"isPartOf\":{\"@type\":\"Book\",\"@id\":\"/pane#book\",\"name\":\"Source pane\",\"url\":\"/pane\",\"author\":{\"@type\":\"Person\",\"name\":\"\"}}}\u003c/script>\u003cstyle>/* Studio manuscript surface */\n/* Mix tiny light and dark flecks directly into the surface. Shadow tones need\n   more dark opacity than light opacity for the grain to stay neutral. */\n.studio, .reader-studio-layout, .source-reader, .studio-picker-panel[data-picker-mode=\"studio\"] {\n  --writing-material-grain: url(\"data:image/svg+xml,\\\n%3Csvg xmlns='http://www.w3.org/2000/svg' width='192' height='192'%3E\\\n%3Cfilter id='grain' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E\\\n%3CfeTurbulence type='fractalNoise' baseFrequency='.91' numOctaves='1' seed='31' stitchTiles='stitch' result='noise'/%3E\\\n%3CfeColorMatrix in='noise' values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -.30 0 0 0 .15' result='shadow'/%3E\\\n%3CfeColorMatrix in='noise' values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  .038 0 0 0 -.019' result='light'/%3E\\\n%3CfeMerge%3E%3CfeMergeNode in='shadow'/%3E%3CfeMergeNode in='light'/%3E%3C/feMerge%3E\\\n%3CfeGaussianBlur stdDeviation='.28'/%3E\\\n%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23grain)'/%3E%3C/svg%3E\");\n  --writing-material-sheet-edge:\n    inset 0 1px 0 #d4e5e21b,\n    inset 0 -1px 0 #070c104a;\n  --writing-material-sheet-lift:\n    0 2px 3px #070a0e73,\n    0 1.05rem 2.6rem #05080b4d;\n  --writing-material-sheet-shadow: var(--writing-material-sheet-edge), var(--writing-material-sheet-lift);\n  --companion-control-finish: linear-gradient(165deg, #f0f4e40c, #f0f4e400 55%, #07100c18);\n  --companion-raised-edge: inset 0 1px #f1f4df2e, inset 0 -1px #080e135c, 0 1px 2px #060b0e55;\n  --companion-inset-edge: inset 0 1px 3px #080d1180, 0 1px #d4e5dc17;\n}\n\n/* The Studio manuscript and standalone source books paint from the same sheet. */\n.reader-studio-layout, .source-reader {\n  --ground: #131e1a;\n  --paper: #26302b;\n  --paper-ink: #efeee7;\n  --paper-rule: #bbd2c140;\n  --manuscript-finish: var(--writing-material-grain, none) 0 0 / 144px 144px var(--paper);\n}\n.source-reader {\n  --rule: #91b5a333;\n  --muted: #a8b9ab;\n  --serif: \"Iowan Old Style\", \"Palatino Linotype\", Palatino, Georgia, serif;\n  --sans: -apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif;\n  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;\n}\n.reader-studio-layout, body.source-reader::before {\n  background:\n    var(--writing-material-grain, none),\n    radial-gradient(ellipse at 16% -22%, #9bbdb11e, #9bbdb117 26%, #9bbdb10a 54%, #9bbdb103 74%, #9bbdb100 96%),\n    radial-gradient(ellipse at 101% 42%, #b6a6c617, #b6a6c611 25%, #b6a6c608 52%, #b6a6c602 72%, #b6a6c600 94%),\n    var(--ground);\n}\n.reader-studio-layout .reader-physical-pages .writing-a4-sheet,\n.source-reader :where(.reading-page, .reader-paper) {\n  border: 1px solid var(--rule);\n  border-radius: .22rem;\n  background: var(--manuscript-finish);\n  box-shadow: var(--writing-material-sheet-shadow);\n}\n.reader-studio-layout .reader-physical-pages .writing-a4-sheet,\n.source-reader :where(.reading-page .page-content) {\n  padding: calc(210mm * .08) calc(210mm * .10);\n}\n/* End studio manuscript surface */\n\n/* Reader controls and document flow for a standalone book. */\n:root {\n  color-scheme: dark;\n  --reader-line: #405247;\n  --reader-jade: #aac8b9;\n  --reader-jade-dark: #182923;\n  --reader-panel: #192820;\n  --reader-nav-width: clamp(19rem, 30vw, 25rem);\n  --reader-page-gutter: max(clamp(8px, 2.6vw, 36px), env(safe-area-inset-left), env(safe-area-inset-right));\n  --reader-page-top: calc(clamp(44px, 5vw, 55px) + env(safe-area-inset-top));\n  --reader-pane-gap: max(clamp(9px, 1.5vw, 16px), env(safe-area-inset-right));\n  --reader-pane-bottom: max(clamp(9px, 1.4vw, 15px), env(safe-area-inset-bottom));\n  --reader-line-height: 1.58;\n}\n\n* { box-sizing: border-box; }\nhtml { scroll-behavior: auto; scroll-padding-top: var(--reader-page-top); }\nbody.source-reader {\n  --reader-measure: 210mm;\n  --reader-sheet-height: 297mm;\n  --reader-canvas: var(--ground);\n  --reader-paper: var(--paper);\n  --reader-ink: var(--paper-ink);\n  --reader-muted: var(--muted);\n  --reader-faint: var(--muted);\n  --reader-rule: var(--rule);\n  --reader-ui-font: var(--sans);\n  --reader-serif: var(--serif);\n  --edition-display: Baskerville, \"Iowan Old Style\", Georgia, serif;\n  margin: 0;\n  isolation: isolate;\n  min-height: 100vh;\n  min-height: 100dvh;\n  background: var(--reader-canvas);\n  color: var(--reader-ink);\n  font: var(--reader-text-size, 1.19rem)/var(--reader-line-height) var(--serif);\n  text-rendering: optimizeLegibility;\n}\nbody.source-reader::before {\n  content: \"\";\n  position: fixed;\n  inset: 0;\n  z-index: -1;\n  pointer-events: none;\n}\nbody[data-reader-theme=\"blue\"] {\n  --ground: color-mix(in srgb, var(--care-source-pane-ground, #111219) 97%, var(--care-source-pane-ink, #ebe9e0));\n  --paper: color-mix(in srgb, var(--care-source-pane-paper, #11151b) 93%, var(--care-source-pane-ink, #ebe9e0));\n  --paper-ink: var(--care-source-pane-ink, #ebe9e0);\n  --reader-panel: #1c2732;\n  --reader-line: #435461;\n  --muted: #b0bdc5;\n  --reader-faint: #a5b3bd;\n  --rule: #bdcbd841;\n  --paper-rule: #bdcbd841;\n  --reader-jade: #bfcedf;\n}\nbody[data-reader-theme=\"paper\"] {\n  --ground: #53575a;\n  --paper: #f6f3eb;\n  --paper-ink: #232622;\n  --muted: #555e58;\n  --reader-faint: #59635e;\n  --rule: #79817b55;\n  --paper-rule: #79817b55;\n}\n.source-reader ::selection { background: #799e8c70; color: #fffdf6; }\n.source-reader a { color: inherit; text-decoration-color: #81998c80; text-underline-offset: .22em; }\n.source-reader a:hover { color: #c2dbcc; text-decoration-color: currentColor; }\n.source-reader[data-reader-theme=\"paper\"] :is(.reading-page, .reader-paper) a:hover { color: #334839; }\n.source-reader :is(button, input, select, summary, a) { -webkit-tap-highlight-color: transparent; }\n.source-reader :is(a, button, input, select, summary, [tabindex]):focus-visible {\n  outline: 2px solid #c1e0d0;\n  outline-offset: 4px;\n}\n.source-reader[data-reader-theme=\"paper\"] :is(.reading-page, .reader-paper) a:focus-visible { outline-color: #456454; }\n.source-reader button, .source-reader select { font: inherit; }\n.source-reader button { cursor: pointer; }\n.source-reader [hidden] { display: none !important; }\n.source-reader .sr-only {\n  position: absolute !important;\n  width: 1px;\n  height: 1px;\n  margin: -1px;\n  padding: 0;\n  overflow: hidden;\n  clip: rect(0, 0, 0, 0);\n  clip-path: inset(50%);\n  border: 0;\n  white-space: nowrap;\n}\n.source-reader summary { cursor: pointer; list-style: none; }\n.source-reader summary::-webkit-details-marker { display: none; }\n.source-reader button svg, .source-reader summary svg { display: block; flex-shrink: 0; }\n.source-reader .skip {\n  position: fixed;\n  z-index: 100;\n  top: -100px;\n  left: 24px;\n  padding: 8px 14px;\n  border: 1px solid var(--reader-jade);\n  border-radius: 5px;\n  background: var(--reader-panel);\n  font: 13px/1.5 var(--reader-ui-font);\n}\n.source-reader .skip:focus { top: 20px; }\n.reader-masthead {\n  position: fixed;\n  z-index: 4;\n  inset: 0 0 auto;\n  display: grid;\n  grid-template-columns: minmax(7rem, 1fr) minmax(0, 3fr) minmax(7rem, 1fr);\n  align-items: center;\n  min-height: 43px;\n  padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));\n  color: #e6e9e5;\n  font: 12px/1.4 var(--reader-ui-font);\n  pointer-events: none;\n}\n.reader-masthead::before {\n  content: \"\";\n  position: absolute;\n  z-index: -1;\n  inset: 0;\n  background: #202624f2;\n  border-bottom: 1px solid #d4ddd51c;\n}\n.source-reader:not([data-reader-masthead-pending]) .reader-book-identity,\n.source-reader:not([data-reader-masthead-pending]) .reader-masthead::before {\n  animation: reader-masthead-fade .45s ease-out 1.8s forwards;\n}\n@keyframes reader-masthead-fade { to { opacity: 0; } }\n.source-reader .reader-back-link {\n  justify-self: start;\n  padding: .34rem .55rem;\n  border: 1px solid #d3e2d52e;\n  border-radius: .45rem;\n  background: #252e2be8;\n  color: #dce7e0;\n  text-decoration: none;\n  pointer-events: auto;\n}\n.source-reader .reader-back-link::before { content: '\u2039'; margin-inline-end: .35em; }\n.source-reader .reader-back-link:is(:hover, :focus-visible) { color: #fff; }\n.reader-book-identity { display: grid; min-width: 0; text-align: center; }\n.reader-book-identity > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n[data-reader-title] { font-weight: 600; }\n[data-reader-edition] { color: #aebdb5; font-size: 10px; }\n.reader-page-controls {\n  position: fixed;\n  z-index: 4;\n  bottom: var(--reader-pane-bottom);\n  left: 50%;\n  transform: translateX(-50%);\n  display: flex;\n  align-items: center;\n  gap: 2px;\n  padding: 3px;\n  border: 1px solid #aebcb447;\n  border-radius: 9px;\n  background: #222a27f5;\n  box-shadow: 0 5px 18px #080c0b72;\n  color: #e6e9e5;\n  font: 12px/1 var(--reader-ui-font);\n  font-variant-numeric: tabular-nums;\n}\n.reader-page-controls button, .reader-page-controls select, .reader-page-controls input {\n  box-sizing: border-box;\n  min-width: 28px;\n  height: 29px;\n  padding: 0 5px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n}\n.reader-page-controls button:enabled:is(:hover,:focus-visible), .reader-page-controls select:is(:hover,:focus-visible) { background: #dcebe31a; }\n.reader-page-controls button:disabled { opacity: .32; cursor: default; }\n.reader-page-controls select { color-scheme: dark; }\n.reader-page-controls [data-reader-step], #reader-zoom-out, #reader-zoom-in { font-size: 17px; }\n.reader-page-count { display: flex; align-items: center; gap: 4px; white-space: nowrap; padding-inline: 2px; }\n.reader-page-count input { width: 3.8ch; min-width: 0; padding: 0 2px; text-align: center; background: #060e0b5c; }\n[data-reader-page-count] { color: #abb9b1; }\n.reader-dock-zoom { display: flex; align-items: center; gap: 2px; padding-inline-start: 4px; border-inline-start: 1px solid #aebcb435; }\n#reader-zoom-value { min-width: 42px; }\n.reader-page-controls [data-open-reader-downloads] { display: grid; place-items: center; }\n.reader-page-controls [data-open-reader-downloads] svg { inline-size: 16px; block-size: 16px; }\n\n.reader-document {\n  width: min(970px, calc(100% - 2 * var(--reader-page-gutter)));\n  position: relative;\n  margin: var(--reader-page-top) auto 4.5rem;\n  font-kerning: normal;\n  font-variant-ligatures: common-ligatures contextual;\n}\n.reader-paper {\n  width: min(100%, var(--reader-measure));\n  min-height: min(100dvh, var(--reader-sheet-height));\n  margin: 0 auto;\n  padding: min(8%, calc(var(--reader-measure) * .08)) min(10%, calc(var(--reader-measure) * .10));\n}\n.document-title {\n  display: grid;\n  justify-items: center;\n  align-content: center;\n  margin: 0 auto 4rem;\n  text-align: center;\n}\n.book-title { overflow-wrap: anywhere; }\n.source-section {\n  position: relative;\n  max-width: 66ch;\n  margin: 0 auto;\n  padding: 0;\n  scroll-margin-top: 42px;\n}\n.source-section + .source-section { margin-top: 76px; padding-top: 55px; border-top: 1px solid #a5b3b218; }\n.source-section-title a { text-decoration: none; }\n.source-section-title a:hover { text-decoration: underline; }\n.source-text {\n  position: relative;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  tab-size: 4;\n  orphans: 3;\n  widows: 3;\n}\n.source-text p { margin: 0; }\n.source-passage { position: relative; }\n.source-figure { margin: .7em auto 1em; text-align: center; }\n.source-text .source-figure img {\n  display: block;\n  margin-inline: auto;\n  max-width: 100%;\n  max-height: calc(var(--reader-sheet-height, 297mm) * .65);\n  height: auto;\n  object-fit: contain;\n}\n.source-inline-figure img {\n  display: inline-block;\n  width: auto;\n  height: auto;\n  max-inline-size: 2.5em;\n  max-block-size: 3em;\n  vertical-align: middle;\n}\n.source-locator { height: 0; margin: 0; }\n.source-notes details { margin: .5em 0 .5em .4em; }\n.source-notes ul { padding-inline-start: 1.4em; }\n.source-subheading {\n  margin: 1.5em 0 .5em;\n  font: 400 1.18em/1.25 var(--edition-display);\n  text-wrap: balance;\n  break-after: avoid;\n}\n:is(h1, h2).source-subheading { margin-block-start: 1.65em; font-size: 1.45em; }\nh3.source-subheading { font-size: 1.27em; }\n:is(h5, h6).source-subheading { font-size: 1.03em; font-style: italic; }\n.source-passage:first-child .source-subheading:first-child { margin-block-start: 0; }\n.source-text [id] { scroll-margin-top: 42px; }\n.source-text [data-passage-id] { position: relative; }\n.source-text :target { background: #a6cbb921; outline: 4px solid #a6cbb921; border-radius: 2px; }\n.source-text :is(img, video, svg) { max-width: 100%; height: auto; }\n.source-text :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; }\n.source-text table { max-width: 100%; border-collapse: collapse; font-size: .85em; }\n.source-text th, .source-text td { padding: .4em .6em; border: 1px solid var(--reader-line); overflow-wrap: anywhere; }\n.source-reader .unavailable { color: var(--reader-muted); font: 14px/1.8 var(--reader-ui-font); }\n\n/* These labels float in the document margins; toggles never move the text. */\n.source-reader .passage-marker {\n  position: absolute;\n  display: block;\n  top: 0;\n  right: calc(100% + 20px);\n  width: 36px;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: #95b2a5;\n  font: 500 .68rem/calc(var(--reader-text-size, 1.19rem) * var(--reader-line-height)) var(--edition-display);\n  font-variant-numeric: lining-nums tabular-nums;\n  text-align: right;\n  text-decoration: none;\n  white-space: nowrap;\n  user-select: none;\n  opacity: 0;\n  visibility: hidden;\n  pointer-events: none;\n}\n.passage-marker::before { content: attr(data-passage-number); }\nbody[data-passages=\"true\"] .passage-marker { opacity: .68; visibility: visible; pointer-events: auto; }\nbody[data-reader-theme=\"paper\"] .passage-marker { color: #4e6c5e; }\nbody[data-passages=\"true\"] [data-reader-passage-selected] {\n  background: color-mix(in srgb, var(--reader-jade) 17%, transparent);\n  box-shadow: -.12rem 0 color-mix(in srgb, var(--reader-jade) 65%, transparent);\n  border-radius: .18rem;\n}\n.source-reader .passage-marker[data-reader-passage]:is(:hover, [aria-pressed=\"true\"]) {\n  color: var(--reader-ink);\n  opacity: 1;\n}\n.aq-overlay {\n  position: absolute;\n  inset: 0 auto 0 calc(100% + 20px);\n  width: 38px;\n  color: #8faaa4;\n  font: 9px/1.5 ui-monospace, \"SFMono-Regular\", Menlo, monospace;\n  pointer-events: none;\n  user-select: none;\n  visibility: hidden;\n}\nbody[data-aq=\"true\"] .aq-overlay { visibility: visible; }\n.aq-line { position: absolute; right: 0; padding-left: 8px; border-left: 1px solid #aac8b92b; white-space: nowrap; }\n\n\n/* The native book measures the text on A4 first, then scales the sheet as a unit. */\n.reader-document:is([data-pages-ready=\"opening\"], [data-pages-ready=\"pending\"]) > [data-reader-source-flow] { display: none; }\n.reading-pages {\n  --reader-stack-width: max(100%, var(--slot-width, 0px));\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: clamp(10px, calc(24px * var(--page-scale, 1)), 30px);\n  width: var(--reader-stack-width);\n  margin-inline-start: max(calc((100% - var(--reader-stack-width)) / 2),\n    calc((100% - 100vw) / 2 + var(--reader-page-gutter)));\n  overflow-anchor: none;\n}\n.page-slot {\n  position: relative;\n  flex: none;\n  width: var(--slot-width);\n  height: var(--slot-height);\n  margin-inline: auto;\n  /* The unscaled A4 box must not make a fitted sheet horizontally scrollable. */\n  overflow: hidden;\n  overflow: clip;\n  border-radius: calc(.22rem * var(--page-scale, 1));\n  box-shadow: var(--writing-material-sheet-lift);\n}\n:where(.page-slot) > .reading-page { box-shadow: var(--writing-material-sheet-edge); }\n.reading-page {\n  --writing-default-size: var(--reader-text-size, 1.19rem);\n  position: absolute;\n  inset: 0 auto auto 0;\n  width: var(--reader-measure);\n  height: var(--reader-sheet-height);\n  margin: 0;\n  padding: 0;\n  color: var(--paper-ink);\n  text-align: start;\n  font-kerning: normal;\n  font-variant-ligatures: common-ligatures contextual;\n  transform: scale(var(--page-scale, 1));\n  transform-origin: top left;\n}\n.page-content {\n  box-sizing: border-box;\n  width: 100%;\n  height: 100%;\n  overflow: hidden;\n}\n.reading-page:is([data-page-kind=\"contents\"], [data-page-kind=\"text\"]) .page-content {\n  padding: calc(var(--reader-measure) * .085) calc(var(--reader-measure) * .125) calc(var(--reader-measure) * .10);\n}\n.reading-page .source-section { max-width: none; margin: 0; padding: 0; border: 0; }\n.reading-page .source-section + .source-section { margin-top: 1.75rem; }\n.source-chapter-number {\n  display: block;\n  margin: 0 0 .75rem;\n  color: var(--muted);\n  font: 640 .63rem/1.3 var(--mono);\n  letter-spacing: .08em;\n  text-transform: uppercase;\n}\n.passage-copy { white-space: normal; }\n.passage-copy p {\n  margin: 0;\n  text-indent: .95em;\n  text-align: justify;\n  text-align-last: start;\n  text-justify: auto;\n  -webkit-hyphens: auto;\n  hyphens: auto;\n  hyphenate-limit-chars: 7 3 3;\n  -webkit-hyphenate-limit-before: 3;\n  -webkit-hyphenate-limit-after: 3;\n  -webkit-hyphenate-limit-lines: 2;\n}\n.source-section-title ~ .source-text > .source-passage:nth-child(1 of .source-passage:not(.source-locator)) .passage-copy > p:first-child,\n.source-subheading + p { text-indent: 0; }\n.passage-copy p[data-continues-to] { text-align-last: justify; }\n.passage-copy p[data-continues-from] { text-indent: 0; }\n.passage-copy p.lineated {\n  margin: .35em 0 .8em;\n  white-space: pre-wrap;\n  text-align: start;\n  text-align-last: start;\n  text-indent: 0;\n  -webkit-hyphens: manual;\n  hyphens: manual;\n}\n.reading-page .source-passage { position:relative; }\n.reading-page .passage-marker { right: calc(100% + 16px); }\n/* Keep the same passage column throughout an edition with printed margin references. */\nbody[data-reader-citation-margin] .reading-page .passage-marker { right: calc(100% + 3.65rem); }\n.reading-page .aq-overlay { left:calc(100% + 12px); width:43px; font:9px/1.5 ui-monospace,monospace; }\n.page-number {\n  position: absolute;\n  inset-block-end: calc(var(--reader-measure) * .046);\n  inset-inline-end: calc(var(--reader-measure) * .125);\n  color: var(--muted);\n  font: .79rem/1 var(--serif);\n  font-variant-numeric: lining-nums tabular-nums;\n  user-select: none;\n}\n.reading-page .document-title[data-title-page] {\n  height: 100%;\n  width: 100%;\n  max-width: none;\n  margin: 0;\n  padding: 0;\n}\n.reader-paper > .document-contents { margin-bottom: 4rem; }\n.document-contents-list { margin: 0; padding: 0; list-style: none; }\n.document-contents-list li { margin: 0; padding: 0; }\n.document-contents-list a { text-decoration: none; }\n.toc-order { color: var(--muted); font-variant-numeric: tabular-nums; }\n.toc-title { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }\n.toc-page { min-width: 3ch; text-align: end; font-variant-numeric: lining-nums tabular-nums; }\n\n/* Shared book typography */\n.reader-studio-layout .reader-book-chapter-text {\n  font: 400 var(--writing-default-size, 1.19rem)/1.58 var(--serif);\n}\n.source-reader .reading-page { font: 400 var(--writing-default-size, 1.19rem)/1.53 var(--serif); }\n.reader-studio-layout[data-reader-book] .reader-book-title-page .reader-book-title,\n.source-reader .book-title {\n  min-block-size: 1.14em;\n  max-inline-size: 28rem;\n  margin: 0;\n  padding: .08em 0;\n  border: 0;\n  font: 540 clamp(1.7rem, calc(var(--reader-measure) * .044), 2.65rem)/1.14 var(--serif);\n  letter-spacing: -.025em;\n  text-wrap: balance;\n}\n.reader-studio-layout .folio .reader-book-author,\n.source-reader .book-author {\n  min-inline-size: 6rem;\n  min-block-size: 1.6em;\n  margin: .95rem 0 0;\n  color: var(--muted);\n  font: .98rem/1.6 var(--serif);\n}\n.reader-studio-layout[data-reader-book] .folio > .reader-book-heading {\n  display: block;\n  min-block-size: 1.25em;\n  margin: 0 0 1.55rem;\n  padding: 0;\n  border: 0;\n  font: 540 clamp(1.35rem, calc(var(--reader-measure) * .031), 2.15rem)/1.18 var(--serif);\n  letter-spacing: -.02em;\n}\n.reader-studio-layout .reader-book-contents-link {\n  display: grid;\n  grid-template-columns: 1.3rem minmax(0, 1fr) auto;\n  align-items: baseline;\n  gap: .6rem;\n  inline-size: 100%;\n  min-block-size: 2rem;\n  padding: .4rem 0;\n  border: 0;\n  border-radius: .15em;\n  background: transparent;\n  color: inherit;\n  font: 450 1.04rem/1.5 var(--serif);\n  text-align: start;\n}\n/* The compositor measures this opening space with the heading. Its sheet\n   decoration becomes the first child after the physical pages are fitted. */\n.reader-studio-layout[data-reader-book] .folio > :is(.reader-book-section-label, .reader-book-heading):first-child,\n.reader-studio-layout[data-reader-book] .folio > [data-book-pagination-pages] + :is(.reader-book-section-label, .reader-book-heading) {\n  margin-block-start: clamp(1.75rem, calc(var(--reader-measure) * .055), 2.75rem);\n}\n/* End shared book typography */\n\n.source-section-title {\n  position: relative;\n  margin: 0 0 1.55rem;\n  padding-block-end: 1.18rem;\n  font: 400 clamp(1.95rem, calc(var(--reader-measure) * .055), 2.95rem)/1.03 var(--edition-display);\n  letter-spacing: -.025em;\n  overflow-wrap: anywhere;\n  text-wrap: balance;\n}\n.source-section-title::after {\n  content: \"\";\n  position: absolute;\n  inset-block-end: 0;\n  inset-inline-start: 0;\n  inline-size: 2.3rem;\n  border-block-end: 1px solid var(--paper-rule);\n}\n.reading-page .page-content > .source-section:first-child > .source-section-title {\n  margin-block-start: calc(var(--reader-measure) * .075);\n}\n.source-heading-label {\n  display: block;\n  margin-block-end: .62rem;\n  color: var(--reader-muted);\n  font: 400 .81rem/1.4 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .105em;\n}\n.source-heading-title { display: block; }\n.source-section-opener > .source-section-heading {\n  margin: 0;\n  font: inherit;\n  letter-spacing: inherit;\n}\n.source-section-opener .source-section-heading + .source-section-heading { margin-block-start: .92rem; }\n.source-section-opener [data-heading-rank=\"book\"] {\n  color: var(--reader-muted);\n  font-size: .49em;\n  line-height: 1.17;\n  letter-spacing: 0;\n}\n.source-section-opener [data-heading-rank=\"book\"] .source-heading-label { margin-block-end: .15rem; }\n.source-section-opener :is([data-heading-rank=\"section\"], [data-heading-rank=\"subsection\"]):not(:first-child) {\n  font-size: .58em;\n  line-height: 1.15;\n  letter-spacing: -.01em;\n}\n.source-section-opener :is([data-heading-rank=\"section\"], [data-heading-rank=\"subsection\"]):not(:first-child) > span {\n  display: inline;\n}\n.source-section-opener :is([data-heading-rank=\"section\"], [data-heading-rank=\"subsection\"]):not(:first-child) > .source-heading-label {\n  margin-inline-end: .35em;\n}\n.source-section-opener .source-section-heading:not(:first-child) > .source-heading-label { margin-block-end: .28rem; }\n.source-edition-mark {\n  inline-size: fit-content;\n  max-inline-size: 100%;\n  margin-block: .72rem .85rem;\n  padding-inline-start: .62rem;\n  border-inline-start: 1px solid var(--paper-rule);\n  color: var(--reader-muted);\n  font: 500 .85rem/1.25 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .09em;\n}\n.source-section-title > .source-edition-mark { margin-block-end: 0; }\n.document-contents h2 {\n  margin: 0 0 1.05rem;\n  padding: 0 0 .95rem;\n  border-block-end: 1px solid var(--paper-rule);\n  font: 400 clamp(1.85rem, calc(var(--reader-measure) * .059), 3.05rem)/1.05 var(--edition-display);\n  letter-spacing: -.028em;\n  text-wrap: balance;\n}\n.reading-page .document-contents:not([data-contents-continuation]) > h2 {\n  margin-block-start: calc(var(--reader-measure) * .042);\n}\n.document-contents[data-contents-continuation] h2 {\n  margin-block-end: .9rem;\n  padding-block-end: .65rem;\n  color: var(--reader-muted);\n  font: 400 .9rem/1.4 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .09em;\n}\n.document-contents-list a,\n.document-contents-list .toc-heading:not(:has(a)) {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: .3rem .8rem;\n  align-items: baseline;\n  padding-block: .36rem;\n  font: 400 1.05rem/1.33 var(--serif);\n  text-align: start;\n}\n.document-contents-list a:hover .toc-title { text-decoration: underline; text-decoration-thickness: 1px; }\n.document-contents-list .toc-heading {\n  margin-block-start: .9rem;\n  color: var(--reader-muted);\n}\n.document-contents-list .toc-heading a,\n.document-contents-list .toc-heading:not(:has(a)) {\n  font: 400 1.12rem/1.22 var(--edition-display);\n}\n.document-contents-list .toc-heading .toc-title { color: var(--reader-ink); }\n.document-contents-list .toc-heading[data-toc-depth=\"0\"] .toc-title { font-size: 1.22rem; }\n.document-contents-list .toc-heading:first-child,\n.document-contents-list .toc-heading + .toc-heading { margin-block-start: 0; }\n.document-contents-list [data-toc-depth=\"1\"] { padding-inline-start: .85rem; }\n.document-contents-list [data-toc-depth=\"2\"] { padding-inline-start: 1.7rem; }\n.document-contents-list [data-toc-depth=\"3\"] { padding-inline-start: 2.55rem; }\n.document-contents-list a:has(.toc-label),\n.document-contents-list .toc-heading:not(:has(a)):has(.toc-label) {\n  grid-template-columns: minmax(1.4rem, max-content) minmax(0, 1fr) auto;\n}\n.document-contents-list .toc-heading a:has(.toc-label) {\n  grid-template-columns: 5.25rem minmax(0, 1fr) auto;\n}\n.toc-label {\n  color: var(--reader-muted);\n  font-size: .76em;\n  font-variant-caps: all-small-caps;\n  font-variant-numeric: lining-nums tabular-nums;\n  letter-spacing: .045em;\n}\n.toc-page { color: var(--reader-muted); font-size: .83em; }\n.toc-edition-mark {\n  display: block;\n  margin-block-start: .08rem;\n  color: var(--reader-muted);\n  font: 500 .73rem/1.15 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .065em;\n}\n.source-reader :is(.toc-order, .contents-number) { display: none; }\n\n.source-reader .source-section + .source-section[data-reading-flow] {\n  margin-block-start: 0;\n  padding-block-start: 0;\n  border-block-start: 0;\n}\n.source-flow-marker {\n  position: absolute;\n  inset-inline-end: calc(100% + .5rem);\n  inline-size: 4rem;\n  color: var(--reader-muted);\n  font: 450 .69rem/1.9rem var(--serif);\n  font-variant-numeric: tabular-nums;\n  text-decoration: none;\n  text-align: end;\n  white-space: nowrap;\n}\n.source-flow-marker:hover, .source-flow-marker:focus-visible { text-decoration: underline; }\n.toc-context {\n  margin-inline-start: .35em;\n  color: var(--reader-muted);\n  font-size: .78em;\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n.toc-part { white-space: normal; }\n/* Reserve the outer edge for optional passage numbers on a reference line. */\nbody[data-passages=\"true\"] .reader-paper .source-flow-marker + .source-text > .source-passage:first-of-type > .passage-marker {\n  right: calc(100% + 3.65rem);\n  width: 3ch;\n}\n.toc-group { display: block; margin-block: .65em .2em; font-weight: 600; }\n.source-reader .document-contents[data-flow-index] .document-contents-list {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));\n  column-gap: 1.5rem;\n}\n.source-reader .document-contents[data-flow-index] li > a {\n  min-block-size: 0;\n  padding-block: .24em;\n  font-size: .91rem;\n  line-height: 1.4;\n}\n@media (max-width: 700px) {\n  .reader-paper .source-flow-marker {\n    position: static;\n    float: inline-start;\n    inline-size: auto;\n    margin-inline-end: .5rem;\n  }\n}\n\n\n.control-row { display: flex; align-items: center; justify-content: space-between; gap: .55rem; min-height: 34px; padding: 2px 0; }\n.control-label { min-width: 0; color: #d6dbd5; font-size: 12px; line-height: 1.55; }\n.control-label small { display: block; margin-top: 2px; color: var(--reader-faint); font-size: 10px; line-height: 1.5; }\n.control-note { margin: 6px 0 0; color: #99a9a3; font: 10px/1.7 var(--reader-ui-font); }\n.text-size-control { display: flex; flex: 0 1 170px; min-width: 0; align-items: center; gap: 7px; color: #a8bcb0; }\n.text-size-control > span:first-child { font: 11px/1 var(--reader-serif); }\n.text-size-control > span:nth-last-child(2) { font: 18px/1 var(--reader-serif); }\n.text-size-control output { min-width: 31px; color: #a4b7aa; font: 9px/1.4 var(--reader-ui-font); text-align: right; white-space: nowrap; }\n.text-size-control input[type=\"range\"] { flex: 1; width: 64px; min-width: 38px; height: 24px; margin: 0; background: transparent; accent-color: #aac8b9; cursor: pointer; }\n.control-row select {\n  max-width: 160px;\n  min-height: 31px;\n  padding: 4px 24px 4px 9px;\n  border: 1px solid #55675f80;\n  border-radius: 5px;\n  background: var(--library-input);\n  box-shadow: var(--companion-inset-edge);\n  color: var(--library-ink);\n  font: 11px/1.4 var(--reader-ui-font);\n  cursor: pointer;\n}\n.switch-control {\n  position: relative;\n  display: inline-flex;\n  flex: 0 0 auto;\n  width: 36px;\n  height: 21px;\n  margin: 0;\n  padding: 0;\n  appearance: none;\n  border: 1px solid #60716980;\n  border-radius: 20px;\n  background: var(--reader-line);\n  vertical-align: middle;\n  cursor: pointer;\n}\n.switch-control::after {\n  content: \"\";\n  position: absolute;\n  top: 3px;\n  left: 3px;\n  width: 13px;\n  height: 13px;\n  border-radius: 50%;\n  background: #a4b0b0;\n  transition: transform 140ms ease, background 140ms ease;\n}\n.switch-control:is(:checked, [aria-checked=\"true\"]), .switch-control:has(input:checked) { border-color: #93b6a5; background: #789d8c; }\n.switch-control:is(:checked, [aria-checked=\"true\"])::after, .switch-control:has(input:checked)::after { transform: translateX(15px); background: #eff1e9; }\n.switch-control input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }\n.switch-control:has(input:focus-visible) { outline: 2px solid #c1e0d0; outline-offset: 4px; }\n.mark-controls { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .9rem; }\n.mark-controls .control-row { cursor: pointer; }\n.panel-divider { height: 1px; margin: .45rem 0; border: 0; background: #9caeaa24; }\n.panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: .55rem; }\n.panel-actions a, .download-links a {\n  display: flex;\n  align-items: center;\n  gap: .45rem;\n  min-height: 2.05rem;\n  padding: .35rem .55rem;\n  border: 1px solid var(--library-border);\n  border-radius: .5rem;\n  background: var(--companion-control-finish), var(--library-row);\n  box-shadow: var(--companion-raised-edge);\n  color: var(--library-ink);\n  font: 620 .76rem/1.25 var(--reader-ui-font);\n  text-decoration: none;\n}\n.panel-actions .open-care-action {\n  min-height: 2.75rem;\n  padding: .45rem .65rem;\n  border-radius: .66rem;\n  background-color: var(--library-control);\n  font-size: .81rem;\n}\n.open-care-action svg { width: 1.18rem; height: 1.18rem; fill: var(--library-accent); }\n.panel-actions a:hover, .download-links a:hover { border-color: var(--library-accent); background-color: var(--library-active); color: var(--library-ink); }\n.download-links { display: flex; flex-wrap: wrap; gap: .4rem; margin: .56rem 0 0; }\n.download-links a { justify-content: center; flex: 1; }\n.edition-note { margin: 12px 0 0; color: var(--reader-faint); font: 10px/1.75 var(--reader-ui-font); overflow-wrap: anywhere; }\n.edition-note p { margin: 7px 0; }\n.edition-note summary { color: #abbfb3; }\n.edition-note a { color: #b7c9bd; }\n\n.reading-page[data-page-kind=\"title\"] > .page-number { visibility: hidden; }\n.document-contents h2 a { text-decoration: none; }\n.document-contents h2 a:hover { text-decoration: underline; text-decoration-thickness: 1px; }\n\n/* Companion palette and control geometry from the native Reader Librarian. */\n:is(.reader-navigation, .reader-library-launcher) {\n  --library-glass: #2c4036;\n  --library-floor: #1b2923;\n  --library-well: #17251e;\n  --library-input: #1d3025;\n  --library-control: #304337;\n  --library-row: #283b2f;\n  --library-active: #3b5847;\n  --library-accent: #a8d9c1;\n  --library-rule: #91b5a333;\n  --library-border: #99baa34f;\n  --library-muted: #a8b9ab;\n  --library-ink: #f0eee2;\n}\n.reader-navigation {\n  position: fixed;\n  z-index: 50;\n  inset: 0;\n  pointer-events: none;\n  font: 13px/1.5 var(--reader-ui-font);\n}\nbody[data-reader-theme=\"blue\"] :is(.reader-navigation, .reader-library-launcher) {\n  --library-glass: #344451;\n  --library-floor: #202b35;\n  --library-well: #1a252e;\n  --library-input: #22333e;\n  --library-control: #354957;\n  --library-row: #2d3f4b;\n  --library-active: #415b6c;\n  --library-accent: #bfd5e5;\n  --library-rule: #9bb4c53d;\n  --library-border: #a4bac94f;\n  --library-muted: #b1bfc8;\n}\n.reader-fab {\n  position: absolute;\n  right: var(--reader-pane-gap);\n  bottom: var(--reader-pane-bottom);\n  display: grid;\n  place-items: center;\n  width: 36px;\n  height: 36px;\n  border: 1px solid color-mix(in srgb, var(--library-accent) 38%, transparent);\n  border-radius: .62rem;\n  background: var(--writing-material-grain) 0 0 / 144px 144px,\n    linear-gradient(155deg, var(--library-glass), var(--library-well));\n  color: var(--library-accent);\n  box-shadow: inset 0 1px #d4e5d91b, 0 .35rem 1rem #050d0873;\n  opacity: .48;\n  pointer-events: auto;\n  transition: opacity .5s ease, color .25s, border-color .25s;\n}\n.reader-fab svg { width: 17px; height: 17px; fill: currentColor; }\n.reader-library-launcher {\n  position: fixed;\n  z-index: 51;\n  bottom: calc(var(--reader-pane-bottom) + 43px);\n  padding: 0;\n  opacity: .72;\n}\n.reader-library-launcher svg {\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.45;\n  stroke-linejoin: round;\n  stroke-linecap: round;\n}\n.reader-library-launcher[aria-expanded=\"true\"] { opacity: 1; }\n.reader-navigation[open] > .reader-fab,\n.reader-navigation[data-library-near] > .reader-fab,\n.reader-fab:is(:hover, :focus-visible) {\n  opacity: 1;\n  color: var(--library-accent);\n  border-color: var(--library-accent);\n}\n.contents-panel {\n  position: absolute;\n  contain: layout;\n  right: var(--reader-pane-gap);\n  bottom: calc(var(--reader-pane-bottom) + 45px);\n  display: flex;\n  flex-direction: column;\n  width: var(--reader-nav-width);\n  max-width: calc(100vw - 32px);\n  max-height: min(630px, calc(100vh - 84px));\n  max-height: min(630px, calc(100dvh - 84px));\n  padding: clamp(.75rem, 1.15vw, 1rem);\n  overflow: hidden;\n  overscroll-behavior: contain;\n  border: 1px solid var(--library-border);\n  border-radius: 1.05rem;\n  background: var(--writing-material-grain) 0 0 / 144px 144px,\n    radial-gradient(ellipse at 96% 0%, #bbd2c110, transparent 62%),\n    linear-gradient(145deg, var(--library-glass), var(--library-floor) 85%);\n  color: var(--library-ink);\n  box-shadow: inset 0 1px #e4edda36, inset 0 -1px #08120b70, 0 2px 4px #050b0880, 0 .8rem 2.6rem #060d0985;\n  pointer-events: auto;\n}\n.reader-navigation:not([open]) > .contents-panel { display: none; }\n@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine) {\n  .reader-navigation[data-library-launcher-visible] .contents-panel {\n    bottom: calc(var(--reader-pane-bottom) + 86px);\n    max-height: min(630px, calc(100dvh - 125px));\n  }\n}\n.nav-head {\n  display: flex;\n  flex: none;\n  align-items: center;\n  justify-content: space-between;\n  gap: .45rem;\n  padding: .1rem .34rem;\n  margin-bottom: .56rem;\n}\n.nav-head > :is(span,h2) {\n  margin: .1rem 0;\n  color: var(--library-ink);\n  font: 600 1.2rem/1.13 \"Iowan Old Style\", \"Palatino Linotype\", Palatino, Georgia, serif;\n  letter-spacing: -.02em;\n}\n.contents-panel [data-reader-library-destination] {\n  --accent: var(--library-accent);\n  --ink: var(--library-ink);\n  --muted: var(--library-muted);\n  --research-rule: var(--library-rule);\n  --research-control: var(--library-control);\n  --wash: var(--library-active);\n  margin-block: 0 .68rem;\n}\n.contents-panel [data-reader-library-destination] svg {\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.5;\n  stroke-linecap: round;\n  stroke-linejoin: round;\n}\n.panel-close, .nav-tabs button, .reader-zoom button {\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--library-muted);\n}\n.panel-close {\n  display: grid;\n  place-items: center;\n  flex: none;\n  inline-size: 44px;\n  block-size: 44px;\n  padding: 0;\n  user-select: none;\n  border-color: var(--library-rule);\n  border-radius: 50%;\n  background: var(--companion-control-finish), var(--library-input);\n  color: var(--library-ink);\n  box-shadow: var(--companion-raised-edge);\n}\n.panel-close svg { width: 1.1rem; height: 1.1rem; pointer-events: none; }\n.panel-close:focus-visible { outline-offset: 2px; }\n.nav-tabs {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  flex: none;\n  gap: .16rem;\n  padding: .2rem;\n  border: 1px solid var(--library-border);\n  border-radius: .72rem;\n  background: var(--library-well);\n  box-shadow: var(--companion-inset-edge);\n}\n.nav-tabs button {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: .3rem;\n  min-width: 0;\n  min-height: 1.85rem;\n  padding: .18rem .1rem;\n  border-radius: .5rem;\n  font: 620 .75rem/1.15 var(--reader-ui-font);\n}\n.nav-tabs svg { width: .9rem; height: .9rem; }\n.nav-tabs button[aria-selected=\"true\"] {\n  color: #eaf2e8;\n  border-color: color-mix(in srgb, var(--library-accent) 53%, var(--library-well));\n  background: var(--companion-control-finish), var(--library-active);\n  box-shadow: var(--companion-raised-edge);\n}\n.panel-close:hover, .nav-tabs button:hover, .reader-zoom button:hover { border-color: var(--library-border); color: var(--library-ink); }\n.contents-search { display: block; flex: none; margin: .56rem 0 .12rem; }\n.contents-search input {\n  width: 100%;\n  height: 2.4rem;\n  padding: .45rem .62rem;\n  border: 1px solid var(--library-rule);\n  border-radius: .62rem;\n  background: var(--library-input);\n  box-shadow: var(--companion-inset-edge);\n  color: var(--library-ink);\n  font: .81rem/1.4 var(--reader-ui-font);\n}\n.contents-search input::placeholder { color: var(--library-muted); }\n.contents-panel [data-nav-panel] { display: flex; flex: 1 1 auto; min-height: 0; flex-direction: column; }\n.contents-list, .page-thumbnails, .tools-panel {\n  flex: 1 1 auto;\n  min-height: 0;\n  margin: 0;\n  overflow: auto;\n  overscroll-behavior: contain;\n  scrollbar-color: #708d7a73 transparent;\n  scrollbar-width: thin;\n}\n.contents-list { list-style: none; padding: .4rem .1rem; }\n.contents-row + .contents-row { margin-top: .26rem; }\n.contents-link {\n  display: flex;\n  align-items: baseline;\n  gap: .65rem;\n  min-height: 2.05rem;\n  padding: .44rem .58rem;\n  border: 1px solid var(--library-rule);\n  border-radius: .5rem;\n  background: var(--companion-control-finish), var(--library-row);\n  box-shadow: inset 0 1px #e8eedf14;\n  text-decoration: none;\n  color: var(--library-ink);\n  font: 500 .84rem/1.4 var(--reader-ui-font);\n  overflow-wrap: anywhere;\n}\n.contents-number { flex: 0 0 2ch; color: var(--library-accent); font: .68rem/1.5 ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }\n.contents-edition-mark {\n  display: block;\n  margin-block-start: .13rem;\n  color: var(--library-muted);\n  font: 500 .7rem/1.25 var(--reader-ui-font);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .055em;\n}\n.contents-link:hover, .contents-link[aria-current]:not([aria-current=\"false\"]) {\n  background-color: var(--library-active);\n  border-color: var(--library-border);\n  color: var(--library-ink);\n}\n.contents-link[aria-current]:not([aria-current=\"false\"]) { box-shadow: inset 2px 0 var(--library-accent); }\n.contents-panel .contents-link:focus-visible { outline-offset: -2px; }\n.document-contents-list a:focus-visible { outline-offset: 0; }\n.empty-contents { margin: 12px 4px; color: var(--reader-muted); }\n.tools-panel { padding: 6px 3px 14px; }\n.download-section > .control-label { margin: 0; }\n.download-languages, .download-axioms { margin-block-start: .7rem; }\n.download-edition { margin-block-start: .6rem; padding-block-start: .5rem; border-top: 1px solid var(--library-border); }\n.download-edition > strong { font-weight: 600; }\n\n\n.page-thumbnails {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  align-content: start;\n  align-items: start;\n  gap: 16px 6px;\n  padding: 12px 2px;\n}\n.page-thumbnail { display: grid; justify-items: center; min-width: 0; color: var(--reader-muted); text-decoration: none; }\n.page-preview {\n  max-width: 100%;\n  border: 1px solid var(--reader-rule);\n  border-radius: 3px;\n  background: var(--reader-paper);\n  box-shadow: 0 1px 2px #07100a88, 0 3px 8px #07100a48;\n}\n.mini-page { position: relative; display: block; width: 110px; max-width: 100%; aspect-ratio: 210 / 297; overflow: hidden; border-radius: 2px; background: var(--writing-material-grain, none) 0 0 / 144px 144px var(--paper); }\n.mini-page > .reading-page.thumbnail-sheet { transform: scale(var(--thumbnail-scale, .130952)); transform-origin: top left; box-shadow: none; pointer-events: none; }\n.thumbnail-label { margin-top: 5px; color: var(--reader-faint); font: 10px/1.45 var(--reader-ui-font); font-variant-numeric: tabular-nums; }\n.page-thumbnail:hover .page-preview, .page-thumbnail[aria-current=\"page\"] .page-preview { border-color: #b2d5b7; }\n.page-thumbnail[aria-current=\"page\"] .page-preview { outline: 1px solid #b2d5b747; outline-offset: 2px; }\n.page-thumbnail[aria-current=\"page\"] .thumbnail-label { color: var(--reader-ink); }\n.contents-panel .page-thumbnail:focus-visible { outline-offset: 0; }\n.reader-progress { display: flex; flex: none; gap: 10px; align-items: center; padding: 9px 3px 0; border-top: 1px solid #a1b99926; }\n.progress-track { flex: 1; height: 2px; background: #c2d7be20; }\n.progress-fill { display: block; height: 100%; max-width: 100%; background: #a1c3a8; }\n.progress-label { color: var(--reader-faint); font: 10px/1.5 var(--reader-ui-font); font-variant-numeric: tabular-nums; }\n\n@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {\n  html { overscroll-behavior-x: contain; }\n  .reader-masthead { grid-template-columns: minmax(5rem, 1fr) minmax(0, 3fr) minmax(2rem, 1fr); }\n  .reader-paper { min-height: calc(100dvh - 44px); padding: 43px clamp(18px, 5vw, 35px) 72px; }\n  .document-title { margin-bottom: 45px; }\n  .source-section, .source-text [id] { scroll-margin-top: 26px; }\n  .reader-navigation[open]::before {\n    content: \"\";\n    position: fixed;\n    inset: 0;\n    background: #07110d59;\n    backdrop-filter: blur(7px);\n    -webkit-backdrop-filter: blur(7px);\n    pointer-events: auto;\n    touch-action: none;\n  }\n  .contents-panel {\n    inset: max(10px, env(safe-area-inset-top)) auto max(10px, env(safe-area-inset-bottom)) max(9px, env(safe-area-inset-left));\n    width: min(350px, calc(100% - 45px - env(safe-area-inset-left)));\n    height: auto;\n    max-width: none;\n    max-height: none;\n    padding: 12px 15px;\n    box-shadow: var(--writing-material-sheet-shadow), 10px 0 45px #05100b4a;\n    animation: reader-drawer-in .2s ease-out;\n  }\n  .nav-tabs button { min-height: 38px; }\n  .contents-search input { height: 39px; font-size: 16px; }\n  .contents-link { min-height: 44px; font-size: 16px; }\n  .control-row { min-height: 42px; }\n  .control-row select { max-width: 55%; min-height: 36px; }\n  .tools-panel { padding-inline: 2px; }\n}\n@media (hover: none) and (pointer: coarse) and (max-width: 700px),\n       (hover: none) and (pointer: coarse) and (max-height: 500px) {\n  .reader-navigation[open] > .reader-fab { visibility: hidden; }\n  .reader-dock-zoom button { display: none; }\n}\n@media (max-width: 450px) {\n  .reader-page-controls { left: max(8px, env(safe-area-inset-left)); transform: none; gap: 1px; }\n  .reader-page-controls button, .reader-page-controls input, .reader-page-controls select { padding-inline: 3px; }\n  .reader-page-controls button, .reader-page-controls select { min-width: 25px; height: 31px; }\n  .reader-dock-zoom { gap: 1px; }\n  #reader-zoom-fit { width: 53px; }\n}\n@media (max-width: 375px) {\n  #reader-zoom-value { display: none; }\n}\n@media (max-width: 310px) {\n  #reader-zoom-out, #reader-zoom-in { display: none; }\n}\n@media (pointer: coarse) {\n  .reader-page-controls :is(button, input, select) { block-size: 38px; }\n}\n@keyframes reader-drawer-in { from { opacity: .7; transform: translateX(-18px); } }\n@media (max-width: 359px) {\n  .contents-panel { padding-inline: 10px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  html { scroll-behavior: auto; }\n  .source-reader:not([data-reader-masthead-pending]) .reader-book-identity,\n  .source-reader:not([data-reader-masthead-pending]) .reader-masthead::before { animation-duration: 1ms; }\n  .contents-panel { animation: none; }\n  .reader-fab, .switch-control::after { transition: none; }\n}\n@media print {\n  :root { color-scheme: light; }\n  body.source-reader {\n    --paper: white;\n    --paper-ink: #111;\n    --muted: #555;\n    --reader-faint: #555;\n    background: white;\n    color: var(--paper-ink);\n  }\n  body.source-reader::before, .reader-navigation, .reader-library-launcher, .care-reference-library-companion,\n  .reader-masthead, .reader-page-controls, .skip, .passage-marker, .aq-overlay { display: none !important; }\n  .reader-document { width: 100%; max-width: none; margin: 0; inset-inline-start: 0; }\n  .reader-paper { min-height: 0; padding: 0; border: 0; background: white; box-shadow: none; }\n  .reading-pages { display: block; width: 100%; margin-inline-start: 0; }\n  .page-slot { width: 210mm !important; height: 297mm !important; margin: 0 !important; overflow: visible; border-radius: 0; box-shadow: none; break-after: page; }\n  .reading-page { position: relative; transform: none; border: 0; background: white; box-shadow: none; }\n  .book-title, .book-author, .source-section-title, .source-subheading, .source-reader a { color: #111; }\n  .source-reader a { text-decoration: none; }\n  .source-reader .reader-back-link { display: none; }\n  .document-title { margin-bottom: 30pt; }\n  .source-section-title { break-after: avoid; }\n}\n.source-note-ref { font-size: .72em; vertical-align: super; line-height: 0; text-decoration: none; }\n.source-note-ref:hover, .source-note-ref:focus-visible { text-decoration: underline; }\n.transcription-gap { color: var(--reader-muted); font-size: .88em; }\n.passage-copy .source-list-statement {\n  padding-inline-start: 2.8em;\n  margin-block: .42em;\n  text-indent: 0;\n}\n.source-item-number {\n  display: inline-block;\n  width: 2.55em;\n  margin-inline-start: -2.8em;\n  color: var(--muted, currentColor);\n  font-size: .92em;\n  font-variant-numeric: lining-nums tabular-nums;\n}\n.source-list-rubric, .source-list-unit, .source-list-proof {\n  break-after: avoid;\n  text-align: start;\n  font-family: inherit;\n}\n.source-list-rubric {\n  margin: 1.3em 0 .6em;\n  padding-top: .55em;\n  border-top: 1px solid currentColor;\n  font-size: .94em;\n  letter-spacing: .08em;\n}\n.source-list-unit { margin: 1.15em 0 .4em; font-size: .98em; letter-spacing: .045em; }\n.source-list-proof { margin: .65em 0 .2em; font-weight: normal; font-style: italic; font-size: .82em; }\n.passage-copy .source-quotation { margin: .6em 0 .6em 1.4em; padding: 0; }\n.passage-copy .source-quotation p { text-indent: 0; }\n\nsup.care-source-note-ref {font:600 .64em/0 system-ui,sans-serif;vertical-align:super;margin-inline-start:.14em;color:var(--beautiful-muted,currentColor);font-variant-numeric:tabular-nums;}\n.care-source-endnotes {font-size:.86em;line-height:1.62;overflow-wrap:anywhere;}\n.care-source-endnotes>.care-endnote-heading {margin:2.25em 0 .85em;padding-top:.8em;border-top:1px solid color-mix(in srgb,currentColor 21%,transparent);font-size:1em;font-weight:600;line-height:1.3;letter-spacing:.025em;}\n.care-source-endnotes>.care-endnote-list {margin:0;padding-inline-start:2.5em;list-style:decimal outside;}\n.care-endnote-list>li {margin:0 0 .8em;padding-inline-start:.35em;}\n.care-endnote-list>li::marker {color:color-mix(in srgb,currentColor 70%,transparent);font-variant-numeric:tabular-nums;}\n.care-source-endnotes>.care-endnote-continuation {margin-inline-start:2.85em;margin-block-end:.8em;}\n.care-source-endnotes :is(li,.care-endnote-preface,.care-endnote-continuation)>p {text-indent:0;margin-block:0 .55em;}\n.care-source-endnotes :is(li,.care-endnote-preface,.care-endnote-continuation) p:last-child {margin-block-end:0;}\n.care-source-endnotes>.care-endnote-preface {margin-block-end:.8em;}\n.care-source-note-ref>a,.care-endnote-list>li>.care-endnote-return {color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 45%,transparent);text-underline-offset:.2em;}\n.care-source-note-ref>a:hover,.care-endnote-list>li>.care-endnote-return:hover {text-decoration-color:currentColor;}\n.care-source-note-ref>a:focus-visible,.care-endnote-list>li>.care-endnote-return:focus-visible {outline:1px solid currentColor;outline-offset:3px;border-radius:2px;}\n.care-endnote-list>li:has(>.care-endnote-return) {position:relative;}\n.care-endnote-list>li:has(>.care-endnote-return)::marker {content:\"\";}\n.care-endnote-list>li>.care-endnote-return {position:absolute;inset-block-start:0;inset-inline-end:100%;margin-inline-end:.25em;white-space:nowrap;color:color-mix(in srgb,currentColor 76%,transparent);font-variant-numeric:tabular-nums;}\n.librarian-library {\n  display: flex;\n  align-items: center;\n  flex: none;\n  gap: .62rem;\n  inline-size: 100%;\n  min-block-size: 2.85rem;\n  padding: .54rem .6rem;\n  border: 1px solid var(--research-rule);\n  border-radius: .72rem;\n  color: var(--ink);\n  text-align: start;\n  box-shadow: var(--companion-raised-edge);\n}\n.librarian-library {\n  background: var(--companion-control-finish), color-mix(in srgb, var(--accent) 8%, var(--research-control));\n}\n.librarian-library > span { display: grid; gap: .13rem; flex: 1; min-inline-size: 0; }\n.librarian-library strong { font-size: .76rem; font-weight: 650; }\n.librarian-library small { font-size: .65rem; font-weight: 400; color: var(--muted); }\n.librarian-library-book { inline-size: 1.18rem; block-size: 1.18rem; color: var(--accent); }\n.librarian-library > .icon:last-child { inline-size: .9rem; block-size: .9rem; color: var(--muted); }\n.librarian-library:is(:hover, :focus-visible) { border-color: var(--accent); background: var(--companion-control-finish), var(--wash); }\n\u003c/style>\u003cnoscript>\u003cstyle>.js-control,.reader-progress,.nav-tabs,.contents-search,.panel-close{display:none!important}.source-reader #reader-panel-tools[hidden]{display:block!important}.source-reader .contents-panel{overflow:auto}[data-reader-opening]{margin-bottom:1.5rem}[data-reader-opening] .page-slot{width:min(100%,168mm);height:auto;aspect-ratio:210/297;container-type:inline-size}[data-reader-opening] .reading-page{width:100%!important;height:100%!important;transform:none}[data-reader-opening] .page-content{padding:8% 10%}[data-reader-opening] .document-title[data-title-page]{padding:0}[data-reader-opening] .book-title{max-width:56.45cqw;font-size:4.4cqw}[data-reader-opening] .book-author{font-size:1.976cqw;margin-top:1.915cqw}\u003c/style>\u003c/noscript>\u003c/head>\u003cbody class=\"source-reader\" data-reader-theme=\"paper\" data-passages=\"false\" data-aq=\"false\" data-nav-open=\"false\">\u003ca class=\"skip\" href=\"#source-text\">Skip to text\u003c/a>\u003cheader class=\"reader-masthead\" lang=\"en\">\n  \u003ca class=\"reader-back-link\" data-reader-back href=\"/library.html\">Back to Library\u003c/a>\n  \u003cdiv class=\"reader-book-identity\">\u003cspan data-reader-title>\u003c/span>\u003cspan data-reader-edition hidden>\u003c/span>\u003c/div>\n\u003c/header>\n\u003cdiv class=\"reader-page-controls js-control\" role=\"group\" aria-label=\"Reader controls\" hidden>\n  \u003cbutton type=\"button\" data-reader-step=\"-1\" title=\"Previous page\" aria-label=\"Previous page\" disabled>\u003cspan aria-hidden=\"true\">\u2039\u003c/span>\u003c/button>\n  \u003clabel class=\"reader-page-count\">\u003cspan class=\"sr-only\">Go to page\u003c/span>\u003cinput data-reader-page-input type=\"text\" inputmode=\"numeric\" pattern=\"[0-9]+\" autocomplete=\"off\" value=\"1\">\u003cspan aria-hidden=\"true\" data-reader-page-count>/ \u2026\u003c/span>\u003c/label>\n  \u003cbutton type=\"button\" data-reader-step=\"1\" title=\"Next page\" aria-label=\"Next page\" disabled>\u003cspan aria-hidden=\"true\">\u203a\u003c/span>\u003c/button>\n  \u003cdiv class=\"reader-dock-zoom\" role=\"group\" aria-label=\"Zoom\">\n    \u003cbutton type=\"button\" id=\"reader-zoom-out\" title=\"Zoom out\" aria-label=\"Zoom out\">\u2212\u003c/button>\n    \u003cbutton type=\"button\" id=\"reader-zoom-value\" title=\"Actual size\" aria-label=\"Reset zoom to 100%\">82%\u003c/button>\n    \u003cbutton type=\"button\" id=\"reader-zoom-in\" title=\"Zoom in\" aria-label=\"Zoom in\">+\u003c/button>\n    \u003cselect id=\"reader-zoom-fit\" aria-label=\"Fit pages\">\u003coption value=\"\" disabled>Fit\u003c/option>\u003coption value=\"page\">Fit page\u003c/option>\u003coption value=\"fit\">Fit width\u003c/option>\u003c/select>\n  \u003c/div>\n  \u003cbutton type=\"button\" data-open-reader-downloads title=\"Download\" aria-label=\"Download\" aria-controls=\"reader-panel-tools\" hidden>\u003csvg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\u003cpath d=\"M10 2.8v9.4m-3.4-3.4 3.4 3.4 3.4-3.4M3.7 12.5v3.8h12.6v-3.8\"/>\u003c/svg>\u003c/button>\n\u003c/div>\n\u003cbutton type=\"button\" class=\"reader-fab reader-library-launcher\" data-open-reader-library aria-label=\"Open Library pane\" aria-expanded=\"false\" title=\"Open Library pane\" hidden>\u003c/button>\n\u003cdetails id=\"reader-navigation\" class=\"reader-navigation\" lang=\"en\">\u003csummary class=\"reader-fab\" title=\"Contents, pages and reading tools\" aria-label=\"Contents, pages and reading tools\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\u003cpath d=\"M4 5.5A2.5 2.5 0 0 1 6.5 3H11a2 2 0 0 1 2 2v14.5a2.7 2.7 0 0 0-2-1H6.5A2.5 2.5 0 0 1 4 16V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H15a2 2 0 0 0-2 2v14.5a2.7 2.7 0 0 1 2-1h2.5A2.5 2.5 0 0 0 20 16V5.5Z\"/>\u003c/svg>\u003cspan class=\"sr-only\">Contents\u003c/span>\u003c/summary>\u003caside class=\"contents-panel\" aria-label=\"CARE the Librarian\">\u003cdiv class=\"nav-head\">\u003cspan>CARE the Librarian\u003c/span>\u003cbutton type=\"button\" data-close-navigation class=\"panel-close\" aria-label=\"Close CARE the Librarian\" title=\"Close CARE the Librarian\">\u003csvg viewBox=\"0 0 20 20\" aria-hidden=\"true\">\u003cpath d=\"m5 5 10 10m0-10L5 15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>\u003c/svg>\u003c/button>\u003c/div>\u003cbutton type=\"button\" class=\"librarian-library\" data-reader-library-destination hidden title=\"Browse the Library beside this book\">\n          \u003csvg class=\"icon librarian-library-book\" aria-hidden=\"true\" viewBox=\"0 0 20 20\">\u003cpath d=\"M10 5.3C7.7 3.7 4.7 3.2 2.5 4v11c2.3-.8 5.3-.3 7.5 1.3 2.2-1.6 5.2-2.1 7.5-1.3V4c-2.2-.8-5.2-.3-7.5 1.3ZM10 5.3v11\"/>\u003c/svg>\n          \u003cspan>\u003cstrong>Open Library\u003c/strong>\u003csmall>Browse beside this book\u003c/small>\u003c/span>\n          \u003csvg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 20 20\">\u003cpath d=\"M4 10h12m-5-5 5 5-5 5\"/>\u003c/svg>\n        \u003c/button>\u003cdiv class=\"nav-tabs\" role=\"tablist\" aria-label=\"Library panels\">\u003cbutton id=\"reader-tab-contents\" type=\"button\" role=\"tab\" data-nav-tab=\"contents\" aria-selected=\"true\" aria-controls=\"reader-panel-contents\" tabindex=\"0\">\u003csvg viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\">\u003cpath d=\"M4 4h16v16H4zM9 4v16M12 8h5m-5 4h5m-5 4h3\" stroke=\"currentColor\" stroke-width=\"1.3\" stroke-linecap=\"round\"/>\u003c/svg>\u003cspan>Contents\u003c/span>\u003c/button>\u003cbutton id=\"reader-tab-pages\" type=\"button\" role=\"tab\" data-nav-tab=\"pages\" aria-selected=\"false\" aria-controls=\"reader-panel-pages\" tabindex=\"-1\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\">\u003crect x=\"4\" y=\"3\" width=\"7\" height=\"8\" rx=\"1\"/>\u003crect x=\"14\" y=\"3\" width=\"6\" height=\"8\" rx=\"1\"/>\u003crect x=\"4\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/>\u003crect x=\"14\" y=\"14\" width=\"6\" height=\"7\" rx=\"1\"/>\u003c/svg>\u003cspan>Pages\u003c/span>\u003c/button>\u003cbutton id=\"reader-tab-tools\" type=\"button\" role=\"tab\" data-nav-tab=\"tools\" aria-selected=\"false\" aria-controls=\"reader-panel-tools\" tabindex=\"-1\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\">\u003cpath d=\"M3 7h6m4 0h8M3 17h10m4 0h4\"/>\u003ccircle cx=\"11\" cy=\"7\" r=\"2\"/>\u003ccircle cx=\"15\" cy=\"17\" r=\"2\"/>\u003c/svg>\u003cspan>Tools\u003c/span>\u003c/button>\u003c/div>\u003clabel class=\"contents-search\">\u003cspan class=\"sr-only\">Find a section\u003c/span>\u003cinput id=\"contents-search\" type=\"search\" placeholder=\"Find a section\" autocomplete=\"off\">\u003c/label>\u003cdiv id=\"reader-panel-contents\" data-nav-panel=\"contents\" role=\"tabpanel\" aria-labelledby=\"reader-tab-contents\">\u003col class=\"contents-list\">\u003cli class=\"contents-row\" data-source-title=\"Source section\">\u003ca class=\"contents-link\" href=\"/pane/001-source-section/\" data-source-target=\"source-pane\" data-source-title=\"Source section\" aria-current=\"page\">\u003cspan class=\"contents-number\" hidden>01\u003c/span>\u003cspan>Source section\u003c/span>\u003c/a>\u003c/li>\u003c/ol>\u003c/div>\u003cdiv id=\"reader-panel-pages\" data-nav-panel=\"pages\" role=\"tabpanel\" aria-labelledby=\"reader-tab-pages\" hidden>\u003cdiv class=\"page-thumbnails\" data-pages-list>\u003c/div>\u003c/div>\u003cdiv id=\"reader-panel-tools\" data-nav-panel=\"tools\" role=\"tabpanel\" aria-labelledby=\"reader-tab-tools\" hidden>\u003csection id=\"reader-tools\" class=\"tools-panel\" aria-label=\"Reading tools\">\u003cdiv class=\"control-row js-control\">\u003clabel class=\"control-label\" for=\"reader-language\">Language\u003c/label>\u003cselect id=\"reader-language\">\u003coption value=\"/pane/001-source-section/\">und \u00b7 Original\u003c/option>\u003c/select>\u003c/div>\u003cnoscript>\u003cul class=\"language-links\">\u003c/ul>\u003c/noscript>\u003cdiv class=\"control-row js-control\">\u003clabel class=\"control-label\" for=\"reader-theme\">Paper\u003c/label>\u003cselect id=\"reader-theme\">\u003coption value=\"green\">Deep green\u003c/option>\u003coption value=\"blue\">Blue slate\u003c/option>\u003coption value=\"paper\" selected>Light paper\u003c/option>\u003c/select>\u003c/div>\u003cdiv class=\"control-row text-size-row js-control\">\u003clabel class=\"control-label\" for=\"text-size\">Text size\u003c/label>\u003cdiv class=\"text-size-control\">\u003cspan aria-hidden=\"true\">A\u003c/span>\u003cinput id=\"text-size\" type=\"range\" min=\"18\" max=\"27\" value=\"19\" step=\"1\">\u003cspan aria-hidden=\"true\">A\u003c/span>\u003coutput id=\"text-size-value\" for=\"text-size\">19\u003c/output>\u003c/div>\u003c/div>\u003cdiv class=\"mark-controls\">\u003clabel class=\"control-row js-control\" for=\"passage-toggle\">\u003cspan class=\"control-label\">Passage marks\u003c/span>\u003cinput class=\"switch-control\" id=\"passage-toggle\" type=\"checkbox\">\u003c/label>\u003clabel class=\"control-row js-control\" for=\"aq-toggle\" title=\"AQ per line. Letters A\u2013Z score 10\u201335. Digits keep their value.\">\u003cspan class=\"control-label\">AQ per line\u003c/span>\u003cinput class=\"switch-control\" id=\"aq-toggle\" type=\"checkbox\">\u003c/label>\u003c/div>\u003cdiv class=\"panel-divider\">\u003c/div>\u003cdiv class=\"download-section\" data-download-scope=\"book\" tabindex=\"-1\">\u003cnoscript>\u003cspan id=\"download\">\u003c/span>\u003c/noscript>\u003cp class=\"control-label\">Download und edition\u003c/p>\u003cdiv class=\"download-links\">\u003ca download href=\"#download\">TXT\u003c/a>\u003c/div>\u003cp class=\"control-note\">Whole book \u00b7 Clean source edition\u003c/p>\u003c/div>\u003cdiv class=\"panel-actions\">\u003ca class=\"open-care-action\" href=\"/library.html#book=pane&amp;source=pane\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\u003cpath d=\"M4 5.5A2.5 2.5 0 0 1 6.5 3H11a2 2 0 0 1 2 2v14.5a2.7 2.7 0 0 0-2-1H6.5A2.5 2.5 0 0 1 4 16V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H15a2 2 0 0 0-2 2v14.5a2.7 2.7 0 0 1 2-1h2.5A2.5 2.5 0 0 0 20 16V5.5Z\"/>\u003c/svg>\u003cspan>Open in CARE\u003c/span>\u003cspan aria-hidden=\"true\">\u2197\u003c/span>\u003c/a>\u003ca href=\"/library.html\">Library home \u003cspan aria-hidden=\"true\">\u2197\u003c/span>\u003c/a>\u003c/div>\u003cdetails class=\"edition-note\">\u003csummary>Edition &amp; source\u003c/summary>\u003c/details>\u003c/section>\u003c/div>\u003cp data-contents-empty class=\"empty-contents\" hidden>No matching sections.\u003c/p>\u003cdiv class=\"reader-progress\">\u003cdiv class=\"progress-track\">\u003cspan class=\"progress-fill\">\u003c/span>\u003c/div>\u003cspan class=\"progress-label\" data-reading-progress>0%\u003c/span>\u003c/div>\u003c/aside>\u003c/details>\u003cmain id=\"source-document\" class=\"reader-document\" data-book-edition=\"/pane\" data-chapter-source=\"pane\">\u003cscript data-reader-opening-script>// Runs before the first sheet is parsed, including in standalone downloaded books.\n(() => {\n  const main = document.currentScript.parentElement;\n  // Only the neutral online address negotiates a language. A passage citation\n  // belongs to the exact original text. Standalone and explicitly chosen editions\n  // always keep their own wording, even in a browser with different preferences.\n  const options = [...(document.getElementById('reader-language')?.options || [])];\n  const online = ['https:', 'http:'].includes(location.protocol);\n  const canonicalUrl = document.querySelector('link[rel=\"canonical\"]')?.href;\n  const canonicalPath = canonicalUrl && new URL(canonicalUrl).pathname.replace(/\\/$/, '');\n  if (online && canonicalPath === location.pathname.replace(/\\/$/, '') && options.length > 1 &&\n      options.some(option => option.selected && option.hasAttribute('data-original')) &&\n      !location.hash.startsWith('#ref=')) {\n    const request = new URLSearchParams(location.search);\n    const explicit = request.get('language');\n    const preferences = explicit ? [explicit] : navigator.languages || [navigator.language];\n    const available = new Map(options.map(option => [option.lang.toLowerCase(), option]));\n    let chosen;\n    for (const preference of preferences) {\n      let code = String(preference).toLowerCase();\n      while (code && !chosen) {\n        chosen = available.get(code);\n        const parent = code.lastIndexOf('-');\n        if (parent \u003c 0) break;\n        code = code.slice(0, parent);\n      }\n      if (chosen) break;\n    }\n    if (chosen && !chosen.hasAttribute('data-original') &&\n        !(chosen.hasAttribute('data-pane-edition') && location.hash === '#download')) {\n      const target = new URL(chosen.value, location.href);\n      if (target.origin === location.origin) {\n        if (!chosen.hasAttribute('data-pane-edition')) {\n          target.search = location.search;\n          target.hash = location.hash;\n        }\n        location.replace(target.href);\n        return;\n      }\n    }\n  }\n  // A permanent chapter link has its own crawlable HTML. Reading it online opens\n  // the already-generated edition at the same chapter, with the book's true folios.\n  if (main.dataset.chapterSource && ['https:', 'http:'].includes(location.protocol)) {\n    const book = new URL(main.dataset.bookEdition, location.href);\n    const canonical = document.querySelector('link[rel=\"canonical\"]')?.href;\n    const cleanPath = path => path.replace(/\\/$/, '');\n    if (book.origin === location.origin && canonical &&\n        cleanPath(new URL(canonical).pathname) === cleanPath(location.pathname) &&\n        cleanPath(book.pathname) !== cleanPath(location.pathname)) {\n      book.search = location.search;\n      const chapter = 'source-' + main.dataset.chapterSource;\n      const go = target => {\n        book.hash = encodeURIComponent(target).replace(/^ref%3D/, 'ref=');\n        location.replace(book.href);\n      };\n      let requested = '';\n      try { requested = decodeURIComponent(location.hash.slice(1)); } catch {}\n      if (requested.startsWith('ref=') && !('translatedChapter' in main.dataset)) {\n        // The chapter's source HTML proves which exact passage IDs are aligned.\n        document.addEventListener('DOMContentLoaded', () => {\n          go(document.getElementById(requested)?.hasAttribute('data-passage-id') ? requested : chapter);\n        }, {once:true});\n      } else {\n        if (requested === 'download') book.searchParams.set('chapter', main.dataset.chapterSource);\n        go(requested === 'download' || requested === 'document-contents-title' ? requested : chapter);\n      }\n      return;\n    }\n  }\n  // The download fragment opens the tools. A chapter can independently identify\n  // the place where reading continues when those tools are closed.\n  if (location.hash === '#download') {\n    const chapter = new URLSearchParams(location.search).get('chapter');\n    if (chapter) {\n      const settle = () => {\n        const section = document.getElementById('source-' + chapter);\n        const finished = ['true', 'continuous'].includes(main.dataset.pagesReady);\n        if (!section && !finished) return;\n        if (section && main.contains(section)) section.scrollIntoView({behavior:'instant'});\n        document.removeEventListener('care-source-pages-added', settle);\n        document.removeEventListener('care-source-pages-changed', settle);\n      };\n      document.addEventListener('care-source-pages-added', settle);\n      document.addEventListener('care-source-pages-changed', settle);\n    }\n  }\n  const width = 210 * 96 / 25.4, height = 297 * 96 / 25.4;\n  const phone = matchMedia('(hover:none) and (pointer:coarse) and (max-width:700px), (hover:none) and (pointer:coarse) and (max-height:500px)');\n  const key = 'care-source-pages-v1';\n  let saved = {};\n  try { saved = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}\n  let zoom = ['fit', 'page'].includes(saved.zoom) ? saved.zoom : null;\n  if (Number.isFinite(saved.zoom)) zoom = Math.max(.25, Math.min(2.5, saved.zoom));\n  let theme = ['green', 'blue', 'paper'].includes(saved.theme) ? saved.theme : 'paper';\n  let manualPan = false, appliedScale = 0;\n  const applyScale = ({fitWindow = false} = {}) => {\n    if (fitWindow) manualPan = false;\n    const fit = Math.max(1, main.clientWidth) / width;\n    const fitPage = Math.min(fit, Math.max(100, window.innerHeight - 110) / height);\n    let scale = Math.min(.92, fit);\n    if (zoom === 'page') scale = fitPage;\n    else if (zoom === 'fit' || phone.matches) scale = fit;\n    else if (zoom !== null) scale = manualPan ? zoom : Math.min(zoom, fit);\n    if (scale !== appliedScale) {\n      appliedScale = scale;\n      main.style.setProperty('--page-scale', String(scale));\n      main.style.setProperty('--slot-width', (width * scale) + 'px');\n      main.style.setProperty('--slot-height', (height * scale) + 'px');\n      document.body.dataset.pageZoom = String(scale);\n      const indicator = document.getElementById('reader-zoom-value');\n      if (indicator) indicator.textContent = Math.round(scale * 100) + '%';\n    }\n    const mode = document.getElementById('reader-zoom-fit');\n    const fitMode = typeof zoom === 'string' ? zoom : '';\n    if (mode && mode.value !== fitMode) mode.value = fitMode;\n    return scale;\n  };\n  function save() {\n    try { localStorage.setItem(key, JSON.stringify({zoom, theme})); } catch {}\n  }\n  main.readerPaper = {\n    width, height, phone, applyScale,\n    setZoom(value) {\n      zoom = value;\n      manualPan = typeof zoom === 'number';\n      const scale = applyScale();\n      save();\n      return scale;\n    },\n    setTheme(value) { theme = value; document.body.dataset.readerTheme = theme; save(); }\n  };\n  document.body.dataset.readerTheme = theme;\n  applyScale();\n  main.dataset.pagesReady = 'opening';\n  // Failed or blocked module loading still leaves every ordinary HTML passage available.\n  window.addEventListener('load', () => {\n    if (main.dataset.pagesReady === 'opening') main.dataset.pagesReady = 'continuous';\n  }, {once:true});\n})();\n\u003c/script>\u003cdiv class=\"reading-pages\" data-reader-opening>\u003cdiv class=\"page-slot\" data-page-number=\"1\">\u003carticle id=\"reading-page-1\" class=\"reading-page\" data-page-number=\"1\" data-page-kind=\"title\">\u003cdiv class=\"page-content\">\u003cheader class=\"document-title\" data-title-page>\u003ch1 class=\"book-title\">Source pane\u003c/h1>\u003cp class=\"book-author\">\u003c/p>\u003c/header>\u003c/div>\u003c/article>\u003c/div>\u003c/div>\u003carticle class=\"reader-paper\" data-reader-source-flow>\u003cnav class=\"document-contents\" data-contents-page aria-labelledby=\"document-contents-title\">\u003ch2 id=\"document-contents-title\">\u003ca href=\"/pane#document-contents-title\">Contents of the whole book\u003c/a>\u003c/h2>\u003col class=\"document-contents-list\">\u003cli>\u003ca href=\"#source-pane\">\u003cspan class=\"toc-order\" hidden>1\u003c/span>\u003cspan class=\"toc-title\">Source section\u003c/span>\u003cspan class=\"toc-page\" data-page-ref=\"source-pane\">\u003c/span>\u003c/a>\u003c/li>\u003c/ol>\u003c/nav>\u003cdiv id=\"source-text\">\u003csection class=\"source-section\" id=\"source-pane\" data-source-id=\"pane\" lang=\"und\" dir=\"auto\">\u003ch2 class=\"source-section-title\">Source section\u003c/h2>\u003cp class=\"unavailable\" lang=\"en\">This section\u2019s original source text has not been published.\u003c/p>\u003c/section>\u003c/div>\u003cnav class=\"section-nav\" aria-label=\"Source section navigation\" lang=\"en\">\u003ca href=\"/pane#source-pane\">Read in the complete book\u003c/a>\u003c/nav>\u003c/article>\u003c/main>\u003cscript type=\"module\" data-source-reader-runtime>/* Fixed reading sheets measured at their logical size, independently of zoom. */\n\nexport function fittedPrefix(length, fits) {\n  let low = 0, high = length;\n  while (low \u003c high) {\n    const middle = Math.ceil((low + high) / 2);\n    if (fits(middle)) low = middle;\n    else high = middle - 1;\n  }\n  return low;\n}\n\nexport function readableBoundary(text, limit) {\n  let end = Math.min(text.length, Math.max(0, limit));\n  if (end === text.length) return end;\n  if (end > 0 && /[\\uDC00-\\uDFFF]/.test(text[end]) && /[\\uD800-\\uDBFF]/.test(text[end - 1])) end -= 1;\n  const floor = Math.max(1, end - Math.min(180, Math.floor(end / 3)));\n  for (let at = end; at > floor; at -= 1) {\n    if (/\\s/.test(text[at - 1])) return at;\n  }\n  return end;\n}\n\nconst TEXT_BLOCK = 'p,h1,h2,h3,h4,h5,h6';\n\nfunction textIndex(element, document) {\n  const walker = document.createTreeWalker(element, 4);\n  const nodes = [];\n  let end = 0, previousBlock, span;\n  for (let node = walker.nextNode(); node; node = walker.nextNode()) {\n    if (!node.length) continue;\n    const start = end;\n    end += node.length;\n    const block = node.parentElement?.closest(TEXT_BLOCK);\n    if (block !== previousBlock) {\n      span = block ? { start, end } : null;\n      previousBlock = block;\n    }\n    if (span) span.end = end;\n    nodes.push({ node, start, end, span });\n  }\n  return nodes;\n}\n\nfunction indexedTextAt(nodes, offset, endBoundary) {\n  let low = 0, high = nodes.length - 1;\n  while (low \u003c high) {\n    const middle = Math.floor((low + high) / 2);\n    if (nodes[middle].end \u003c offset || (!endBoundary && nodes[middle].end === offset)) low = middle + 1;\n    else high = middle;\n  }\n  return nodes[low];\n}\n\nexport function sliceElement(element, start, end, document, nodes = textIndex(element, document)) {\n  const part = element.cloneNode(false);\n  if (!nodes.length || start === end) return part;\n  const range = document.createRange();\n  const first = indexedTextAt(nodes, start, false), last = indexedTextAt(nodes, end, true);\n  range.setStart(first.node, start - first.start);\n  range.setEnd(last.node, end - last.start);\n  let contents = range.cloneContents();\n  // A Range within one paragraph/link omits all of its surrounding elements.\n  const ancestor = range.commonAncestorContainer;\n  let wrapper = ancestor.nodeType === 1 ? ancestor : ancestor.parentElement;\n  while (wrapper && wrapper !== element) {\n    const copy = wrapper.cloneNode(false);\n    copy.append(contents);\n    contents = copy;\n    wrapper = wrapper.parentElement;\n  }\n  part.append(contents);\n  // Mark a break inside a block, even when the cut falls between nested links.\n  // A cut between two original paragraphs keeps both paragraph boundaries.\n  if (first.span && start > first.span.start) {\n    const block = part.matches(TEXT_BLOCK) ? part : part.querySelector(TEXT_BLOCK);\n    if (block) block.dataset.continuesFrom = '';\n  }\n  if (last.span && end \u003c last.span.end) {\n    const block = part.matches(TEXT_BLOCK) ? part : Array.from(part.querySelectorAll(TEXT_BLOCK)).at(-1);\n    if (block) block.dataset.continuesTo = '';\n  }\n  if (start === 0) {\n    const marker = element.querySelector(':scope > .passage-marker');\n    if (marker) part.prepend(marker.cloneNode(true));\n  }\n  return part;\n}\n\nfunction readingSheet(document, kind, number) {\n  const slot = document.createElement('div');\n  slot.className = 'page-slot';\n  slot.dataset.pageNumber = String(number);\n  slot.style.width = 'var(--slot-width)';\n  slot.style.height = 'var(--slot-height)';\n  const page = document.createElement('article');\n  page.className = 'reading-page';\n  page.dataset.pageNumber = String(number);\n  page.dataset.pageKind = kind;\n  const inner = document.createElement('div');\n  inner.className = 'page-content';\n  const footer = document.createElement('footer');\n  footer.className = 'page-number';\n  footer.setAttribute('aria-label', `Reading page ${number}`);\n  footer.textContent = String(number);\n  page.append(inner, footer);\n  slot.append(page);\n  return { slot, page, inner };\n}\n\nfunction makeThumbnail(document, page, link, pageWidth) {\n  if (link.dataset.previewReady) return;\n  const sheet = page.cloneNode(true);\n  sheet.classList.add('thumbnail-sheet');\n  sheet.style.textAlign = 'start';\n  sheet.setAttribute('aria-hidden', 'true');\n  sheet.setAttribute('inert', '');\n  for (const node of [sheet, ...sheet.querySelectorAll('[id]')]) node.removeAttribute('id');\n  sheet.querySelectorAll('.aq-overlay').forEach(node => node.remove());\n  const mini = link.querySelector('.mini-page');\n  mini.style.setProperty('--thumbnail-scale', String((mini.clientWidth || 156) / pageWidth));\n  mini.append(sheet);\n  link.dataset.previewReady = 'true';\n}\n\nexport function initialisePagedReader(document, window) {\n  const main = document.getElementById('source-document');\n  const flow = main?.querySelector('[data-reader-source-flow]');\n  if (!flow || !main.readerPaper || main.dataset.pagesReady !== 'opening') return null;\n  const paper = main.readerPaper;\n  main.dataset.pagesReady = 'pending';\n  const units = [];\n  const sectionTitles = new Map();\n  const flowMarkers = new Map();\n  for (const section of flow.querySelectorAll('.source-section[data-source-id]')) {\n    const sectionTemplate = section.cloneNode(false);\n    const title = section.dataset.sourceTitle || section.querySelector('.source-section-title')?.textContent;\n    if (title) sectionTitles.set(section.dataset.sourceId, title);\n    const marker = section.querySelector(':scope > .source-flow-marker');\n    if (marker) flowMarkers.set(section.dataset.sourceId, marker);\n    const children = section.querySelectorAll('.source-section-title,.source-text > .source-passage,.unavailable');\n    for (const node of children) {\n      node.dataset.readerUnit = String(units.length);\n      units.push({ section: sectionTemplate, node, heading: node.matches('.source-section-title') });\n    }\n  }\n  if (flowMarkers.size) document.body.dataset.readerCitationMargin = '';\n  let openingCover = main.querySelector('[data-reader-opening]');\n  const title = openingCover?.querySelector('[data-title-page]');\n  const toc = flow.querySelector('[data-contents-page]')?.cloneNode(true);\n  const tail = flow.querySelector('.section-nav')?.cloneNode(true);\n  const theme = document.getElementById('reader-theme');\n  if (theme) {\n    theme.value = document.body.dataset.readerTheme;\n    theme.addEventListener('change', () => paper.setTheme(theme.value));\n  }\n  let stack, pages = [], slots = [], links = [], currentPage = 1;\n  const pageControls = document.querySelector('.reader-page-controls');\n  const pageInput = pageControls?.querySelector('[data-reader-page-input]');\n  const pageCount = pageControls?.querySelector('[data-reader-page-count]');\n  const pageSteps = pageControls?.querySelectorAll('[data-reader-step]') || [];\n  let pendingPage;\n  let thumbnailObserver, progressFrame, revision = 0;\n  const emit = (name, detail) => document.dispatchEvent(new window.CustomEvent(name, { detail }));\n  const scalePages = paper.applyScale;\n  scalePages();\n\n  // The page that contains the reading line stays current, even on tall sheets.\n  const visibleIndex = (y = window.innerHeight * .18) => {\n    let low = 0, high = slots.length - 1;\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      if (slots[middle].getBoundingClientRect().bottom \u003c y) low = middle + 1;\n      else high = middle;\n    }\n    return low;\n  };\n  function rescale(changeScale, previousHeight = window.innerHeight) {\n    const readingLine = previousHeight * .18;\n    const slot = window.scrollY > 0 ? slots[visibleIndex(readingLine)] : null;\n    const top = slot ? slot.getBoundingClientRect().top : 0;\n    const oldScale = Number(document.body.dataset.pageZoom) || 1;\n    const scale = changeScale();\n    if (scale !== oldScale) {\n      if (slot) {\n        // Keep the point on the sheet under the reading line through the scale change.\n        const position = (readingLine - top) / oldScale;\n        const delta = slot.getBoundingClientRect().top + position * scale - window.innerHeight * .18;\n        if (Math.abs(delta) > .5) window.scrollBy({top:delta, behavior:'instant'});\n      }\n      emit('care-source-scale-changed');\n    }\n    scheduleProgress();\n  }\n  const setZoom = next => {\n    if (paper.phone.matches && typeof next !== 'string') return;  // Touch still supports native pinch.\n    rescale(() => paper.setZoom(typeof next === 'string' ? next : Math.max(.25, Math.min(2.5, next))));\n  };\n  const zoomBy = step => setZoom((Number(document.body.dataset.pageZoom) || 1) + step);\n  document.getElementById('reader-zoom-out')?.addEventListener('click', () => zoomBy(-.1));\n  document.getElementById('reader-zoom-in')?.addEventListener('click', () => zoomBy(.1));\n  document.getElementById('reader-zoom-fit')?.addEventListener('change', event => setZoom(event.target.value));\n  document.getElementById('reader-zoom-value')?.addEventListener('click', () => setZoom(1));\n\n  const goToPage = number => {\n    if (!Number.isSafeInteger(number) || number \u003c 1 || !slots.length) return false;\n    if (number > slots.length && main.dataset.pagesReady === 'reading') {\n      pendingPage = number;\n      return true;\n    }\n    pendingPage = undefined;\n    slots[Math.min(number, slots.length) - 1].scrollIntoView({block:'start', inline:'nearest', behavior:'instant'});\n    scheduleProgress();\n    return true;\n  };\n  for (const button of pageSteps) button.addEventListener('click', () => goToPage(visibleIndex() + 1 + Number(button.dataset.readerStep)));\n  pageInput?.addEventListener('focus', () => pageInput.select());\n  pageInput?.addEventListener('keydown', event => {\n    if (event.key !== 'Enter') return;\n    event.preventDefault();\n    if (!goToPage(Number(pageInput.value))) pendingPage = undefined;\n    pageInput.blur();\n  });\n  pageInput?.addEventListener('blur', () => { pageInput.value = String(pendingPage || visibleIndex() + 1); });\n  document.addEventListener('keydown', event => {\n    if (event.defaultPrevented || event.target.closest?.('input,select,textarea,button,a,summary,[contenteditable]') ||\n        document.getElementById('reader-navigation')?.open || document.getSelection()?.isCollapsed === false) return;\n    if ((event.metaKey || event.ctrlKey) && !event.altKey && !paper.phone.matches) {\n      if (!['+', '=', '-', '0'].includes(event.key)) return;\n      event.preventDefault();\n      if (event.key === '0') setZoom('page');\n      else zoomBy(event.key === '-' ? -.1 : .1);\n    } else if (!event.altKey && !event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(event.key) &&\n        goToPage(visibleIndex() + (event.key === 'ArrowLeft' ? 0 : 2))) event.preventDefault();\n  });\n\n  const refreshProgress = (force = false) => {\n    if (!slots.length) return;\n    const number = visibleIndex() + 1;\n    if (!force && currentPage === number) return;\n    links[currentPage - 1]?.removeAttribute('aria-current');\n    currentPage = number;\n    links[number - 1]?.setAttribute('aria-current', 'page');\n    document.body.dataset.currentReadingPage = String(number);\n    const measuring = main.dataset.pagesReady === 'reading';\n    if (pageControls) pageControls.hidden = false;\n    if (pageInput && document.activeElement !== pageInput) pageInput.value = String(pendingPage || number);\n    if (pageCount) pageCount.textContent = measuring ? '/ \u2026' : '/ ' + pages.length;\n    for (const button of pageSteps) button.disabled = Number(button.dataset.readerStep) \u003c 0 ? number === 1 : number === pages.length && !measuring;\n    document.querySelectorAll('[data-reading-progress]').forEach(node => { node.textContent = main.dataset.pagesReady === 'reading' ? String(number) : `${number} / ${pages.length}`; });\n    document.querySelectorAll('.progress-fill').forEach(node => { node.style.width = `${number / pages.length * 100}%`; });\n  };\n  const scheduleProgress = () => {\n    if (!progressFrame) progressFrame = window.requestAnimationFrame(() => { progressFrame = 0; refreshProgress(); });\n  };\n  window.addEventListener('scroll', scheduleProgress, { passive: true });\n\n  const installThumbnails = (append = false) => {\n    const list = document.querySelector('[data-pages-list]');\n    if (!list) return;\n    if (!append) {\n      thumbnailObserver?.disconnect();\n      thumbnailObserver = null;\n      links = [];\n      list.replaceChildren();\n    }\n    const start = links.length;\n    const added = pages.slice(start).map((page, index) => {\n      const number = start + index + 1;\n      const link = document.createElement('a');\n      const section = page.querySelector('.source-section');\n      const sectionName = section && sectionTitles.get(section.dataset.sourceId);\n      const label = sectionName || (page.dataset.pageKind === 'title' ? 'Title' : page.dataset.pageKind === 'contents' ? 'Contents' : '');\n      link.className = 'page-thumbnail';\n      link.href = `#reading-page-${number}`;\n      link.dataset.readerPageLink = String(number);\n      link.dataset.sourceTitle = `Page ${number} ${label}`;\n      link.setAttribute('aria-label', `Go to page ${number}${label ? ' \u00b7 ' + label : ''}`);\n      const preview = document.createElement('span');\n      preview.className = 'page-preview';\n      preview.setAttribute('aria-hidden', 'true');\n      const mini = document.createElement('span');\n      mini.className = 'mini-page';\n      preview.append(mini);\n      const caption = document.createElement('span');\n      caption.className = 'thumbnail-label';\n      caption.textContent = String(number);\n      link.append(preview, caption);\n      return link;\n    });\n    links.push(...added);\n    list.append(...added);\n    if (window.IntersectionObserver && !thumbnailObserver) {\n      const observer = new window.IntersectionObserver(entries => {\n        if (observer !== thumbnailObserver) return;\n        for (const entry of entries) {\n          if (!entry.isIntersecting) continue;\n          makeThumbnail(document, pages[Number(entry.target.dataset.readerPageLink) - 1], entry.target, paper.width);\n          observer.unobserve(entry.target);\n        }\n      }, { root: list, rootMargin: '250px' });\n      thumbnailObserver = observer;\n    }\n    for (const link of added) {\n      if (thumbnailObserver) thumbnailObserver.observe(link);\n      else makeThumbnail(document, pages[Number(link.dataset.readerPageLink) - 1], link, paper.width);\n    }\n  };\n  function readingLocation() {\n    const y = Math.min(100, window.innerHeight * .18);\n    const index = visibleIndex(y);\n    const current = pages[index] || main;\n    const rect = current.getBoundingClientRect();\n    const x = Math.min(window.innerWidth - 1, Math.max(1, (rect.left + rect.right) / 2));\n    const point = document.caretPositionFromPoint?.(x, y);\n    const range = !point && document.caretRangeFromPoint?.(x, y);\n    const node = point?.offsetNode || range?.startContainer;\n    const unit = node?.parentElement?.closest('[data-reader-unit]');\n    if (unit && current.contains(unit) && node.nodeType === 3 && !node.parentElement.closest('.aq-overlay,.passage-marker')) {\n      const before = document.createRange();\n      before.selectNodeContents(unit);\n      before.setEnd(node, point?.offset ?? range.startOffset);\n      const passage = node.parentElement.closest('[data-passage-id]');\n      return { unit: unit.dataset.readerUnit, passageId: passage?.dataset.passageId,\n        offset: Number(unit.dataset.readerOffset || 0) + before.toString().length, y };\n    }\n    const line = [...current.querySelectorAll('[data-reader-unit]')].find(el => el.getBoundingClientRect().bottom > y);\n    if (line && line.getBoundingClientRect().top \u003c window.innerHeight) {\n      return { unit: line.dataset.readerUnit, offset: Number(line.dataset.readerOffset || 0), y: line.getBoundingClientRect().top };\n    }\n    return { index, top: rect.top };\n  }\n\n  // Split continuations retain their original unit even after the printed\n  // passage anchor moves to an earlier sheet.\n  main.careSourcePosition = () => {\n    const selection = window.getSelection();\n    const selectedText = !selection?.isCollapsed && selection?.anchorNode?.parentElement;\n    const selected = selectedText && selectedText.closest('[data-reader-unit]');\n    const location = selected && stack?.contains(selected)\n      ? {unit:selected.dataset.readerUnit, passageId:selectedText.closest('[data-passage-id]')?.dataset.passageId}\n      : readingLocation();\n    const unit = units[location.unit];\n    if (!unit) return null;\n    return { sourceId:unit.section.dataset.sourceId, passageId:location.passageId || unit.node.dataset.passageId || '',\n      paneRow:unit.node.dataset.paneRow };\n  };\n\n  function restoreLocation(location) {\n    if (location.unit !== undefined) {\n      const pieces = [...stack.querySelectorAll(`[data-reader-unit=\"${location.unit}\"]`)];\n      const piece = pieces.reverse().find(el => Number(el.dataset.readerOffset || 0) \u003c= location.offset);\n      if (piece) {\n        const nodes = textIndex(piece, document);\n        if (nodes.length) {\n          const offset = Math.min(nodes.at(-1).end, location.offset - Number(piece.dataset.readerOffset || 0));\n          const point = indexedTextAt(nodes, offset, false);\n          const range = document.createRange();\n          range.setStart(point.node, offset - point.start);\n          range.collapse(true);\n          const rect = range.getClientRects()[0] || piece.getBoundingClientRect();\n          window.scrollBy({ top: rect.top - location.y, behavior: 'instant' });\n          return;\n        }\n      }\n    }\n    const slot = slots[Math.min(location.index ?? 0, slots.length - 1)];\n    if (slot) window.scrollBy({ top: slot.getBoundingClientRect().top - (location.top ?? 0), behavior: 'instant' });\n  }\n\n  async function reflow() {\n    const token = ++revision;\n    const first = main.dataset.pagesReady !== 'true';\n    const progressive = !stack;\n    const nextStack = document.createElement('div');\n    nextStack.className = 'reading-pages reader-page-stack';\n    const textSize = document.body.style.getPropertyValue('--reader-text-size');\n    nextStack.style.setProperty('--reader-text-size', textSize);\n    const probe = document.createElement('div');\n    probe.setAttribute('aria-hidden', 'true');\n    probe.setAttribute('inert', '');\n    probe.style.cssText = 'position:fixed;left:-100000px;top:0;width:210mm;height:297mm;visibility:hidden;contain:strict;pointer-events:none;';\n    probe.style.setProperty('--reader-text-size', textSize);\n    document.body.append(probe);\n    const nextPages = [], nextSlots = [], ids = new Map();\n    const sectionPages = new Map(), contentsRefs = [];\n    const placedMarkers = new Set();\n    let exposed = 0;\n    let page, inner, section, host, sectionKey;\n    const deferIds = el => {\n      for (const node of [el, ...el.querySelectorAll('[id]')]) {\n        if (!node.id) continue;\n        if (!ids.has(node.id)) ids.set(node.id, node);\n        node.removeAttribute('id');\n      }\n    };\n    const newPage = kind => {\n      if (section && section.childElementCount === 1 && !host.childElementCount) section.remove();\n      if (page) nextSlots.at(-1).append(page);\n      const number = nextPages.length + 1;\n      const sheet = readingSheet(document, kind, number);\n      page = sheet.page;\n      inner = sheet.inner;\n      const slot = sheet.slot;\n      ids.set(`reading-page-${number}`, page);\n      if (kind === 'text' && !ids.has('source-text')) ids.set('source-text', slot);\n      nextSlots.push(slot);\n      nextPages.push(page);\n      probe.replaceChildren(page);\n      section = host = sectionKey = null;\n    };\n    const fits = () => inner.clientHeight > 0 && inner.scrollHeight \u003c= inner.clientHeight;\n    const requireFit = () => {\n      if (!fits()) throw new Error('The page content needs more than one sheet.');\n    };\n    const startSection = unit => {\n      if (sectionKey === unit.section.dataset.sourceId) return;\n      section = unit.section.cloneNode(false);\n      sectionKey = section.dataset.sourceId;\n      section.removeAttribute('id');\n      inner.append(section);\n      host = document.createElement('div');\n      host.className = 'source-text';\n      section.append(host);\n    };\n    const appendUnit = (unit, copy) => {\n      startSection(unit);\n      if (unit.heading) section.insertBefore(copy, host);\n      else host.append(copy);\n    };\n    const acceptUnit = (unit, copy) => {\n      // Keep the reference with the first actual words, including when a trial\n      // at the foot of the previous sheet could not fit a single word.\n      const sourceId = unit.section.dataset.sourceId;\n      if (!unit.heading && flowMarkers.has(sourceId) && !placedMarkers.has(sourceId) &&\n          (copy.textContent.trim() || copy.querySelector('img'))) {\n        section.insertBefore(flowMarkers.get(sourceId).cloneNode(true), host);\n        placedMarkers.add(sourceId);\n      }\n      if (!sectionPages.has(unit.section.id)) {\n        sectionPages.set(unit.section.id, nextPages.length);\n        if (unit.section.id) ids.set(unit.section.id, section);\n      }\n      deferIds(copy);\n    };\n    function reveal(count, complete) {\n      const replacing = stack !== nextStack;\n      const previous = stack;\n      const location = replacing ? readingLocation() : null;\n      let hashId;\n      if (first && window.location.hash) {\n        try { hashId = decodeURIComponent(window.location.hash.slice(1)); } catch {}\n      }\n      const knownTarget = hashId && previous?.contains(document.getElementById(hashId));\n      const added = nextSlots.slice(exposed, count);\n      nextStack.append(...added);\n      if (replacing) main.replaceChildren(nextStack);\n      stack = nextStack;\n      exposed = count;\n      pages = nextPages.slice(0, count);\n      slots = nextSlots.slice(0, count);\n      for (const [id, node] of ids) {\n        if (node.id !== id && nextStack.contains(node)) node.id = id;\n      }\n      // Printed and miniature contents use the same folios. Unmeasured destinations\n      // keep their real links and acquire a number when their sheet is available.\n      const previewRefs = document.querySelectorAll('.thumbnail-sheet [data-page-ref]');\n      for (const ref of [...contentsRefs, ...previewRefs]) {\n        const folio = sectionPages.get(ref.dataset.pageRef);\n        const label = folio \u003c= count ? String(folio) : complete ? '' : '\u2026';\n        if (ref.textContent !== label) ref.textContent = label;\n      }\n      main.dataset.pagesReady = complete ? 'true' : 'reading';\n      if (complete) document.body.dataset.paginated = 'true';\n      if (replacing) scalePages();\n      installThumbnails(!replacing);\n      const target = hashId && document.getElementById(hashId);\n      if (target && !knownTarget && stack.contains(target)) target.scrollIntoView({behavior:'instant'});\n      else if (replacing && (previous || window.scrollY > 0)) restoreLocation(location);\n      if (pendingPage && (pendingPage \u003c= slots.length || complete)) goToPage(pendingPage);\n      refreshProgress(true);\n      emit(complete ? 'care-source-pages-changed' : 'care-source-pages-added', { added, replacing });\n    }\n\n    let lastYield = window.performance.now();\n    const yieldLayout = async () => {\n      // The current sheet remains in the measurement probe. Finished sheets are\n      // immutable: append them once, without disturbing a selection or scroll.\n      const finished = nextPages.length - 1;\n      if (progressive && finished > exposed && nextPages[finished - 1]?.dataset.pageKind === 'text'\n          && (!exposed || finished - exposed >= 12)) reveal(finished, false);\n      await new Promise(resolve => window.setTimeout(resolve, 0));\n      lastYield = window.performance.now();\n    };\n\n    try {\n      if (title) {\n        newPage('title');\n        const copy = title.cloneNode(true);\n        deferIds(copy);\n        inner.append(copy);\n        requireFit();\n      }\n      if (toc) {\n        let list, continuation = 0;\n        const contentsPage = () => {\n          newPage('contents');\n          const nav = toc.cloneNode(false);\n          const heading = toc.querySelector('h2').cloneNode(true);\n          if (continuation) {\n            nav.dataset.contentsContinuation = '';\n            (heading.querySelector('[data-open-reader-contents]') || heading).textContent = 'Contents \u00b7 continued';\n            heading.id += '-' + (continuation + 1);\n          }\n          nav.setAttribute('aria-labelledby', heading.id);\n          list = document.createElement('ol');\n          list.className = 'document-contents-list';\n          nav.append(heading, list);\n          deferIds(nav);\n          inner.append(nav);\n          continuation += 1;\n        };\n        contentsPage();\n        // Keep a division heading and its first entry on the same sheet.\n        const entries = [...toc.querySelectorAll('ol > li')];\n        for (let index = 0; index \u003c entries.length;) {\n          const copies = [];\n          do {\n            copies.push(entries[index].cloneNode(true));\n            index += 1;\n          } while (index \u003c entries.length && copies.at(-1).classList.contains('toc-heading') &&\n                   Number(entries[index].dataset.tocDepth) > Number(copies.at(-1).dataset.tocDepth));\n          const hadEntries = list.firstElementChild;\n          list.append(...copies);\n          if (!fits() && hadEntries) {\n            for (const copy of copies) copy.remove();\n            contentsPage();\n            list.append(...copies);\n          }\n          requireFit();\n          for (const copy of copies) {\n            contentsRefs.push(...copy.querySelectorAll('[data-page-ref]'));\n            deferIds(copy);\n          }\n        }\n      }\n      for (const unit of units) {\n        if (token !== revision) return;\n        if (page?.dataset.pageKind !== 'text' || (unit.heading && inner.childElementCount)) newPage('text');\n        let copy = unit.node.cloneNode(true);\n        appendUnit(unit, copy);\n        if (!fits() && copy.classList.contains('figure-passage')) {\n          copy.remove();\n          newPage('text');\n          appendUnit(unit, copy);\n          requireFit();\n        }\n        if (fits()) {\n          acceptUnit(unit, copy);\n        } else {\n          copy.remove();\n          const text = unit.node.textContent;\n          const nodes = textIndex(unit.node, document);\n          let offset = 0;\n          while (offset \u003c text.length) {\n            if (token !== revision) return;\n            const remaining = text.length - offset;\n            const fitsPrefix = length => {\n              copy = sliceElement(unit.node, offset, offset + length, document, nodes);\n              appendUnit(unit, copy);\n              const result = fits();\n              copy.remove();\n              return result;\n            };\n            // Bound layout work per trial even for a book saved as a single paragraph.\n            let upper = Math.min(remaining, 2048);\n            while (upper \u003c remaining && fitsPrefix(upper)) upper = Math.min(remaining, upper * 2);\n            const count = fittedPrefix(upper, fitsPrefix);\n            const take = readableBoundary(text.slice(offset, Math.min(text.length, offset + count + 1)), count);\n            if (take) {\n              copy = sliceElement(unit.node, offset, offset + take, document, nodes);\n              copy.dataset.readerOffset = String(offset);\n              appendUnit(unit, copy);\n              requireFit();\n              acceptUnit(unit, copy);\n              offset += take;\n            } else if (!inner.textContent.trim()) {\n              throw new Error('A source glyph cannot fit on a reading page.');\n            }\n            if (offset \u003c text.length) newPage('text');\n            if (window.performance.now() - lastYield >= 10) await yieldLayout();\n          }\n        }\n        if (window.performance.now() - lastYield >= 10) await yieldLayout();\n      }\n      if (tail?.firstElementChild) {\n        if (!page) newPage('text');\n        const copy = tail.cloneNode(true);\n        inner.append(copy);\n        if (!fits()) {\n          copy.remove();\n          newPage('text');\n          inner.append(copy);\n        }\n        requireFit();\n        deferIds(copy);\n      }\n      if (token !== revision || !page) return;\n      nextSlots.at(-1).append(page);\n      if (!ids.has('source-text')) ids.set('source-text', nextSlots[0]);\n      reveal(nextPages.length, true);\n      openingCover = null;\n    } catch (error) {\n      if (token !== revision) return;\n      // Preserve access to every source node when the browser cannot measure a sheet.\n      console.warn('CARE reader kept the continuous source edition.', error);\n      if (first) {\n        if (title) flow.prepend(title);\n        const currentHash = window.location.hash;\n        main.replaceChildren(flow);\n        main.dataset.pagesReady = 'continuous';\n        openingCover = stack = null;\n        pages = []; slots = [];\n        if (pageControls) pageControls.hidden = true;\n        installThumbnails();\n        if (currentHash) {\n          try { document.getElementById(decodeURIComponent(currentHash.slice(1)))?.scrollIntoView({behavior:'instant'}); } catch {}\n        }\n        emit('care-source-pages-added');\n      }\n    } finally {\n      probe.remove();\n    }\n  }\n\n  let timer;\n  const requestReflow = delay => {\n    revision += 1;\n    window.clearTimeout(timer);\n    timer = window.setTimeout(reflow, delay);\n  };\n  document.addEventListener('care-source-reader-font-change', () => requestReflow(100));\n  let lastWidth = main.clientWidth, lastViewportWidth = window.innerWidth, lastHeight = window.innerHeight;\n  let fitFrame = 0;\n  const fitOnResize = () => {\n    if (fitFrame) return;\n    fitFrame = window.requestAnimationFrame(() => {\n      fitFrame = 0;\n      const width = main.clientWidth, viewportWidth = window.innerWidth, height = window.innerHeight;\n      const widthChanged = width !== lastWidth || viewportWidth !== lastViewportWidth;\n      if (!widthChanged && height === lastHeight) return;\n      rescale(() => scalePages({fitWindow:widthChanged}), lastHeight);\n      lastWidth = width;\n      lastViewportWidth = viewportWidth;\n      lastHeight = height;\n    });\n  };\n  if (window.ResizeObserver) new window.ResizeObserver(fitOnResize).observe(main);\n  window.addEventListener('resize', fitOnResize, { passive: true });\n  // Measure after initial fonts settle. Subsequent loads invalidate the layout once.\n  if (document.fonts) {\n    document.fonts.ready.then(() => requestReflow(0));\n    document.fonts.addEventListener('loadingdone', () => requestReflow(0));\n  } else window.requestAnimationFrame(() => requestReflow(0));\n  return { reflow, setZoom, get pages() { return pages; } };\n}\n\n/* Progressive reading controls. Source text nodes are never rewritten. */\n\n\nconst PREFERENCE_KEY = 'care-source-reader-preferences-v1';\nconst META_SELECTOR = 'script,style,noscript,template,.aq-overlay,.passage-marker';\n\nexport function calculateAq(value) {\n  let total = 0;\n  let found = false;\n  for (const character of String(value ?? '').normalize('NFKD').toUpperCase()) {\n    const code = character.codePointAt(0);\n    if (code >= 48 && code \u003c= 57) {\n      total += code - 48;\n      found = true;\n    } else if (code >= 65 && code \u003c= 90) {\n      total += code - 55;\n      found = true;\n    }\n  }\n  return found ? total : null;\n}\n\nexport function libraryReturnContext(search) {\n  return new URLSearchParams(search || '').get('from') === 'library';\n}\n\nexport function resolveLanguageTarget(value, baseHref, fromLibrary = false) {\n  try {\n    const base = new URL(baseHref);\n    const target = new URL(value, base);\n    const localPreview = base.protocol === 'file:' && target.protocol === 'file:'\n      && !/^(?:[a-z][a-z0-9+.-]*:|\\/\\/|\\\\)/i.test(String(value))\n      && target.hostname === base.hostname;\n    const sameOrigin = ['https:', 'http:'].includes(base.protocol)\n      && target.origin === base.origin && target.protocol === base.protocol;\n    if (!sameOrigin && !localPreview) return null;\n    if (fromLibrary) target.searchParams.set('from', 'library');\n    return target.href;\n  } catch {\n    return null;\n  }\n}\n\nfunction codePointBoundary(text, offset, forward = false) {\n  const value = Math.max(0, Math.min(text.length, offset));\n  const code = text.charCodeAt(value);\n  const previous = text.charCodeAt(value - 1);\n  return code >= 0xDC00 && code \u003c= 0xDFFF && previous >= 0xD800 && previous \u003c= 0xDBFF\n    ? value + (forward ? 1 : -1) : value;\n}\n\nfunction lineGroups(rectangles) {\n  const lines = [];\n  for (const rect of rectangles.filter(rect => rect.height > 0 && Number.isFinite(rect.top)).sort((a, b) => a.top - b.top)) {\n    const previous = lines.at(-1);\n    if (previous && Math.abs(previous.top - rect.top) \u003c= Math.max(1, Math.min(previous.height, rect.height) * 0.4)) {\n      previous.left = Math.min(previous.left, rect.left);\n      previous.right = Math.max(previous.right, rect.right);\n      previous.bottom = Math.max(previous.bottom, rect.bottom);\n      previous.height = previous.bottom - previous.top;\n    } else {\n      lines.push({ top: rect.top, bottom: rect.bottom, height: rect.height, left: rect.left, right: rect.right });\n    }\n  }\n  return lines;\n}\n\n/** Measure only a nearby vertical slice, including long tokens that wrap mid-word. */\nexport function measureTextNode(node, viewport, fallbackRect = null) {\n  const text = node.nodeValue || '';\n  if (!text) return [];\n  const range = node.ownerDocument.createRange();\n  const samples = new Map();\n  const rectAt = offset => {\n    const start = codePointBoundary(text, Math.min(offset, text.length - 1));\n    if (samples.has(start)) return samples.get(start);\n    range.setStart(node, start);\n    range.setEnd(node, codePointBoundary(text, start + 1, true));\n    const rect = [...range.getClientRects()].find(item => item.height > 0 && Number.isFinite(item.top)) || null;\n    samples.set(start, rect);\n    return rect;\n  };\n  const sampleAt = offset => {\n    const direct = rectAt(offset);\n    if (direct) return direct;\n    // Collapsed white space can lack a rectangle. Nearby glyphs determine its row.\n    for (const distance of [1, 2, 4, 8, 16, 32]) {\n      for (const index of [offset - distance, offset + distance]) {\n        if (index >= 0 && index \u003c text.length) {\n          const rect = rectAt(index);\n          if (rect) return rect;\n        }\n      }\n    }\n    return fallbackRect;\n  };\n  const firstMatching = (low, high, predicate) => {\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      const rect = sampleAt(middle);\n      if (!rect || predicate(rect)) high = middle;\n      else low = middle + 1;\n    }\n    return low;\n  };\n  const start = codePointBoundary(text, firstMatching(0, text.length, rect => rect.bottom >= viewport.top));\n  const end = codePointBoundary(text, firstMatching(start, text.length, rect => rect.top > viewport.bottom), true);\n  if (end \u003c= start) return [];\n  range.setStart(node, start);\n  range.setEnd(node, end);\n  const lines = lineGroups([...range.getClientRects()].filter(rect => rect.bottom >= viewport.top && rect.top \u003c= viewport.bottom));\n  const result = [];\n  let cursor = start;\n  for (let index = 0; index \u003c lines.length; index += 1) {\n    const next = lines[index + 1];\n    const boundary = next\n      ? codePointBoundary(text, firstMatching(cursor, end, rect => rect.top >= next.top - Math.max(1, next.height * 0.25)))\n      : end;\n    if (boundary > cursor) result.push({ ...lines[index], text: text.slice(cursor, boundary) });\n    cursor = boundary;\n  }\n  return result;\n}\n\n/** Select nearby block passages without walking a long chapter's offscreen DOM. */\nexport function visibleTextRoots(host, viewport, overlay = null) {\n  const children = host.children;\n  let count = children.length;\n  if (count && children.item(count - 1) === overlay) count -= 1;\n  if (!count || !children.item(0).matches('.source-passage')\n      || !children.item(count - 1).matches('.source-passage')) return [host];\n  const bounds = new Map();\n  const rectAt = index => {\n    if (!bounds.has(index)) bounds.set(index, children.item(index).getBoundingClientRect());\n    return bounds.get(index);\n  };\n  const firstMatching = predicate => {\n    let low = 0, high = count;\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      if (predicate(rectAt(middle))) high = middle;\n      else low = middle + 1;\n    }\n    return low;\n  };\n  const start = firstMatching(rect => rect.bottom >= viewport.top);\n  const end = firstMatching(rect => rect.top > viewport.bottom);\n  const roots = [];\n  for (let index = start; index \u003c end; index += 1) roots.push(children.item(index));\n  return roots;\n}\n\nexport function readerSourceElements(document) {\n  const root = document.getElementById('source-document') || document;\n  return {\n    hosts: [...root.querySelectorAll('.source-text')],\n    sections: [...root.querySelectorAll('.source-section[data-source-id]')],\n  };\n}\n\nexport function logicalAqLineBox(row, hostRect, logicalWidth, scrollTop = 0, borderTop = 0) {\n  const measuredScale = logicalWidth > 0 ? hostRect.width / logicalWidth : 1;\n  const scale = Number.isFinite(measuredScale) && measuredScale > 0 ? measuredScale : 1;\n  return { top: (row.top - hostRect.top) / scale + scrollTop - borderTop, height: row.height / scale };\n}\n\n// A one-finger gesture starts at the left margin. Let the browser handle\n// ordinary page scrolling, pinching and panning a magnified page.\nfunction installContentsSwipe(document, window, compact, navigation, openContents) {\n  let start = null;\n  function reset() {\n    start = null;\n    document.removeEventListener('touchmove', move);\n  }\n  function move(event) {\n    if (!start || event.touches.length !== 1) { reset(); return; }\n    const touch = event.touches[0];\n    const dx = touch.clientX - start.x;\n    const dy = Math.abs(touch.clientY - start.y);\n    if (touch.identifier !== start.id || dx \u003c -8 || (dy > 12 && dy >= dx)) {\n      reset();\n      return;\n    }\n    if (dx > 16 && dx > 1.5 * dy && event.cancelable) event.preventDefault();\n  }\n  document.addEventListener('touchstart', event => {\n    reset();\n    if (!compact.matches || navigation.open || event.touches.length !== 1\n        || window.scrollX > 1 || (window.visualViewport?.scale || 1) > 1.01) return;\n    const touch = event.touches[0];\n    if (touch.clientX > 48 || document.getSelection()?.isCollapsed === false) return;\n    if (window !== window.top) {\n      try {\n        // A reader in the Library pane shares its host's pinch magnification.\n        if (window.top.visualViewport?.scale > 1.01) return;\n      } catch {\n        // An external embedder owns its viewport and edge gestures.\n        return;\n      }\n    }\n    start = { id: touch.identifier, x: touch.clientX, y: touch.clientY };\n    document.addEventListener('touchmove', move, { passive: false });\n  }, { passive: true });\n  document.addEventListener('touchend', event => {\n    if (!start) return;\n    const touch = Array.from(event.changedTouches).find(item => item.identifier === start.id);\n    const dx = touch ? touch.clientX - start.x : 0;\n    const dy = touch ? Math.abs(touch.clientY - start.y) : Infinity;\n    reset();\n    if (!event.touches.length && dx >= 52 && dx > 1.5 * dy) openContents();\n  }, { passive: true });\n  document.addEventListener('touchcancel', reset, { passive: true });\n}\n\nfunction installLibraryPane(document, window, navigation, selectPanel) {\n  const compact = window.matchMedia('(max-width:700px), (pointer:coarse) and (max-height:500px)');\n  const pane = navigation.querySelector('.contents-panel');\n  const button = navigation.querySelector('summary');\n  const closeButton = navigation.querySelector('[data-close-navigation]');\n  const downloads = navigation.querySelector('[data-download-scope]');\n  const downloadButton = document.querySelector('[data-open-reader-downloads]');\n  if (downloadButton) downloadButton.hidden = !downloads?.querySelector('a[download]');\n  const main = document.getElementById('source-document');\n  let opener = button;\n  let closeTimer;\n  function linger() {\n    window.clearTimeout(closeTimer);\n    navigation.setAttribute('data-library-near', '');\n    closeTimer = window.setTimeout(() => navigation.removeAttribute('data-library-near'), 3200);\n  }\n\n  function syncPane() {\n    const modal = navigation.open && compact.matches;\n    button?.setAttribute('aria-expanded', String(navigation.open));\n    button?.setAttribute('aria-label', navigation.open ? 'Close CARE the Librarian' : 'Open CARE the Librarian');\n    button?.setAttribute('title', navigation.open ? 'Close CARE the Librarian' : 'Contents, pages and reading tools');\n    if (main && main.inert !== modal) main.inert = modal;\n    if (modal) {\n      pane?.setAttribute('role', 'dialog');\n      pane?.setAttribute('aria-modal', 'true');\n    } else {\n      pane?.removeAttribute('role');\n      pane?.removeAttribute('aria-modal');\n    }\n  }\n  function closePane(restoreFocus) {\n    if (!navigation.open) return;\n    navigation.open = false;\n    syncPane();\n    if (restoreFocus) (opener?.isConnected ? opener : button)?.focus({ preventScroll: true });\n    if (!compact.matches) linger();\n  }\n  function openContents(control = button) {\n    opener = control;\n    selectPanel('contents');\n    navigation.open = true;\n    syncPane();\n    navigation.querySelector('[data-nav-tab=\"contents\"]')?.focus({ preventScroll: true });\n  }\n\n  closeButton?.addEventListener('click', () => closePane(true));\n  button?.addEventListener('click', event => {\n    event.preventDefault();\n    if (navigation.open) {\n      closePane(true);\n      return;\n    }\n    opener = button;\n    navigation.open = true;\n    syncPane();\n  });\n  navigation.addEventListener('toggle', () => {\n    syncPane();\n    if (navigation.open && compact.matches && !pane?.contains(document.activeElement)) {\n      navigation.querySelector('[data-nav-tab][aria-selected=\"true\"]')?.focus({ preventScroll: true });\n    }\n  });\n  compact.addEventListener('change', syncPane);\n  syncPane();\n  installContentsSwipe(document, window, compact, navigation, openContents);\n  function openDownloadTools(control = button) {\n    opener = control;\n    selectPanel('tools');\n    navigation.open = true;\n    syncPane();\n    focusTool(downloads?.querySelector('a[download]') || downloads);\n  }\n  function focusTool(target) {\n    if (!target) return;\n    target.focus({preventScroll:true});\n    for (let parent = target.parentElement; parent && pane?.contains(parent); parent = parent.parentElement) {\n      if (parent.clientHeight && parent.scrollHeight > parent.clientHeight\n          && ['auto','scroll'].includes(window.getComputedStyle(parent).overflowY)) {\n        parent.scrollTop += target.getBoundingClientRect().top - parent.getBoundingClientRect().top - 12;\n      }\n    }\n  }\n  function openDownloadHash() {\n    if (window.location.hash === '#download') openDownloadTools();\n  }\n  window.addEventListener('hashchange', openDownloadHash);\n  openDownloadHash();\n\n  document.addEventListener('click', event => {\n    const target = event.target.closest?.('a,button,summary');\n    if (target?.matches('[data-open-source-note]') && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) {\n      const note = document.getElementById(target.hash.slice(1));\n      if (note && navigation.contains(note)) {\n        event.preventDefault();\n        opener = target;\n        selectPanel('tools');\n        navigation.open = true;\n        for (let parent = note.parentElement; parent && navigation.contains(parent); parent = parent.parentElement) {\n          if (parent.tagName === 'DETAILS') parent.open = true;\n        }\n        syncPane();\n        focusTool(note);\n        return;\n      }\n    }\n    if (target?.matches('[data-open-reader-contents]') && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {\n      event.preventDefault();\n      openContents(target);\n      return;\n    }\n    if (target?.matches('[data-open-reader-downloads]')) {\n      openDownloadTools(target);\n      return;\n    }\n    if (!navigation.open) return;\n    if (compact.matches && navigation.contains(target) && target?.matches('[data-source-target],[data-reader-page-link]')) {\n      closePane(false);\n    } else if (!pane?.contains(event.target) && !button?.contains(event.target) &&\n        (compact.matches || document.getSelection()?.isCollapsed !== false)) {\n      closePane(compact.matches || Boolean(pane?.contains(document.activeElement)));\n    }\n  });\n  document.addEventListener('keydown', event => {\n    if (!navigation.open || event.defaultPrevented) return;\n    if (event.key === 'Escape') {\n      event.preventDefault();\n      closePane(true);\n    } else if (event.key === 'Tab' && compact.matches && pane) {\n      const candidates = pane.querySelectorAll('button,a[href],input,select,summary,[tabindex]');\n      const eligible = element => element.tabIndex >= 0 && !element.disabled\n        && !element.closest('[hidden],[inert]') && element.getClientRects().length > 0;\n      // Seek from each end so a page list only measures its first and last controls.\n      let first, last;\n      for (let i = 0; i \u003c candidates.length && !first; i += 1) {\n        if (eligible(candidates[i])) first = candidates[i];\n      }\n      for (let i = candidates.length - 1; i >= 0 && !last; i -= 1) {\n        if (eligible(candidates[i])) last = candidates[i];\n      }\n      if (first && last && (document.activeElement === (event.shiftKey ? first : last)\n          || !pane.contains(document.activeElement))) {\n        event.preventDefault();\n        (event.shiftKey ? last : first).focus();\n      }\n    }\n  });\n}\n\nexport function initialiseSourceReader(document, window) {\n  if (!document?.body || document.body.dataset.sourceReaderReady === 'true') return;\n  document.body.dataset.sourceReaderReady = 'true';\n  const body = document.body;\n  const navigation = document.getElementById('reader-navigation');\n  const font = document.getElementById('text-size');\n  const fontOutput = document.getElementById('text-size-value');\n  const passages = document.getElementById('passage-toggle');\n  const aq = document.getElementById('aq-toggle');\n  const fromLibrary = libraryReturnContext(window.location.search);\n  const pinnedOriginal = new URLSearchParams(window.location.search).get('language') === 'original';\n  if (fromLibrary || pinnedOriginal) {\n    // Carry the entry context through source navigation, including local review files.\n    const readerLinks = document.querySelectorAll('.source-section-title a,.source-flow-marker,.document-contents-list a,.section-nav a,.contents-link,.page-thumbnail');\n    for (const link of readerLinks) {\n      const href = link.getAttribute('href');\n      if (!href || href.startsWith('#')) continue;\n      const destination = resolveLanguageTarget(href, window.location.href, fromLibrary);\n      if (destination) {\n        const address = new URL(destination);\n        if (pinnedOriginal) address.searchParams.set('language','original');\n        link.href = address.href;\n      }\n    }\n  }\n  const readPreferences = () => {\n    try {\n      const value = JSON.parse(window.localStorage.getItem(PREFERENCE_KEY) || '{}');\n      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};\n    } catch { return {}; }\n  };\n  const preferences = readPreferences();\n  const savePreferences = () => {\n    try {\n      window.localStorage.setItem(PREFERENCE_KEY, JSON.stringify({\n        textSize: Number(font?.value || 19), passages: Boolean(passages?.checked), aq: Boolean(aq?.checked),\n      }));\n    } catch { /* Reading remains available when storage is disabled. */ }\n  };\n  if (font && Number.isFinite(preferences.textSize)) font.value = String(Math.max(18, Math.min(27, preferences.textSize)));\n  if (passages && typeof preferences.passages === 'boolean') passages.checked = preferences.passages;\n  if (aq && typeof preferences.aq === 'boolean') aq.checked = preferences.aq;\n\n  // The native Reader's standard 1.19rem is 19.04 logical pixels.\n  const textSize = () => {\n    const step = Math.max(18, Math.min(27, Number(font?.value) || 19));\n    return step === 19 ? 19.04 : step;\n  };\n  let currentTextSize = textSize();\n  body.style.setProperty('--reader-text-size', `${currentTextSize}px`);\n  const sourceDocument = document.getElementById('source-document');\n  if (sourceDocument && !sourceDocument.careSourcePosition) {\n    sourceDocument.careSourcePosition = () => {\n      const line = Math.min(100, window.innerHeight * .18);\n      for (const passage of sourceDocument.querySelectorAll('.source-passage,.source-section-title')) {\n        const rect = passage.getBoundingClientRect();\n        if (rect.height && rect.bottom > line && rect.top \u003c window.innerHeight) {\n          return {sourceId:passage.closest('[data-source-id]')?.dataset.sourceId,\n            passageId:passage.dataset.passageId || '', paneRow:passage.dataset.paneRow};\n        }\n      }\n      return null;\n    };\n  }\n  for (const back of document.querySelectorAll('.open-care-action,[data-reader-back]')) {\n    // The installed offline reader's blob URL has no relative base. Its host\n    // wires both links directly to the originating native pane.\n    let original;\n    try { original = new URL(back.href, document.baseURI); } catch { continue; }\n    const update = () => {\n      if (back.hasAttribute('data-clean-source-back')) return;\n      const address = new URL(original);\n      const params = new URLSearchParams(address.hash.slice(1));\n      if (!params.has('book')) return;\n      const edition = document.getElementById('reader-language')?.selectedOptions?.[0];\n      if (edition?.lang) {\n        params.set('edition',edition.hasAttribute('data-original') ? 'original' : edition.lang);\n        address.hash = params.toString();\n      }\n      const position = sourceDocument?.careSourcePosition?.();\n      if (position?.sourceId) {\n        params.set('source', position.sourceId);\n        if (position.passageId) params.set('focus', position.passageId);\n        else params.delete('focus');\n        address.hash = params.toString();\n      }\n      back.href = address.href;\n    };\n    for (const event of ['focus','pointerdown','contextmenu','click','auxclick']) back.addEventListener(event, update);\n  }\n  let { hosts, sections } = readerSourceElements(document);\n  const activeHosts = new Set();\n  const measured = new WeakMap();\n  const overlays = new WeakMap();\n  let frame = 0;\n  let geometryRevision = 0;\n  const schedule = () => {\n    if (!frame) frame = window.requestAnimationFrame(update);\n  };\n  const applyPreferences = () => {\n    const size = textSize();\n    const fontChanged = size !== currentTextSize;\n    currentTextSize = size;\n    body.style.setProperty('--reader-text-size', `${size}px`);\n    if (fontOutput) fontOutput.textContent = `${Math.round(size)} px`;\n    body.dataset.passages = String(Boolean(passages?.checked));\n    body.dataset.aq = String(Boolean(aq?.checked));\n    geometryRevision += 1;\n    schedule();\n    if (fontChanged) document.dispatchEvent(new window.CustomEvent('care-source-reader-font-change', { detail: { textSize: size } }));\n  };\n  for (const control of [font, passages, aq]) control?.addEventListener('input', () => {\n    applyPreferences();\n    savePreferences();\n  });\n  applyPreferences();\n\n  const contentsSearch = document.getElementById('contents-search');\n  const contentsEmpty = navigation?.querySelector('[data-contents-empty]');\n  let searchableHeadings = [];\n  const searchQuery = () => (contentsSearch?.value || '').normalize('NFC').toLowerCase().trim();\n  const filterContents = () => {\n    const query = searchQuery();\n    let matches = 0;\n    for (const { element, title } of searchableHeadings) {\n      element.hidden = !title.includes(query);\n      if (!element.hidden && !element.closest('[data-nav-panel]')?.hidden) matches += 1;\n    }\n    if (contentsEmpty) contentsEmpty.hidden = !query || matches > 0 || body.dataset.readerTab === 'tools';\n    if (!query) searchableHeadings = [];\n  };\n  const refreshSearchableHeadings = () => {\n    if (navigation && searchQuery()) {\n      searchableHeadings = [...navigation.querySelectorAll('.contents-row[data-source-title],.page-thumbnail[data-source-title]')]\n        .map(element => ({ element, title: element.dataset.sourceTitle.normalize('NFC').toLowerCase() }));\n    }\n    filterContents();\n  };\n  contentsSearch?.addEventListener('input', refreshSearchableHeadings);\n  navigation?.addEventListener('toggle', () => { if (navigation.open) refreshSearchableHeadings(); });\n  refreshSearchableHeadings();\n  const tabs = [...document.querySelectorAll('[data-nav-tab]')];\n  const selectTab = selected => {\n    body.dataset.readerTab = selected.dataset.navTab;\n    const settings = selected.dataset.navTab === 'tools';\n    const searchLabel = contentsSearch?.closest('label');\n    if (searchLabel) {\n      searchLabel.hidden = settings;\n      const prompt = selected.dataset.navTab === 'pages' ? 'Find a page' : 'Find a section';\n      contentsSearch.placeholder = prompt;\n      const name = searchLabel.querySelector('.sr-only');\n      if (name) name.textContent = prompt;\n    }\n    for (const tab of tabs) {\n      const current = tab === selected;\n      tab.setAttribute('role', 'tab');\n      if (!tab.id) tab.id = `reader-tab-${tab.dataset.navTab}`;\n      tab.setAttribute('aria-controls', `reader-panel-${tab.dataset.navTab}`);\n      tab.setAttribute('aria-selected', String(current));\n      tab.tabIndex = current ? 0 : -1;\n    }\n    for (const panel of document.querySelectorAll('[data-nav-panel]')) {\n      panel.hidden = panel.dataset.navPanel !== selected.dataset.navTab;\n      panel.setAttribute('role', 'tabpanel');\n      panel.id = `reader-panel-${panel.dataset.navPanel}`;\n      panel.setAttribute('aria-labelledby', `reader-tab-${panel.dataset.navPanel}`);\n    }\n    filterContents();\n  };\n  tabs[0]?.parentElement?.setAttribute('role', 'tablist');\n  for (const [index, tab] of tabs.entries()) {\n    tab.addEventListener('click', () => selectTab(tab));\n    tab.addEventListener('keydown', event => {\n      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1\n        : ['ArrowRight', 'ArrowDown'].includes(event.key) ? (index + 1) % tabs.length\n          : ['ArrowLeft', 'ArrowUp'].includes(event.key) ? (index + tabs.length - 1) % tabs.length : null;\n      if (next === null) return;\n      event.preventDefault();\n      selectTab(tabs[next]);\n      tabs[next].focus();\n    });\n  }\n  if (tabs.length) selectTab(tabs.find(tab => tab.getAttribute('aria-selected') === 'true') || tabs[0]);\n  if (navigation) installLibraryPane(document, window, navigation, name => {\n    const selected = tabs.find(tab => tab.dataset.navTab === name);\n    if (selected) selectTab(selected);\n  });\n  initialisePagedReader(document, window);\n  document.getElementById('reader-language')?.addEventListener('change', event => {\n    const destination = resolveLanguageTarget(event.target.value, window.location.href, fromLibrary);\n    if (!destination) return;\n    const address = new URL(destination);\n    const option = event.target.selectedOptions[0];\n    if (option?.hasAttribute('data-pane-edition')) { window.location.href = address.href; return; }\n    if (option?.hasAttribute('data-original')) address.searchParams.set('language','original');\n    const position = sourceDocument?.careSourcePosition?.();\n    if (position?.sourceId) address.hash = 'source-' + encodeURIComponent(position.sourceId);\n    window.location.href = address.href;\n  });\n\n  const sectionVisibility = new Map();\n  let links = [];\n  const refreshSourceLinks = () => {\n    links = [...document.querySelectorAll(body.dataset.paginated === 'true'\n      ? '.contents-link[data-source-target]' : '.contents-link[data-source-target],.page-thumbnail[data-source-target]')];\n  };\n  refreshSourceLinks();\n  let activeSource = null;\n  const selectSource = sourceId => {\n    if (!sourceId || activeSource === sourceId) return;\n    activeSource = sourceId;\n    for (const link of links) {\n      const current = link.dataset.sourceTarget === sourceId || link.dataset.sourceTarget === `source-${sourceId}`;\n      if (current) link.setAttribute('aria-current', 'location');\n      else link.removeAttribute('aria-current');\n    }\n  };\n  let sectionObserver = null;\n  const observeSections = () => {\n    if (!window.IntersectionObserver) return;\n    sectionObserver?.disconnect();\n    sectionVisibility.clear();\n    const observer = new window.IntersectionObserver(entries => {\n      if (sectionObserver !== observer) return;\n      for (const entry of entries) {\n        if (entry.isIntersecting) sectionVisibility.set(entry.target, entry.boundingClientRect.top);\n        else sectionVisibility.delete(entry.target);\n      }\n      // Only currently visible sections are measured, never all book sections on scroll.\n      const visible = [...sectionVisibility.keys()].map(section => ({ section, top: section.getBoundingClientRect().top }));\n      visible.sort((a, b) => Math.abs(a.top - window.innerHeight * 0.2) - Math.abs(b.top - window.innerHeight * 0.2));\n      if (visible[0]) selectSource(visible[0].section.dataset.sourceId);\n    }, { rootMargin: `-${window.innerHeight * 0.1}px 0px -${window.innerHeight * 0.55}px 0px`, threshold: 0 });\n    sectionObserver = observer;\n    sections.forEach(section => observer.observe(section));\n  };\n  observeSections();\n  selectSource(sections[0]?.dataset.sourceId);\n\n  const resizeObserver = window.ResizeObserver ? new window.ResizeObserver(entries => {\n    for (const entry of entries) measured.delete(entry.target);\n    schedule();\n  }) : null;\n  let hostObserver = null;\n  const observeHosts = () => {\n    hostObserver?.disconnect();\n    hostObserver = null;\n    for (const host of activeHosts) resizeObserver?.unobserve(host);\n    activeHosts.clear();\n    if (!aq?.checked) return;\n    if (!window.IntersectionObserver) {\n      hosts.forEach(host => activeHosts.add(host));\n      return;\n    }\n    const observer = new window.IntersectionObserver(entries => {\n      if (hostObserver !== observer) return;\n      for (const entry of entries) {\n        if (entry.isIntersecting) {\n          activeHosts.add(entry.target);\n          resizeObserver?.observe(entry.target);\n        } else {\n          activeHosts.delete(entry.target);\n          resizeObserver?.unobserve(entry.target);\n          overlays.get(entry.target)?.replaceChildren();\n          measured.delete(entry.target);\n        }\n      }\n      schedule();\n    }, { rootMargin: `${window.innerHeight}px 0px`, threshold: 0 });\n    hostObserver = observer;\n    hosts.forEach(host => observer.observe(host));\n  };\n  observeHosts();\n  aq?.addEventListener('input', observeHosts);\n\n  document.addEventListener('care-source-scale-changed', () => {\n    geometryRevision += 1;\n    schedule();\n  });\n  const observeNewPages = event => {\n    const batch = event.detail;\n    if (batch && !batch.replacing) {\n      for (const slot of batch.added) {\n        for (const section of slot.querySelectorAll('.source-section[data-source-id]')) {\n          sections.push(section);\n          sectionObserver?.observe(section);\n        }\n        for (const host of slot.querySelectorAll('.source-text')) {\n          hosts.push(host);\n          if (hostObserver) hostObserver.observe(host);\n          else if (aq?.checked) activeHosts.add(host);\n        }\n      }\n      if (searchQuery()) refreshSearchableHeadings();\n      return;\n    }\n    geometryRevision += 1;\n    ({ hosts, sections } = readerSourceElements(document));\n    refreshSearchableHeadings();\n    refreshSourceLinks();\n    const previousSource = activeSource;\n    activeSource = null;\n    observeSections();\n    observeHosts();\n    selectSource(previousSource || sections[0]?.dataset.sourceId);\n    schedule();\n  };\n  document.addEventListener('care-source-pages-added', observeNewPages);\n  document.addEventListener('care-source-pages-changed', observeNewPages);\n\n  function measureHost(host, viewport) {\n    const hostRect = host.getBoundingClientRect();\n    if (hostRect.bottom \u003c viewport.top || hostRect.top > viewport.bottom) return;\n    const prior = measured.get(host);\n    const documentTop = window.scrollY + viewport.top;\n    const documentBottom = window.scrollY + viewport.bottom;\n    const buffer = window.innerHeight * 0.5;\n    if (prior && prior.revision === geometryRevision && prior.width === hostRect.width\n        && prior.top \u003c= documentTop + buffer && prior.bottom >= documentBottom - buffer) return;\n    let overlay = overlays.get(host);\n    if (!overlay) {\n      overlay = document.createElement('div');\n      overlay.className = 'aq-overlay';\n      overlay.setAttribute('aria-hidden', 'true');\n      host.append(overlay);\n      overlays.set(host, overlay);\n    }\n    const parentBounds = new Map();\n    const parentVisibility = new Map();\n    const filter = {\n      acceptNode(node) {\n        const parent = node.parentElement;\n        if (!parent || parent.closest(META_SELECTOR)) return 2;\n        let visible = parentVisibility.get(parent);\n        if (visible === undefined) {\n          const style = window.getComputedStyle(parent);\n          visible = style.display !== 'none' && style.visibility !== 'hidden' && !parent.closest('[hidden]');\n          parentVisibility.set(parent, visible);\n        }\n        if (!visible) return 2;\n        let rect = parentBounds.get(parent);\n        if (!rect) { rect = parent.getBoundingClientRect(); parentBounds.set(parent, rect); }\n        return rect.bottom >= viewport.top && rect.top \u003c= viewport.bottom ? 1 : 2;\n      },\n    };\n    const fragments = [];\n    for (const root of visibleTextRoots(host, viewport, overlay)) {\n      const walker = document.createTreeWalker(root, 4, filter);\n      for (let node = walker.nextNode(); node; node = walker.nextNode()) {\n        fragments.push(...measureTextNode(node, viewport, parentBounds.get(node.parentElement)));\n      }\n    }\n    const rows = [];\n    for (const fragment of fragments.sort((a, b) => a.top - b.top)) {\n      let row = rows.at(-1);\n      if (!row || Math.abs(row.top - fragment.top) > Math.max(1, Math.min(row.height, fragment.height) * 0.4)) {\n        row = { top: fragment.top, height: fragment.height, value: null };\n        rows.push(row);\n      }\n      const value = calculateAq(fragment.text);\n      if (value !== null) row.value = (row.value ?? 0) + value;\n    }\n    const labels = document.createDocumentFragment();\n    const border = Number.parseFloat(window.getComputedStyle(host).borderTopWidth) || 0;\n    for (const row of rows) {\n      const box = logicalAqLineBox(row, hostRect, host.offsetWidth, host.scrollTop, border);\n      const label = document.createElement('span');\n      label.className = 'aq-line';\n      label.textContent = row.value === null ? '\u2014' : `AQ ${row.value}`;\n      label.style.top = `${box.top}px`;\n      label.style.height = `${box.height}px`;\n      label.style.lineHeight = `${box.height}px`;\n      labels.append(label);\n    }\n    overlay.replaceChildren(labels);\n    measured.set(host, { top: documentTop, bottom: documentBottom, width: hostRect.width, revision: geometryRevision });\n  }\n\n  function update() {\n    frame = 0;\n    if (body.dataset.paginated !== 'true' && document.getElementById('source-document')?.dataset.pagesReady !== 'reading') {\n      const scrollable = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);\n      const progress = scrollable ? Math.max(0, Math.min(100, window.scrollY / scrollable * 100)) : 100;\n      document.querySelectorAll('.progress-fill').forEach(element => { element.style.width = `${progress}%`; });\n      document.querySelectorAll('[data-reading-progress]').forEach(element => { element.textContent = `${Math.round(progress)}%`; });\n    }\n    if (!aq?.checked) return;\n    const viewport = { top: -window.innerHeight, bottom: window.innerHeight * 2 };\n    for (const host of activeHosts) measureHost(host, viewport);\n  }\n  window.addEventListener('scroll', schedule, { passive: true });\n  let observerHeight = window.innerHeight, observerTimer, resizeFrame = 0;\n  window.addEventListener('resize', () => {\n    // IntersectionObserver follows width and transforms. Only its pixel\n    // margins need updating after a resize that changed viewport height.\n    window.clearTimeout(observerTimer);\n    if (observerHeight !== window.innerHeight) {\n      observerTimer = window.setTimeout(() => {\n        observerHeight = window.innerHeight;\n        observeSections();\n        if (aq?.checked) observeHosts();\n      }, 120);\n    }\n    if (resizeFrame) return;\n    resizeFrame = window.requestAnimationFrame(() => {\n      resizeFrame = 0;\n      geometryRevision += 1;\n      schedule();\n    });\n  }, { passive: true });\n  document.fonts?.ready?.then(() => { geometryRevision += 1; schedule(); });\n  schedule();\n}\n\nif (typeof document !== 'undefined' && typeof window !== 'undefined') initialiseSourceReader(document, window);\n\u003c/script>\u003c/body>\u003c/html>\n";
+const cleanSourceShell="\u003c!doctype html>\u003chtml lang=\"und\">\u003chead>\u003cmeta charset=\"utf-8\">\u003cmeta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\u003cmeta name=\"care-source-page\" content=\"original\">\u003ctitle>Source section \u00b7 Source pane | CARE Library\u003c/title>\u003cmeta name=\"description\" content=\"Read Source section in Source pane by . Download the complete und edition in plain text.\">\u003clink rel=\"canonical\" href=\"/pane/001-source-section/\">\u003cmeta name=\"robots\" content=\"index,follow\">\u003clink rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\u003cmeta property=\"og:type\" content=\"book\">\u003cmeta property=\"og:title\" content=\"Source section \u00b7 Source pane | CARE Library\">\u003cmeta property=\"og:description\" content=\"Read Source section in Source pane by . Download the complete und edition in plain text.\">\u003cmeta property=\"og:url\" content=\"/pane/001-source-section/\">\u003clink rel=\"alternate\" type=\"text/plain\" href=\"#download\">\u003cscript type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Chapter\",\"@id\":\"/pane/001-source-section/#source\",\"name\":\"Source section\",\"url\":\"/pane/001-source-section/\",\"identifier\":\"pane\",\"position\":1,\"inLanguage\":\"und\",\"isPartOf\":{\"@type\":\"Book\",\"@id\":\"/pane#book\",\"name\":\"Source pane\",\"url\":\"/pane\",\"author\":{\"@type\":\"Person\",\"name\":\"\"}}}\u003c/script>\u003cstyle>/* Studio manuscript surface */\n/* Mix tiny light and dark flecks directly into the surface. Shadow tones need\n   more dark opacity than light opacity for the grain to stay neutral. */\n.studio, .reader-studio-layout, .source-reader, .studio-picker-panel[data-picker-mode=\"studio\"] {\n  --writing-material-grain: url(\"data:image/svg+xml,\\\n%3Csvg xmlns='http://www.w3.org/2000/svg' width='192' height='192'%3E\\\n%3Cfilter id='grain' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E\\\n%3CfeTurbulence type='fractalNoise' baseFrequency='.91' numOctaves='1' seed='31' stitchTiles='stitch' result='noise'/%3E\\\n%3CfeColorMatrix in='noise' values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -.30 0 0 0 .15' result='shadow'/%3E\\\n%3CfeColorMatrix in='noise' values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  .038 0 0 0 -.019' result='light'/%3E\\\n%3CfeMerge%3E%3CfeMergeNode in='shadow'/%3E%3CfeMergeNode in='light'/%3E%3C/feMerge%3E\\\n%3CfeGaussianBlur stdDeviation='.28'/%3E\\\n%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23grain)'/%3E%3C/svg%3E\");\n  --writing-material-sheet-edge:\n    inset 0 1px 0 #d4e5e21b,\n    inset 0 -1px 0 #070c104a;\n  --writing-material-sheet-lift:\n    0 2px 3px #070a0e73,\n    0 1.05rem 2.6rem #05080b4d;\n  --writing-material-sheet-shadow: var(--writing-material-sheet-edge), var(--writing-material-sheet-lift);\n  --companion-control-finish: linear-gradient(165deg, #f0f4e40c, #f0f4e400 55%, #07100c18);\n  --companion-raised-edge: inset 0 1px #f1f4df2e, inset 0 -1px #080e135c, 0 1px 2px #060b0e55;\n  --companion-inset-edge: inset 0 1px 3px #080d1180, 0 1px #d4e5dc17;\n}\n\n/* The Studio manuscript and standalone source books paint from the same sheet. */\n.reader-studio-layout, .source-reader {\n  --ground: #131e1a;\n  --paper: #26302b;\n  --paper-ink: #efeee7;\n  --paper-rule: #bbd2c140;\n  --manuscript-finish: var(--writing-material-grain, none) 0 0 / 144px 144px var(--paper);\n}\n.source-reader {\n  --rule: #91b5a333;\n  --muted: #a8b9ab;\n  --serif: \"Iowan Old Style\", \"Palatino Linotype\", Palatino, Georgia, serif;\n  --sans: -apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif;\n  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;\n}\n.reader-studio-layout, body.source-reader::before {\n  background:\n    var(--writing-material-grain, none),\n    radial-gradient(ellipse at 16% -22%, #9bbdb11e, #9bbdb117 26%, #9bbdb10a 54%, #9bbdb103 74%, #9bbdb100 96%),\n    radial-gradient(ellipse at 101% 42%, #b6a6c617, #b6a6c611 25%, #b6a6c608 52%, #b6a6c602 72%, #b6a6c600 94%),\n    var(--ground);\n}\n.reader-studio-layout .reader-physical-pages .writing-a4-sheet,\n.source-reader :where(.reading-page, .reader-paper) {\n  border: 1px solid var(--rule);\n  border-radius: .22rem;\n  background: var(--manuscript-finish);\n  box-shadow: var(--writing-material-sheet-shadow);\n}\n.reader-studio-layout .reader-physical-pages .writing-a4-sheet,\n.source-reader :where(.reading-page .page-content) {\n  padding: calc(210mm * .08) calc(210mm * .10);\n}\n/* End studio manuscript surface */\n\n/* Reader controls and document flow for a standalone book. */\n:root {\n  color-scheme: dark;\n  --reader-line: #405247;\n  --reader-jade: #aac8b9;\n  --reader-jade-dark: #182923;\n  --reader-panel: #192820;\n  --reader-nav-width: clamp(19rem, 30vw, 25rem);\n  --reader-page-gutter: max(clamp(8px, 2.6vw, 36px), env(safe-area-inset-left), env(safe-area-inset-right));\n  --reader-page-top: calc(clamp(44px, 5vw, 55px) + env(safe-area-inset-top));\n  --reader-pane-gap: max(clamp(9px, 1.5vw, 16px), env(safe-area-inset-right));\n  --reader-pane-bottom: max(clamp(9px, 1.4vw, 15px), env(safe-area-inset-bottom));\n  --reader-line-height: 1.58;\n}\n\n* { box-sizing: border-box; }\nhtml { scroll-behavior: auto; scroll-padding-top: var(--reader-page-top); }\nbody.source-reader {\n  --reader-measure: 210mm;\n  --reader-sheet-height: 297mm;\n  --reader-canvas: var(--ground);\n  --reader-paper: var(--paper);\n  --reader-ink: var(--paper-ink);\n  --reader-muted: var(--muted);\n  --reader-faint: var(--muted);\n  --reader-rule: var(--rule);\n  --reader-ui-font: var(--sans);\n  --reader-serif: var(--serif);\n  --edition-display: Baskerville, \"Iowan Old Style\", Georgia, serif;\n  margin: 0;\n  isolation: isolate;\n  min-height: 100vh;\n  min-height: 100dvh;\n  background: var(--reader-canvas);\n  color: var(--reader-ink);\n  font: var(--reader-text-size, 1.19rem)/var(--reader-line-height) var(--serif);\n  text-rendering: optimizeLegibility;\n}\nbody.source-reader::before {\n  content: \"\";\n  position: fixed;\n  inset: 0;\n  z-index: -1;\n  pointer-events: none;\n}\nbody[data-reader-theme=\"blue\"] {\n  --ground: color-mix(in srgb, var(--care-source-pane-ground, #111219) 97%, var(--care-source-pane-ink, #ebe9e0));\n  --paper: color-mix(in srgb, var(--care-source-pane-paper, #11151b) 93%, var(--care-source-pane-ink, #ebe9e0));\n  --paper-ink: var(--care-source-pane-ink, #ebe9e0);\n  --reader-panel: #1c2732;\n  --reader-line: #435461;\n  --muted: #b0bdc5;\n  --reader-faint: #a5b3bd;\n  --rule: #bdcbd841;\n  --paper-rule: #bdcbd841;\n  --reader-jade: #bfcedf;\n}\nbody[data-reader-theme=\"paper\"] {\n  --ground: #53575a;\n  --paper: #f6f3eb;\n  --paper-ink: #232622;\n  --muted: #555e58;\n  --reader-faint: #59635e;\n  --rule: #79817b55;\n  --paper-rule: #79817b55;\n}\n.source-reader ::selection { background: #799e8c70; color: #fffdf6; }\n.source-reader a { color: inherit; text-decoration-color: #81998c80; text-underline-offset: .22em; }\n.source-reader a:hover { color: #c2dbcc; text-decoration-color: currentColor; }\n.source-reader[data-reader-theme=\"paper\"] :is(.reading-page, .reader-paper) a:hover { color: #334839; }\n.source-reader :is(button, input, select, summary, a) { -webkit-tap-highlight-color: transparent; }\n.source-reader :is(a, button, input, select, summary, [tabindex]):focus-visible {\n  outline: 2px solid #c1e0d0;\n  outline-offset: 4px;\n}\n.source-reader[data-reader-theme=\"paper\"] :is(.reading-page, .reader-paper) a:focus-visible { outline-color: #456454; }\n.source-reader button, .source-reader select { font: inherit; }\n.source-reader button { cursor: pointer; }\n.source-reader [hidden] { display: none !important; }\n.source-reader .sr-only {\n  position: absolute !important;\n  width: 1px;\n  height: 1px;\n  margin: -1px;\n  padding: 0;\n  overflow: hidden;\n  clip: rect(0, 0, 0, 0);\n  clip-path: inset(50%);\n  border: 0;\n  white-space: nowrap;\n}\n.source-reader summary { cursor: pointer; list-style: none; }\n.source-reader summary::-webkit-details-marker { display: none; }\n.source-reader button svg, .source-reader summary svg { display: block; flex-shrink: 0; }\n.source-reader .skip {\n  position: fixed;\n  z-index: 100;\n  top: -100px;\n  left: 24px;\n  padding: 8px 14px;\n  border: 1px solid var(--reader-jade);\n  border-radius: 5px;\n  background: var(--reader-panel);\n  font: 13px/1.5 var(--reader-ui-font);\n}\n.source-reader .skip:focus { top: 20px; }\n.reader-masthead {\n  position: fixed;\n  z-index: 4;\n  inset: 0 0 auto;\n  display: grid;\n  grid-template-columns: minmax(7rem, 1fr) minmax(0, 3fr) minmax(7rem, 1fr);\n  align-items: center;\n  min-height: 43px;\n  padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));\n  color: #e6e9e5;\n  font: 12px/1.4 var(--reader-ui-font);\n  pointer-events: none;\n}\n.reader-masthead::before {\n  content: \"\";\n  position: absolute;\n  z-index: -1;\n  inset: 0;\n  background: #202624f2;\n  border-bottom: 1px solid #d4ddd51c;\n}\n.source-reader:not([data-reader-masthead-pending]) .reader-book-identity,\n.source-reader:not([data-reader-masthead-pending]) .reader-masthead::before {\n  animation: reader-masthead-fade .45s ease-out 1.8s forwards;\n}\n@keyframes reader-masthead-fade { to { opacity: 0; } }\n.source-reader .reader-back-link {\n  justify-self: start;\n  padding: .34rem .55rem;\n  border: 1px solid #d3e2d52e;\n  border-radius: .45rem;\n  background: #252e2be8;\n  color: #dce7e0;\n  text-decoration: none;\n  pointer-events: auto;\n}\n.source-reader .reader-back-link::before { content: '\u2039'; margin-inline-end: .35em; }\n.source-reader .reader-back-link:is(:hover, :focus-visible) { color: #fff; }\n.reader-book-identity { display: grid; min-width: 0; text-align: center; }\n.reader-book-identity > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n[data-reader-title] { font-weight: 600; }\n[data-reader-edition] { color: #aebdb5; font-size: 10px; }\n.reader-page-controls {\n  position: fixed;\n  z-index: 4;\n  bottom: var(--reader-pane-bottom);\n  left: 50%;\n  transform: translateX(-50%);\n  display: flex;\n  align-items: center;\n  gap: 2px;\n  padding: 3px;\n  border: 1px solid #aebcb447;\n  border-radius: 9px;\n  background: #222a27f5;\n  box-shadow: 0 5px 18px #080c0b72;\n  color: #e6e9e5;\n  font: 12px/1 var(--reader-ui-font);\n  font-variant-numeric: tabular-nums;\n}\n.reader-page-controls button, .reader-page-controls select, .reader-page-controls input {\n  box-sizing: border-box;\n  min-width: 28px;\n  height: 29px;\n  padding: 0 5px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n}\n.reader-page-controls button:enabled:is(:hover,:focus-visible), .reader-page-controls select:is(:hover,:focus-visible) { background: #dcebe31a; }\n.reader-page-controls button:disabled { opacity: .32; cursor: default; }\n.reader-page-controls select { color-scheme: dark; }\n.reader-page-controls [data-reader-step], #reader-zoom-out, #reader-zoom-in { font-size: 17px; }\n.reader-page-count { display: flex; align-items: center; gap: 4px; white-space: nowrap; padding-inline: 2px; }\n.reader-page-count input { width: 3.8ch; min-width: 0; padding: 0 2px; text-align: center; background: #060e0b5c; }\n[data-reader-page-count] { color: #abb9b1; }\n.reader-dock-zoom { display: flex; align-items: center; gap: 2px; padding-inline-start: 4px; border-inline-start: 1px solid #aebcb435; }\n#reader-zoom-value { min-width: 42px; }\n.reader-page-controls [data-open-reader-downloads] { display: grid; place-items: center; }\n.reader-page-controls [data-open-reader-downloads] svg { inline-size: 16px; block-size: 16px; }\n\n.reader-document {\n  width: min(970px, calc(100% - 2 * var(--reader-page-gutter)));\n  position: relative;\n  margin: var(--reader-page-top) auto 4.5rem;\n  font-kerning: normal;\n  font-variant-ligatures: common-ligatures contextual;\n}\n.reader-paper {\n  width: min(100%, var(--reader-measure));\n  min-height: min(100dvh, var(--reader-sheet-height));\n  margin: 0 auto;\n  padding: min(8%, calc(var(--reader-measure) * .08)) min(10%, calc(var(--reader-measure) * .10));\n}\n.document-title {\n  display: grid;\n  justify-items: center;\n  align-content: center;\n  margin: 0 auto 4rem;\n  text-align: center;\n}\n.book-title { overflow-wrap: anywhere; }\n.source-section {\n  position: relative;\n  max-width: 66ch;\n  margin: 0 auto;\n  padding: 0;\n  scroll-margin-top: 42px;\n}\n.source-section + .source-section { margin-top: 76px; padding-top: 55px; border-top: 1px solid #a5b3b218; }\n.source-section-title a { text-decoration: none; }\n.source-section-title a:hover { text-decoration: underline; }\n.source-text {\n  position: relative;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  tab-size: 4;\n  orphans: 3;\n  widows: 3;\n}\n.source-text p { margin: 0; }\n.source-passage { position: relative; }\n.source-figure { margin: .7em auto 1em; text-align: center; }\n.source-text .source-figure img {\n  display: block;\n  margin-inline: auto;\n  max-width: 100%;\n  max-height: calc(var(--reader-sheet-height, 297mm) * .65);\n  height: auto;\n  object-fit: contain;\n}\n.source-inline-figure img {\n  display: inline-block;\n  width: auto;\n  height: auto;\n  max-inline-size: 2.5em;\n  max-block-size: 3em;\n  vertical-align: middle;\n}\n.source-locator { height: 0; margin: 0; }\n.source-notes details { margin: .5em 0 .5em .4em; }\n.source-notes ul { padding-inline-start: 1.4em; }\n.source-subheading {\n  margin: 1.5em 0 .5em;\n  font: 400 1.18em/1.25 var(--edition-display);\n  text-wrap: balance;\n  break-after: avoid;\n}\n:is(h1, h2).source-subheading { margin-block-start: 1.65em; font-size: 1.45em; }\nh3.source-subheading { font-size: 1.27em; }\n:is(h5, h6).source-subheading { font-size: 1.03em; font-style: italic; }\n.source-passage:first-child .source-subheading:first-child { margin-block-start: 0; }\n.source-text [id] { scroll-margin-top: 42px; }\n.source-text [data-passage-id] { position: relative; }\n.source-text :target { background: #a6cbb921; outline: 4px solid #a6cbb921; border-radius: 2px; }\n.source-text :is(img, video, svg) { max-width: 100%; height: auto; }\n.source-text :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; }\n.source-text table { max-width: 100%; border-collapse: collapse; font-size: .85em; }\n.source-text th, .source-text td { padding: .4em .6em; border: 1px solid var(--reader-line); overflow-wrap: anywhere; }\n.source-reader .unavailable { color: var(--reader-muted); font: 14px/1.8 var(--reader-ui-font); }\n\n/* These labels float in the document margins; toggles never move the text. */\n.source-reader .passage-marker {\n  position: absolute;\n  display: block;\n  top: 0;\n  right: calc(100% + 20px);\n  width: 36px;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: #95b2a5;\n  font: 500 .68rem/calc(var(--reader-text-size, 1.19rem) * var(--reader-line-height)) var(--edition-display);\n  font-variant-numeric: lining-nums tabular-nums;\n  text-align: right;\n  text-decoration: none;\n  white-space: nowrap;\n  user-select: none;\n  opacity: 0;\n  visibility: hidden;\n  pointer-events: none;\n}\n.passage-marker::before { content: attr(data-passage-number); }\nbody[data-passages=\"true\"] .passage-marker { opacity: .68; visibility: visible; pointer-events: auto; }\nbody[data-reader-theme=\"paper\"] .passage-marker { color: #4e6c5e; }\nbody[data-passages=\"true\"] [data-reader-passage-selected] {\n  background: color-mix(in srgb, var(--reader-jade) 17%, transparent);\n  box-shadow: -.12rem 0 color-mix(in srgb, var(--reader-jade) 65%, transparent);\n  border-radius: .18rem;\n}\n.source-reader .passage-marker[data-reader-passage]:is(:hover, [aria-pressed=\"true\"]) {\n  color: var(--reader-ink);\n  opacity: 1;\n}\n.aq-overlay {\n  position: absolute;\n  inset: 0 auto 0 calc(100% + 20px);\n  width: 38px;\n  color: #8faaa4;\n  font: 9px/1.5 ui-monospace, \"SFMono-Regular\", Menlo, monospace;\n  pointer-events: none;\n  user-select: none;\n  visibility: hidden;\n}\nbody[data-aq=\"true\"] .aq-overlay { visibility: visible; }\n.aq-line { position: absolute; right: 0; padding-left: 8px; border-left: 1px solid #aac8b92b; white-space: nowrap; }\n\n\n/* The native book measures the text on A4 first, then scales the sheet as a unit. */\n.reader-document:is([data-pages-ready=\"opening\"], [data-pages-ready=\"pending\"]) > [data-reader-source-flow] { display: none; }\n.reading-pages {\n  --reader-stack-width: max(100%, var(--slot-width, 0px));\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: clamp(10px, calc(24px * var(--page-scale, 1)), 30px);\n  width: var(--reader-stack-width);\n  margin-inline-start: max(calc((100% - var(--reader-stack-width)) / 2),\n    calc((100% - 100vw) / 2 + var(--reader-page-gutter)));\n  overflow-anchor: none;\n}\n.page-slot {\n  position: relative;\n  flex: none;\n  width: var(--slot-width);\n  height: var(--slot-height);\n  margin-inline: auto;\n  /* The unscaled A4 box must not make a fitted sheet horizontally scrollable. */\n  overflow: hidden;\n  overflow: clip;\n  border-radius: calc(.22rem * var(--page-scale, 1));\n  box-shadow: var(--writing-material-sheet-lift);\n}\n:where(.page-slot) > .reading-page { box-shadow: var(--writing-material-sheet-edge); }\n.reading-page {\n  --writing-default-size: var(--reader-text-size, 1.19rem);\n  position: absolute;\n  inset: 0 auto auto 0;\n  width: var(--reader-measure);\n  height: var(--reader-sheet-height);\n  margin: 0;\n  padding: 0;\n  color: var(--paper-ink);\n  text-align: start;\n  font-kerning: normal;\n  font-variant-ligatures: common-ligatures contextual;\n  transform: scale(var(--page-scale, 1));\n  transform-origin: top left;\n}\n.page-content {\n  box-sizing: border-box;\n  width: 100%;\n  height: 100%;\n  overflow: hidden;\n}\n.reading-page:is([data-page-kind=\"contents\"], [data-page-kind=\"text\"]) .page-content {\n  padding: calc(var(--reader-measure) * .085) calc(var(--reader-measure) * .125) calc(var(--reader-measure) * .10);\n}\n.reading-page .source-section { max-width: none; margin: 0; padding: 0; border: 0; }\n.reading-page .source-section + .source-section { margin-top: 1.75rem; }\n.source-chapter-number {\n  display: block;\n  margin: 0 0 .75rem;\n  color: var(--muted);\n  font: 640 .63rem/1.3 var(--mono);\n  letter-spacing: .08em;\n  text-transform: uppercase;\n}\n.passage-copy { white-space: normal; }\n.passage-copy p {\n  margin: 0;\n  text-indent: .95em;\n  text-align: justify;\n  text-align-last: start;\n  text-justify: auto;\n  -webkit-hyphens: auto;\n  hyphens: auto;\n  hyphenate-limit-chars: 7 3 3;\n  -webkit-hyphenate-limit-before: 3;\n  -webkit-hyphenate-limit-after: 3;\n  -webkit-hyphenate-limit-lines: 2;\n}\n.source-section-title ~ .source-text > .source-passage:nth-child(1 of .source-passage:not(.source-locator)) .passage-copy > p:first-child,\n.source-subheading + p { text-indent: 0; }\n.passage-copy p[data-continues-to] { text-align-last: justify; }\n.passage-copy p[data-continues-from] { text-indent: 0; }\n.passage-copy p.lineated {\n  margin: .35em 0 .8em;\n  white-space: pre-wrap;\n  text-align: start;\n  text-align-last: start;\n  text-indent: 0;\n  -webkit-hyphens: manual;\n  hyphens: manual;\n}\n.reading-page .source-passage { position:relative; }\n.reading-page .passage-marker { right: calc(100% + 16px); }\n/* Keep the same passage column throughout an edition with printed margin references. */\nbody[data-reader-citation-margin] .reading-page .passage-marker { right: calc(100% + 3.65rem); }\n.reading-page .aq-overlay { left:calc(100% + 12px); width:43px; font:9px/1.5 ui-monospace,monospace; }\n.page-number {\n  position: absolute;\n  inset-block-end: calc(var(--reader-measure) * .046);\n  inset-inline-end: calc(var(--reader-measure) * .125);\n  color: var(--muted);\n  font: .79rem/1 var(--serif);\n  font-variant-numeric: lining-nums tabular-nums;\n  user-select: none;\n}\n.reading-page .document-title[data-title-page] {\n  height: 100%;\n  width: 100%;\n  max-width: none;\n  margin: 0;\n  padding: 0;\n}\n.reader-paper > .document-contents { margin-bottom: 4rem; }\n.document-contents-list { margin: 0; padding: 0; list-style: none; }\n.document-contents-list li { margin: 0; padding: 0; }\n.document-contents-list a { text-decoration: none; }\n.toc-order { color: var(--muted); font-variant-numeric: tabular-nums; }\n.toc-title { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }\n.toc-page { min-width: 3ch; text-align: end; font-variant-numeric: lining-nums tabular-nums; }\n\n/* Shared book typography */\n.reader-studio-layout .reader-book-chapter-text {\n  font: 400 var(--writing-default-size, 1.19rem)/1.58 var(--serif);\n}\n.source-reader .reading-page { font: 400 var(--writing-default-size, 1.19rem)/1.53 var(--serif); }\n.reader-studio-layout[data-reader-book] .reader-book-title-page .reader-book-title,\n.source-reader .book-title {\n  min-block-size: 1.14em;\n  max-inline-size: 28rem;\n  margin: 0;\n  padding: .08em 0;\n  border: 0;\n  font: 540 clamp(1.7rem, calc(var(--reader-measure) * .044), 2.65rem)/1.14 var(--serif);\n  letter-spacing: -.025em;\n  text-wrap: balance;\n}\n.reader-studio-layout .folio .reader-book-author,\n.source-reader .book-author {\n  min-inline-size: 6rem;\n  min-block-size: 1.6em;\n  margin: .95rem 0 0;\n  color: var(--muted);\n  font: .98rem/1.6 var(--serif);\n}\n.reader-studio-layout[data-reader-book] .folio > .reader-book-heading {\n  display: block;\n  min-block-size: 1.25em;\n  margin: 0 0 1.55rem;\n  padding: 0;\n  border: 0;\n  font: 540 clamp(1.35rem, calc(var(--reader-measure) * .031), 2.15rem)/1.18 var(--serif);\n  letter-spacing: -.02em;\n}\n.reader-studio-layout .reader-book-contents-link {\n  display: grid;\n  grid-template-columns: 1.3rem minmax(0, 1fr) auto;\n  align-items: baseline;\n  gap: .6rem;\n  inline-size: 100%;\n  min-block-size: 2rem;\n  padding: .4rem 0;\n  border: 0;\n  border-radius: .15em;\n  background: transparent;\n  color: inherit;\n  font: 450 1.04rem/1.5 var(--serif);\n  text-align: start;\n}\n/* The compositor measures this opening space with the heading. Its sheet\n   decoration becomes the first child after the physical pages are fitted. */\n.reader-studio-layout[data-reader-book] .folio > :is(.reader-book-section-label, .reader-book-heading):first-child,\n.reader-studio-layout[data-reader-book] .folio > [data-book-pagination-pages] + :is(.reader-book-section-label, .reader-book-heading) {\n  margin-block-start: clamp(1.75rem, calc(var(--reader-measure) * .055), 2.75rem);\n}\n/* End shared book typography */\n\n.source-section-title {\n  position: relative;\n  margin: 0 0 1.55rem;\n  padding-block-end: 1.18rem;\n  font: 400 clamp(1.95rem, calc(var(--reader-measure) * .055), 2.95rem)/1.03 var(--edition-display);\n  letter-spacing: -.025em;\n  overflow-wrap: anywhere;\n  text-wrap: balance;\n}\n.source-section-title::after {\n  content: \"\";\n  position: absolute;\n  inset-block-end: 0;\n  inset-inline-start: 0;\n  inline-size: 2.3rem;\n  border-block-end: 1px solid var(--paper-rule);\n}\n.reading-page .page-content > .source-section:first-child > .source-section-title {\n  margin-block-start: calc(var(--reader-measure) * .075);\n}\n.source-heading-label {\n  display: block;\n  margin-block-end: .62rem;\n  color: var(--reader-muted);\n  font: 400 .81rem/1.4 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .105em;\n}\n.source-heading-title { display: block; }\n.source-section-opener > .source-section-heading {\n  margin: 0;\n  font: inherit;\n  letter-spacing: inherit;\n}\n.source-section-opener .source-section-heading + .source-section-heading { margin-block-start: .92rem; }\n.source-section-opener [data-heading-rank=\"book\"] {\n  color: var(--reader-muted);\n  font-size: .49em;\n  line-height: 1.17;\n  letter-spacing: 0;\n}\n.source-section-opener [data-heading-rank=\"book\"] .source-heading-label { margin-block-end: .15rem; }\n.source-section-opener :is([data-heading-rank=\"section\"], [data-heading-rank=\"subsection\"]):not(:first-child) {\n  font-size: .58em;\n  line-height: 1.15;\n  letter-spacing: -.01em;\n}\n.source-section-opener :is([data-heading-rank=\"section\"], [data-heading-rank=\"subsection\"]):not(:first-child) > span {\n  display: inline;\n}\n.source-section-opener :is([data-heading-rank=\"section\"], [data-heading-rank=\"subsection\"]):not(:first-child) > .source-heading-label {\n  margin-inline-end: .35em;\n}\n.source-section-opener .source-section-heading:not(:first-child) > .source-heading-label { margin-block-end: .28rem; }\n.source-edition-mark {\n  inline-size: fit-content;\n  max-inline-size: 100%;\n  margin-block: .72rem .85rem;\n  padding-inline-start: .62rem;\n  border-inline-start: 1px solid var(--paper-rule);\n  color: var(--reader-muted);\n  font: 500 .85rem/1.25 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .09em;\n}\n.source-section-title > .source-edition-mark { margin-block-end: 0; }\n.document-contents h2 {\n  margin: 0 0 1.05rem;\n  padding: 0 0 .95rem;\n  border-block-end: 1px solid var(--paper-rule);\n  font: 400 clamp(1.85rem, calc(var(--reader-measure) * .059), 3.05rem)/1.05 var(--edition-display);\n  letter-spacing: -.028em;\n  text-wrap: balance;\n}\n.reading-page .document-contents:not([data-contents-continuation]) > h2 {\n  margin-block-start: calc(var(--reader-measure) * .042);\n}\n.document-contents[data-contents-continuation] h2 {\n  margin-block-end: .9rem;\n  padding-block-end: .65rem;\n  color: var(--reader-muted);\n  font: 400 .9rem/1.4 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .09em;\n}\n.document-contents-list a,\n.document-contents-list .toc-heading:not(:has(a)) {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  gap: .3rem .8rem;\n  align-items: baseline;\n  padding-block: .36rem;\n  font: 400 1.05rem/1.33 var(--serif);\n  text-align: start;\n}\n.document-contents-list a:hover .toc-title { text-decoration: underline; text-decoration-thickness: 1px; }\n.document-contents-list .toc-heading {\n  margin-block-start: .9rem;\n  color: var(--reader-muted);\n}\n.document-contents-list .toc-heading a,\n.document-contents-list .toc-heading:not(:has(a)) {\n  font: 400 1.12rem/1.22 var(--edition-display);\n}\n.document-contents-list .toc-heading .toc-title { color: var(--reader-ink); }\n.document-contents-list .toc-heading[data-toc-depth=\"0\"] .toc-title { font-size: 1.22rem; }\n.document-contents-list .toc-heading:first-child,\n.document-contents-list .toc-heading + .toc-heading { margin-block-start: 0; }\n.document-contents-list [data-toc-depth=\"1\"] { padding-inline-start: .85rem; }\n.document-contents-list [data-toc-depth=\"2\"] { padding-inline-start: 1.7rem; }\n.document-contents-list [data-toc-depth=\"3\"] { padding-inline-start: 2.55rem; }\n.document-contents-list a:has(.toc-label),\n.document-contents-list .toc-heading:not(:has(a)):has(.toc-label) {\n  grid-template-columns: minmax(1.4rem, max-content) minmax(0, 1fr) auto;\n}\n.document-contents-list .toc-heading a:has(.toc-label) {\n  grid-template-columns: 5.25rem minmax(0, 1fr) auto;\n}\n.toc-label {\n  color: var(--reader-muted);\n  font-size: .76em;\n  font-variant-caps: all-small-caps;\n  font-variant-numeric: lining-nums tabular-nums;\n  letter-spacing: .045em;\n}\n.toc-page { color: var(--reader-muted); font-size: .83em; }\n.toc-edition-mark {\n  display: block;\n  margin-block-start: .08rem;\n  color: var(--reader-muted);\n  font: 500 .73rem/1.15 var(--serif);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .065em;\n}\n.source-reader :is(.toc-order, .contents-number) { display: none; }\n\n.source-reader .source-section + .source-section[data-reading-flow] {\n  margin-block-start: 0;\n  padding-block-start: 0;\n  border-block-start: 0;\n}\n.source-flow-marker {\n  position: absolute;\n  inset-inline-end: calc(100% + .5rem);\n  inline-size: 4rem;\n  color: var(--reader-muted);\n  font: 450 .69rem/1.9rem var(--serif);\n  font-variant-numeric: tabular-nums;\n  text-decoration: none;\n  text-align: end;\n  white-space: nowrap;\n}\n.source-flow-marker:hover, .source-flow-marker:focus-visible { text-decoration: underline; }\n.toc-context {\n  margin-inline-start: .35em;\n  color: var(--reader-muted);\n  font-size: .78em;\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n.toc-part { white-space: normal; }\n/* Reserve the outer edge for optional passage numbers on a reference line. */\nbody[data-passages=\"true\"] .reader-paper .source-flow-marker + .source-text > .source-passage:first-of-type > .passage-marker {\n  right: calc(100% + 3.65rem);\n  width: 3ch;\n}\n.toc-group { display: block; margin-block: .65em .2em; font-weight: 600; }\n.source-reader .document-contents[data-flow-index] .document-contents-list {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));\n  column-gap: 1.5rem;\n}\n.source-reader .document-contents[data-flow-index] li > a {\n  min-block-size: 0;\n  padding-block: .24em;\n  font-size: .91rem;\n  line-height: 1.4;\n}\n@media (max-width: 700px) {\n  .reader-paper .source-flow-marker {\n    position: static;\n    float: inline-start;\n    inline-size: auto;\n    margin-inline-end: .5rem;\n  }\n}\n\n\n.control-row { display: flex; align-items: center; justify-content: space-between; gap: .55rem; min-height: 34px; padding: 2px 0; }\n.control-label { min-width: 0; color: #d6dbd5; font-size: 12px; line-height: 1.55; }\n.control-label small { display: block; margin-top: 2px; color: var(--reader-faint); font-size: 10px; line-height: 1.5; }\n.control-note { margin: 6px 0 0; color: #99a9a3; font: 10px/1.7 var(--reader-ui-font); }\n.text-size-control { display: flex; flex: 0 1 170px; min-width: 0; align-items: center; gap: 7px; color: #a8bcb0; }\n.text-size-control > span:first-child { font: 11px/1 var(--reader-serif); }\n.text-size-control > span:nth-last-child(2) { font: 18px/1 var(--reader-serif); }\n.text-size-control output { min-width: 31px; color: #a4b7aa; font: 9px/1.4 var(--reader-ui-font); text-align: right; white-space: nowrap; }\n.text-size-control input[type=\"range\"] { flex: 1; width: 64px; min-width: 38px; height: 24px; margin: 0; background: transparent; accent-color: #aac8b9; cursor: pointer; }\n.control-row select {\n  max-width: 160px;\n  min-height: 31px;\n  padding: 4px 24px 4px 9px;\n  border: 1px solid #55675f80;\n  border-radius: 5px;\n  background: var(--library-input);\n  box-shadow: var(--companion-inset-edge);\n  color: var(--library-ink);\n  font: 11px/1.4 var(--reader-ui-font);\n  cursor: pointer;\n}\n.switch-control {\n  position: relative;\n  display: inline-flex;\n  flex: 0 0 auto;\n  width: 36px;\n  height: 21px;\n  margin: 0;\n  padding: 0;\n  appearance: none;\n  border: 1px solid #60716980;\n  border-radius: 20px;\n  background: var(--reader-line);\n  vertical-align: middle;\n  cursor: pointer;\n}\n.switch-control::after {\n  content: \"\";\n  position: absolute;\n  top: 3px;\n  left: 3px;\n  width: 13px;\n  height: 13px;\n  border-radius: 50%;\n  background: #a4b0b0;\n  transition: transform 140ms ease, background 140ms ease;\n}\n.switch-control:is(:checked, [aria-checked=\"true\"]), .switch-control:has(input:checked) { border-color: #93b6a5; background: #789d8c; }\n.switch-control:is(:checked, [aria-checked=\"true\"])::after, .switch-control:has(input:checked)::after { transform: translateX(15px); background: #eff1e9; }\n.switch-control input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }\n.switch-control:has(input:focus-visible) { outline: 2px solid #c1e0d0; outline-offset: 4px; }\n.mark-controls { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .9rem; }\n.mark-controls .control-row { cursor: pointer; }\n.panel-divider { height: 1px; margin: .45rem 0; border: 0; background: #9caeaa24; }\n.panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: .55rem; }\n.panel-actions a, .download-links a {\n  display: flex;\n  align-items: center;\n  gap: .45rem;\n  min-height: 2.05rem;\n  padding: .35rem .55rem;\n  border: 1px solid var(--library-border);\n  border-radius: .5rem;\n  background: var(--companion-control-finish), var(--library-row);\n  box-shadow: var(--companion-raised-edge);\n  color: var(--library-ink);\n  font: 620 .76rem/1.25 var(--reader-ui-font);\n  text-decoration: none;\n}\n.panel-actions .open-care-action {\n  min-height: 2.75rem;\n  padding: .45rem .65rem;\n  border-radius: .66rem;\n  background-color: var(--library-control);\n  font-size: .81rem;\n}\n.open-care-action svg { width: 1.18rem; height: 1.18rem; fill: var(--library-accent); }\n.panel-actions a:hover, .download-links a:hover { border-color: var(--library-accent); background-color: var(--library-active); color: var(--library-ink); }\n.download-links { display: flex; flex-wrap: wrap; gap: .4rem; margin: .56rem 0 0; }\n.download-links a { justify-content: center; flex: 1; }\n.edition-note { margin: 12px 0 0; color: var(--reader-faint); font: 10px/1.75 var(--reader-ui-font); overflow-wrap: anywhere; }\n.edition-note p { margin: 7px 0; }\n.edition-note summary { color: #abbfb3; }\n.edition-note a { color: #b7c9bd; }\n\n.reading-page[data-page-kind=\"title\"] > .page-number { visibility: hidden; }\n.document-contents h2 a { text-decoration: none; }\n.document-contents h2 a:hover { text-decoration: underline; text-decoration-thickness: 1px; }\n\n/* Companion palette and control geometry from the native Reader Librarian. */\n:is(.reader-navigation, .reader-library-launcher) {\n  --library-glass: #2c4036;\n  --library-floor: #1b2923;\n  --library-well: #17251e;\n  --library-input: #1d3025;\n  --library-control: #304337;\n  --library-row: #283b2f;\n  --library-active: #3b5847;\n  --library-accent: #a8d9c1;\n  --library-rule: #91b5a333;\n  --library-border: #99baa34f;\n  --library-muted: #a8b9ab;\n  --library-ink: #f0eee2;\n}\n.reader-navigation {\n  position: fixed;\n  z-index: 50;\n  inset: 0;\n  pointer-events: none;\n  font: 13px/1.5 var(--reader-ui-font);\n}\nbody[data-reader-theme=\"blue\"] :is(.reader-navigation, .reader-library-launcher) {\n  --library-glass: #344451;\n  --library-floor: #202b35;\n  --library-well: #1a252e;\n  --library-input: #22333e;\n  --library-control: #354957;\n  --library-row: #2d3f4b;\n  --library-active: #415b6c;\n  --library-accent: #bfd5e5;\n  --library-rule: #9bb4c53d;\n  --library-border: #a4bac94f;\n  --library-muted: #b1bfc8;\n}\n.reader-fab {\n  position: absolute;\n  right: var(--reader-pane-gap);\n  bottom: var(--reader-pane-bottom);\n  display: grid;\n  place-items: center;\n  width: 36px;\n  height: 36px;\n  border: 1px solid color-mix(in srgb, var(--library-accent) 38%, transparent);\n  border-radius: .62rem;\n  background: var(--writing-material-grain) 0 0 / 144px 144px,\n    linear-gradient(155deg, var(--library-glass), var(--library-well));\n  color: var(--library-accent);\n  box-shadow: inset 0 1px #d4e5d91b, 0 .35rem 1rem #050d0873;\n  opacity: .48;\n  pointer-events: auto;\n  transition: opacity .5s ease, color .25s, border-color .25s;\n}\n.reader-fab svg { width: 17px; height: 17px; fill: currentColor; }\n.reader-library-launcher {\n  position: fixed;\n  z-index: 51;\n  bottom: calc(var(--reader-pane-bottom) + 43px);\n  padding: 0;\n  opacity: .72;\n}\n.reader-library-launcher svg {\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.45;\n  stroke-linejoin: round;\n  stroke-linecap: round;\n}\n.reader-library-launcher[aria-expanded=\"true\"] { opacity: 1; }\n.reader-navigation[open] > .reader-fab,\n.reader-navigation[data-library-near] > .reader-fab,\n.reader-fab:is(:hover, :focus-visible) {\n  opacity: 1;\n  color: var(--library-accent);\n  border-color: var(--library-accent);\n}\n.contents-panel {\n  position: absolute;\n  contain: layout;\n  right: var(--reader-pane-gap);\n  bottom: calc(var(--reader-pane-bottom) + 45px);\n  display: flex;\n  flex-direction: column;\n  width: var(--reader-nav-width);\n  max-width: calc(100vw - 32px);\n  max-height: min(630px, calc(100vh - 84px));\n  max-height: min(630px, calc(100dvh - 84px));\n  padding: clamp(.75rem, 1.15vw, 1rem);\n  overflow: hidden;\n  overscroll-behavior: contain;\n  border: 1px solid var(--library-border);\n  border-radius: 1.05rem;\n  background: var(--writing-material-grain) 0 0 / 144px 144px,\n    radial-gradient(ellipse at 96% 0%, #bbd2c110, transparent 62%),\n    linear-gradient(145deg, var(--library-glass), var(--library-floor) 85%);\n  color: var(--library-ink);\n  box-shadow: inset 0 1px #e4edda36, inset 0 -1px #08120b70, 0 2px 4px #050b0880, 0 .8rem 2.6rem #060d0985;\n  pointer-events: auto;\n}\n.reader-navigation:not([open]) > .contents-panel { display: none; }\n@media (min-width: 701px) and (min-height: 501px), (min-width: 701px) and (pointer: fine) {\n  .reader-navigation[data-library-launcher-visible] .contents-panel {\n    bottom: calc(var(--reader-pane-bottom) + 86px);\n    max-height: min(630px, calc(100dvh - 125px));\n  }\n}\n.nav-head {\n  display: flex;\n  flex: none;\n  align-items: center;\n  justify-content: space-between;\n  gap: .45rem;\n  padding: .1rem .34rem;\n  margin-bottom: .56rem;\n}\n.nav-head > :is(span,h2) {\n  margin: .1rem 0;\n  color: var(--library-ink);\n  font: 600 1.2rem/1.13 \"Iowan Old Style\", \"Palatino Linotype\", Palatino, Georgia, serif;\n  letter-spacing: -.02em;\n}\n.contents-panel [data-reader-library-destination] {\n  --accent: var(--library-accent);\n  --ink: var(--library-ink);\n  --muted: var(--library-muted);\n  --research-rule: var(--library-rule);\n  --research-control: var(--library-control);\n  --wash: var(--library-active);\n  margin-block: 0 .68rem;\n}\n.contents-panel [data-reader-library-destination] svg {\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.5;\n  stroke-linecap: round;\n  stroke-linejoin: round;\n}\n.panel-close, .nav-tabs button, .reader-zoom button {\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--library-muted);\n}\n.panel-close {\n  display: grid;\n  place-items: center;\n  flex: none;\n  inline-size: 44px;\n  block-size: 44px;\n  padding: 0;\n  user-select: none;\n  border-color: var(--library-rule);\n  border-radius: 50%;\n  background: var(--companion-control-finish), var(--library-input);\n  color: var(--library-ink);\n  box-shadow: var(--companion-raised-edge);\n}\n.panel-close svg { width: 1.1rem; height: 1.1rem; pointer-events: none; }\n.panel-close:focus-visible { outline-offset: 2px; }\n.nav-tabs {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  flex: none;\n  gap: .16rem;\n  padding: .2rem;\n  border: 1px solid var(--library-border);\n  border-radius: .72rem;\n  background: var(--library-well);\n  box-shadow: var(--companion-inset-edge);\n}\n.nav-tabs button {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: .3rem;\n  min-width: 0;\n  min-height: 1.85rem;\n  padding: .18rem .1rem;\n  border-radius: .5rem;\n  font: 620 .75rem/1.15 var(--reader-ui-font);\n}\n.nav-tabs svg { width: .9rem; height: .9rem; }\n.nav-tabs button[aria-selected=\"true\"] {\n  color: #eaf2e8;\n  border-color: color-mix(in srgb, var(--library-accent) 53%, var(--library-well));\n  background: var(--companion-control-finish), var(--library-active);\n  box-shadow: var(--companion-raised-edge);\n}\n.panel-close:hover, .nav-tabs button:hover, .reader-zoom button:hover { border-color: var(--library-border); color: var(--library-ink); }\n.contents-search { display: block; flex: none; margin: .56rem 0 .12rem; }\n.contents-search input {\n  width: 100%;\n  height: 2.4rem;\n  padding: .45rem .62rem;\n  border: 1px solid var(--library-rule);\n  border-radius: .62rem;\n  background: var(--library-input);\n  box-shadow: var(--companion-inset-edge);\n  color: var(--library-ink);\n  font: .81rem/1.4 var(--reader-ui-font);\n}\n.contents-search input::placeholder { color: var(--library-muted); }\n.contents-panel [data-nav-panel] { display: flex; flex: 1 1 auto; min-height: 0; flex-direction: column; }\n.contents-list, .page-thumbnails, .tools-panel {\n  flex: 1 1 auto;\n  min-height: 0;\n  margin: 0;\n  overflow: auto;\n  overscroll-behavior: contain;\n  scrollbar-color: #708d7a73 transparent;\n  scrollbar-width: thin;\n}\n.contents-list { list-style: none; padding: .4rem .1rem; }\n.contents-row + .contents-row { margin-top: .26rem; }\n.contents-link {\n  display: flex;\n  align-items: baseline;\n  gap: .65rem;\n  min-height: 2.05rem;\n  padding: .44rem .58rem;\n  border: 1px solid var(--library-rule);\n  border-radius: .5rem;\n  background: var(--companion-control-finish), var(--library-row);\n  box-shadow: inset 0 1px #e8eedf14;\n  text-decoration: none;\n  color: var(--library-ink);\n  font: 500 .84rem/1.4 var(--reader-ui-font);\n  overflow-wrap: anywhere;\n}\n.contents-number { flex: 0 0 2ch; color: var(--library-accent); font: .68rem/1.5 ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }\n.contents-edition-mark {\n  display: block;\n  margin-block-start: .13rem;\n  color: var(--library-muted);\n  font: 500 .7rem/1.25 var(--reader-ui-font);\n  font-variant-caps: all-small-caps;\n  letter-spacing: .055em;\n}\n.contents-link:hover, .contents-link[aria-current]:not([aria-current=\"false\"]) {\n  background-color: var(--library-active);\n  border-color: var(--library-border);\n  color: var(--library-ink);\n}\n.contents-link[aria-current]:not([aria-current=\"false\"]) { box-shadow: inset 2px 0 var(--library-accent); }\n.contents-panel .contents-link:focus-visible { outline-offset: -2px; }\n.document-contents-list a:focus-visible { outline-offset: 0; }\n.empty-contents { margin: 12px 4px; color: var(--reader-muted); }\n.tools-panel { padding: 6px 3px 14px; }\n.download-section > .control-label { margin: 0; }\n.download-languages, .download-axioms { margin-block-start: .7rem; }\n.download-edition { margin-block-start: .6rem; padding-block-start: .5rem; border-top: 1px solid var(--library-border); }\n.download-edition > strong { font-weight: 600; }\n\n\n.page-thumbnails {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  align-content: start;\n  align-items: start;\n  gap: 16px 6px;\n  padding: 12px 2px;\n}\n.page-thumbnail { display: grid; justify-items: center; min-width: 0; color: var(--reader-muted); text-decoration: none; }\n.page-preview {\n  max-width: 100%;\n  border: 1px solid var(--reader-rule);\n  border-radius: 3px;\n  background: var(--reader-paper);\n  box-shadow: 0 1px 2px #07100a88, 0 3px 8px #07100a48;\n}\n.mini-page { position: relative; display: block; width: 110px; max-width: 100%; aspect-ratio: 210 / 297; overflow: hidden; border-radius: 2px; background: var(--writing-material-grain, none) 0 0 / 144px 144px var(--paper); }\n.mini-page > .reading-page.thumbnail-sheet { transform: scale(var(--thumbnail-scale, .130952)); transform-origin: top left; box-shadow: none; pointer-events: none; }\n.thumbnail-label { margin-top: 5px; color: var(--reader-faint); font: 10px/1.45 var(--reader-ui-font); font-variant-numeric: tabular-nums; }\n.page-thumbnail:hover .page-preview, .page-thumbnail[aria-current=\"page\"] .page-preview { border-color: #b2d5b7; }\n.page-thumbnail[aria-current=\"page\"] .page-preview { outline: 1px solid #b2d5b747; outline-offset: 2px; }\n.page-thumbnail[aria-current=\"page\"] .thumbnail-label { color: var(--reader-ink); }\n.contents-panel .page-thumbnail:focus-visible { outline-offset: 0; }\n.reader-progress { display: flex; flex: none; gap: 10px; align-items: center; padding: 9px 3px 0; border-top: 1px solid #a1b99926; }\n.progress-track { flex: 1; height: 2px; background: #c2d7be20; }\n.progress-fill { display: block; height: 100%; max-width: 100%; background: #a1c3a8; }\n.progress-label { color: var(--reader-faint); font: 10px/1.5 var(--reader-ui-font); font-variant-numeric: tabular-nums; }\n\n@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {\n  html { overscroll-behavior-x: contain; }\n  .reader-masthead { grid-template-columns: minmax(5rem, 1fr) minmax(0, 3fr) minmax(2rem, 1fr); }\n  .reader-paper { min-height: calc(100dvh - 44px); padding: 43px clamp(18px, 5vw, 35px) 72px; }\n  .document-title { margin-bottom: 45px; }\n  .source-section, .source-text [id] { scroll-margin-top: 26px; }\n  .reader-navigation[open]::before {\n    content: \"\";\n    position: fixed;\n    inset: 0;\n    background: #07110d59;\n    backdrop-filter: blur(7px);\n    -webkit-backdrop-filter: blur(7px);\n    pointer-events: auto;\n    touch-action: none;\n  }\n  .contents-panel {\n    inset: max(10px, env(safe-area-inset-top)) auto max(10px, env(safe-area-inset-bottom)) max(9px, env(safe-area-inset-left));\n    width: min(350px, calc(100% - 45px - env(safe-area-inset-left)));\n    height: auto;\n    max-width: none;\n    max-height: none;\n    padding: 12px 15px;\n    box-shadow: var(--writing-material-sheet-shadow), 10px 0 45px #05100b4a;\n    animation: reader-drawer-in .2s ease-out;\n  }\n  .nav-tabs button { min-height: 38px; }\n  .contents-search input { height: 39px; font-size: 16px; }\n  .contents-link { min-height: 44px; font-size: 16px; }\n  .control-row { min-height: 42px; }\n  .control-row select { max-width: 55%; min-height: 36px; }\n  .tools-panel { padding-inline: 2px; }\n}\n@media (hover: none) and (pointer: coarse) and (max-width: 700px),\n       (hover: none) and (pointer: coarse) and (max-height: 500px) {\n  .reader-navigation[open] > .reader-fab { visibility: hidden; }\n  .reader-dock-zoom button { display: none; }\n}\n@media (max-width: 450px) {\n  .reader-page-controls { left: max(8px, env(safe-area-inset-left)); transform: none; gap: 1px; }\n  .reader-page-controls button, .reader-page-controls input, .reader-page-controls select { padding-inline: 3px; }\n  .reader-page-controls button, .reader-page-controls select { min-width: 25px; height: 31px; }\n  .reader-dock-zoom { gap: 1px; }\n  #reader-zoom-fit { width: 53px; }\n}\n@media (max-width: 375px) {\n  #reader-zoom-value { display: none; }\n}\n@media (max-width: 310px) {\n  #reader-zoom-out, #reader-zoom-in { display: none; }\n}\n@media (pointer: coarse) {\n  .reader-page-controls :is(button, input, select) { block-size: 38px; }\n}\n@keyframes reader-drawer-in { from { opacity: .7; transform: translateX(-18px); } }\n@media (max-width: 359px) {\n  .contents-panel { padding-inline: 10px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  html { scroll-behavior: auto; }\n  .source-reader:not([data-reader-masthead-pending]) .reader-book-identity,\n  .source-reader:not([data-reader-masthead-pending]) .reader-masthead::before { animation-duration: 1ms; }\n  .contents-panel { animation: none; }\n  .reader-fab, .switch-control::after { transition: none; }\n}\n@media print {\n  :root { color-scheme: light; }\n  body.source-reader {\n    --paper: white;\n    --paper-ink: #111;\n    --muted: #555;\n    --reader-faint: #555;\n    background: white;\n    color: var(--paper-ink);\n  }\n  body.source-reader::before, .reader-navigation, .reader-library-launcher, .care-reference-library-companion,\n  .reader-masthead, .reader-page-controls, .skip, .passage-marker, .aq-overlay { display: none !important; }\n  .reader-document { width: 100%; max-width: none; margin: 0; inset-inline-start: 0; }\n  .reader-paper { min-height: 0; padding: 0; border: 0; background: white; box-shadow: none; }\n  .reading-pages { display: block; width: 100%; margin-inline-start: 0; }\n  .page-slot { width: 210mm !important; height: 297mm !important; margin: 0 !important; overflow: visible; border-radius: 0; box-shadow: none; break-after: page; }\n  .reading-page { position: relative; transform: none; border: 0; background: white; box-shadow: none; }\n  .book-title, .book-author, .source-section-title, .source-subheading, .source-reader a { color: #111; }\n  .source-reader a { text-decoration: none; }\n  .source-reader .reader-back-link { display: none; }\n  .document-title { margin-bottom: 30pt; }\n  .source-section-title { break-after: avoid; }\n}\n.source-note-ref { font-size: .72em; vertical-align: super; line-height: 0; text-decoration: none; }\n.source-note-ref:hover, .source-note-ref:focus-visible { text-decoration: underline; }\n.care-source-endnotes { font-size: .86em; line-height: 1.62; overflow-wrap: anywhere; white-space: normal; }\n.care-source-endnotes > .care-endnote-heading { margin: 1.8em 0 .7em; padding-top: .65em; border-top: 1px solid var(--reader-line); font-size: 1em; }\n.care-source-endnotes > .care-endnote-list { padding-inline-start: 2em; }\n.care-endnote-list > li { margin-block-end: .55em; }\n.care-endnote-list > li:has(> .care-endnote-return) { position: relative; }\n.care-endnote-list > li:is(:has(> .care-endnote-return), [data-continues-note])::marker { content: \"\"; }\n.care-endnote-list > li > .care-endnote-return { position: absolute; inset-inline-end: 100%; margin-inline-end: .25em; }\nsup.care-source-note-ref { font-size: .64em; line-height: 0; vertical-align: super; }\n.care-source-note-ref > a, .care-endnote-return { text-underline-offset: .18em; }\n.transcription-gap { color: var(--reader-muted); font-size: .88em; }\n.passage-copy .source-list-statement {\n  padding-inline-start: 2.8em;\n  margin-block: .42em;\n  text-indent: 0;\n}\n.source-item-number {\n  display: inline-block;\n  width: 2.55em;\n  margin-inline-start: -2.8em;\n  color: var(--muted, currentColor);\n  font-size: .92em;\n  font-variant-numeric: lining-nums tabular-nums;\n}\n.source-list-rubric, .source-list-unit, .source-list-proof {\n  break-after: avoid;\n  text-align: start;\n  font-family: inherit;\n}\n.source-list-rubric {\n  margin: 1.3em 0 .6em;\n  padding-top: .55em;\n  border-top: 1px solid currentColor;\n  font-size: .94em;\n  letter-spacing: .08em;\n}\n.source-list-unit { margin: 1.15em 0 .4em; font-size: .98em; letter-spacing: .045em; }\n.source-list-proof { margin: .65em 0 .2em; font-weight: normal; font-style: italic; font-size: .82em; }\n.passage-copy .source-quotation { margin: .6em 0 .6em 1.4em; padding: 0; }\n.passage-copy .source-quotation p { text-indent: 0; }\n.passage-copy p.care-labelled-entry {\n  position: relative;\n  margin-block: 0 .62em;\n  text-align: start;\n  text-indent: 0;\n  hyphens: manual;\n}\n.passage-copy .care-labelled-entry:has(> .care-labelled-wording) { padding-inline-start: 2.45em; }\n.care-labelled-marker {\n  display: inline-block;\n  min-inline-size: 3.7em;\n  color: var(--reader-muted);\n  font: 600 .62em/1.45 var(--reader-ui-font);\n  font-variant-numeric: tabular-nums;\n  letter-spacing: .025em;\n  white-space: nowrap;\n  unicode-bidi: isolate;\n}\n.care-labelled-entry:has(> .care-labelled-wording) > .care-labelled-marker {\n  position: absolute;\n  inset-inline-start: 0;\n  inset-block-start: .58em;\n}\n.passage-copy p.care-labelled-entry[data-section-kind=\"rubric\"] { margin-block-end: .7em; font-weight: 550; line-height: 1.4; }\n.passage-copy .care-labelled-entry:is([data-section-kind=\"instruction\"], [data-section-kind=\"variant\"]) {\n  color: var(--reader-muted);\n  font-style: italic;\n  line-height: 1.55;\n}\n.passage-copy .care-labelled-entry:is([data-section-kind=\"rubric\"], [data-section-kind=\"instruction\"], [data-section-kind=\"variant\"]) +\n.care-labelled-entry:is([data-section-kind=\"speech\"], [data-section-kind=\"prose\"]){ margin-block-start: 1.18em; }\n.passage-copy p.care-labelled-heading { margin-block: 0 .95em; font-weight: 550; text-align: start; text-indent: 0; text-wrap: balance; }\n.care-labelled-note-ref { margin-inline-start: .15em; color: var(--reader-muted); font-size: .54em; line-height: 0; vertical-align: super; }\n.source-notes .care-labelled-notes { color: var(--reader-muted); font-size: .87em; line-height: 1.65; }\n.source-notes .care-labelled-notes > p { margin: .55em 0; }\n.source-section[data-named-source] > .source-section-title {\n  margin-block-end: 1em;\n  padding-block-end: 0;\n  font-size: clamp(1.35em, calc(var(--reader-measure) * .038), 1.8em);\n  font-weight: 600;\n  line-height: 1.18;\n  text-align: center;\n}\n.source-section[data-named-source] > .source-section-title::after { content: none; }\n.passage-copy.care-named-source > p.care-labelled-heading {\n  margin: 0 auto 1em;\n  font-size: 1.3em;\n  font-weight: 600;\n  line-height: 1.18;\n  text-align: center;\n}\n.passage-copy.care-named-source > p.care-labelled-entry:not(:has(> .care-labelled-marker)) {\n  margin-block: 0 .72em;\n  padding-inline-start: 0;\n}\n.passage-copy.care-named-source > p.care-labelled-entry[data-section-kind=\"rubric\"] {\n  margin-block-end: .8em;\n  font-size: .88em;\n  font-weight: 500;\n  line-height: 1.45;\n  font-variant-caps: all-small-caps;\n  letter-spacing: .045em;\n  break-after: avoid;\n}\n.passage-copy.care-named-source.care-printed-flow > p.care-labelled-entry:has(+ .care-labelled-entry) { margin-block-end: 0; }\n.passage-copy.care-named-source.care-printed-flow > p.care-labelled-entry + p.care-labelled-entry { margin-block-start: 0; }\n.care-labelled-source-ref {\n  margin-inline-start: .42em;\n  color: var(--reader-muted);\n  font-size: .68em;\n  font-variant-caps: normal;\n  font-variant-numeric: tabular-nums;\n  letter-spacing: .015em;\n  white-space: nowrap;\n  unicode-bidi: isolate;\n}\n\nsup.care-source-note-ref {font:600 .64em/0 system-ui,sans-serif;vertical-align:super;margin-inline-start:.14em;color:var(--beautiful-muted,currentColor);font-variant-numeric:tabular-nums;}\n.care-source-endnotes {font-size:.86em;line-height:1.62;overflow-wrap:anywhere;}\n.care-source-endnotes>.care-endnote-heading {margin:2.25em 0 .85em;padding-top:.8em;border-top:1px solid color-mix(in srgb,currentColor 21%,transparent);font-size:1em;font-weight:600;line-height:1.3;letter-spacing:.025em;}\n.care-source-endnotes>.care-endnote-list {margin:0;padding-inline-start:2.5em;list-style:decimal outside;}\n.care-endnote-list>li {margin:0 0 .8em;padding-inline-start:.35em;}\n.care-endnote-list>li::marker {color:color-mix(in srgb,currentColor 70%,transparent);font-variant-numeric:tabular-nums;}\n.care-source-endnotes>.care-endnote-continuation {margin-inline-start:2.85em;margin-block-end:.8em;}\n.care-source-endnotes :is(li,.care-endnote-preface,.care-endnote-continuation)>p {text-indent:0;margin-block:0 .55em;}\n.care-source-endnotes :is(li,.care-endnote-preface,.care-endnote-continuation) p:last-child {margin-block-end:0;}\n.care-source-endnotes>.care-endnote-preface {margin-block-end:.8em;}\n.care-source-note-ref>a,.care-endnote-list>li>.care-endnote-return {color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 45%,transparent);text-underline-offset:.2em;}\n.care-source-note-ref>a:hover,.care-endnote-list>li>.care-endnote-return:hover {text-decoration-color:currentColor;}\n.care-source-note-ref>a:focus-visible,.care-endnote-list>li>.care-endnote-return:focus-visible {outline:1px solid currentColor;outline-offset:3px;border-radius:2px;}\n.care-endnote-list>li:has(>.care-endnote-return) {position:relative;}\n.care-endnote-list>li:has(>.care-endnote-return)::marker {content:\"\";}\n.care-endnote-list>li>.care-endnote-return {position:absolute;inset-block-start:0;inset-inline-end:100%;margin-inline-end:.25em;white-space:nowrap;color:color-mix(in srgb,currentColor 76%,transparent);font-variant-numeric:tabular-nums;}\n.librarian-library {\n  display: flex;\n  align-items: center;\n  flex: none;\n  gap: .62rem;\n  inline-size: 100%;\n  min-block-size: 2.85rem;\n  padding: .54rem .6rem;\n  border: 1px solid var(--research-rule);\n  border-radius: .72rem;\n  color: var(--ink);\n  text-align: start;\n  box-shadow: var(--companion-raised-edge);\n}\n.librarian-library {\n  background: var(--companion-control-finish), color-mix(in srgb, var(--accent) 8%, var(--research-control));\n}\n.librarian-library > span { display: grid; gap: .13rem; flex: 1; min-inline-size: 0; }\n.librarian-library strong { font-size: .76rem; font-weight: 650; }\n.librarian-library small { font-size: .65rem; font-weight: 400; color: var(--muted); }\n.librarian-library-book { inline-size: 1.18rem; block-size: 1.18rem; color: var(--accent); }\n.librarian-library > .icon:last-child { inline-size: .9rem; block-size: .9rem; color: var(--muted); }\n.librarian-library:is(:hover, :focus-visible) { border-color: var(--accent); background: var(--companion-control-finish), var(--wash); }\n\u003c/style>\u003cnoscript>\u003cstyle>.js-control,.reader-progress,.nav-tabs,.contents-search,.panel-close{display:none!important}.source-reader #reader-panel-tools[hidden]{display:block!important}.source-reader .contents-panel{overflow:auto}[data-reader-opening]{margin-bottom:1.5rem}[data-reader-opening] .page-slot{width:min(100%,168mm);height:auto;aspect-ratio:210/297;container-type:inline-size}[data-reader-opening] .reading-page{width:100%!important;height:100%!important;transform:none}[data-reader-opening] .page-content{padding:8% 10%}[data-reader-opening] .document-title[data-title-page]{padding:0}[data-reader-opening] .book-title{max-width:56.45cqw;font-size:4.4cqw}[data-reader-opening] .book-author{font-size:1.976cqw;margin-top:1.915cqw}\u003c/style>\u003c/noscript>\u003c/head>\u003cbody class=\"source-reader\" data-reader-theme=\"paper\" data-passages=\"false\" data-aq=\"false\" data-nav-open=\"false\">\u003ca class=\"skip\" href=\"#source-text\">Skip to text\u003c/a>\u003cheader class=\"reader-masthead\" lang=\"en\">\n  \u003ca class=\"reader-back-link\" data-reader-back href=\"/library.html\">Back to Library\u003c/a>\n  \u003cdiv class=\"reader-book-identity\">\u003cspan data-reader-title>\u003c/span>\u003cspan data-reader-edition hidden>\u003c/span>\u003c/div>\n\u003c/header>\n\u003cdiv class=\"reader-page-controls js-control\" role=\"group\" aria-label=\"Reader controls\" hidden>\n  \u003cbutton type=\"button\" data-reader-step=\"-1\" title=\"Previous page\" aria-label=\"Previous page\" disabled>\u003cspan aria-hidden=\"true\">\u2039\u003c/span>\u003c/button>\n  \u003clabel class=\"reader-page-count\">\u003cspan class=\"sr-only\">Go to page\u003c/span>\u003cinput data-reader-page-input type=\"text\" inputmode=\"numeric\" pattern=\"[0-9]+\" autocomplete=\"off\" value=\"1\">\u003cspan aria-hidden=\"true\" data-reader-page-count>/ \u2026\u003c/span>\u003c/label>\n  \u003cbutton type=\"button\" data-reader-step=\"1\" title=\"Next page\" aria-label=\"Next page\" disabled>\u003cspan aria-hidden=\"true\">\u203a\u003c/span>\u003c/button>\n  \u003cdiv class=\"reader-dock-zoom\" role=\"group\" aria-label=\"Zoom\">\n    \u003cbutton type=\"button\" id=\"reader-zoom-out\" title=\"Zoom out\" aria-label=\"Zoom out\">\u2212\u003c/button>\n    \u003cbutton type=\"button\" id=\"reader-zoom-value\" title=\"Actual size\" aria-label=\"Reset zoom to 100%\">82%\u003c/button>\n    \u003cbutton type=\"button\" id=\"reader-zoom-in\" title=\"Zoom in\" aria-label=\"Zoom in\">+\u003c/button>\n    \u003cselect id=\"reader-zoom-fit\" aria-label=\"Fit pages\">\u003coption value=\"\" disabled>Fit\u003c/option>\u003coption value=\"page\">Fit page\u003c/option>\u003coption value=\"fit\">Fit width\u003c/option>\u003c/select>\n  \u003c/div>\n  \u003cbutton type=\"button\" data-open-reader-downloads title=\"Download\" aria-label=\"Download\" aria-controls=\"reader-panel-tools\" hidden>\u003csvg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\u003cpath d=\"M10 2.8v9.4m-3.4-3.4 3.4 3.4 3.4-3.4M3.7 12.5v3.8h12.6v-3.8\"/>\u003c/svg>\u003c/button>\n\u003c/div>\n\u003cbutton type=\"button\" class=\"reader-fab reader-library-launcher\" data-open-reader-library aria-label=\"Open Library pane\" aria-expanded=\"false\" title=\"Open Library pane\" hidden>\u003c/button>\n\u003cdetails id=\"reader-navigation\" class=\"reader-navigation\" lang=\"en\">\u003csummary class=\"reader-fab\" title=\"Contents, pages and reading tools\" aria-label=\"Contents, pages and reading tools\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\u003cpath d=\"M4 5.5A2.5 2.5 0 0 1 6.5 3H11a2 2 0 0 1 2 2v14.5a2.7 2.7 0 0 0-2-1H6.5A2.5 2.5 0 0 1 4 16V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H15a2 2 0 0 0-2 2v14.5a2.7 2.7 0 0 1 2-1h2.5A2.5 2.5 0 0 0 20 16V5.5Z\"/>\u003c/svg>\u003cspan class=\"sr-only\">Contents\u003c/span>\u003c/summary>\u003caside class=\"contents-panel\" aria-label=\"CARE the Librarian\">\u003cdiv class=\"nav-head\">\u003cspan>CARE the Librarian\u003c/span>\u003cbutton type=\"button\" data-close-navigation class=\"panel-close\" aria-label=\"Close CARE the Librarian\" title=\"Close CARE the Librarian\">\u003csvg viewBox=\"0 0 20 20\" aria-hidden=\"true\">\u003cpath d=\"m5 5 10 10m0-10L5 15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>\u003c/svg>\u003c/button>\u003c/div>\u003cbutton type=\"button\" class=\"librarian-library\" data-reader-library-destination hidden title=\"Browse the Library beside this book\">\n          \u003csvg class=\"icon librarian-library-book\" aria-hidden=\"true\" viewBox=\"0 0 20 20\">\u003cpath d=\"M10 5.3C7.7 3.7 4.7 3.2 2.5 4v11c2.3-.8 5.3-.3 7.5 1.3 2.2-1.6 5.2-2.1 7.5-1.3V4c-2.2-.8-5.2-.3-7.5 1.3ZM10 5.3v11\"/>\u003c/svg>\n          \u003cspan>\u003cstrong>Open Library\u003c/strong>\u003csmall>Browse beside this book\u003c/small>\u003c/span>\n          \u003csvg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 20 20\">\u003cpath d=\"M4 10h12m-5-5 5 5-5 5\"/>\u003c/svg>\n        \u003c/button>\u003cdiv class=\"nav-tabs\" role=\"tablist\" aria-label=\"Library panels\">\u003cbutton id=\"reader-tab-contents\" type=\"button\" role=\"tab\" data-nav-tab=\"contents\" aria-selected=\"true\" aria-controls=\"reader-panel-contents\" tabindex=\"0\">\u003csvg viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\">\u003cpath d=\"M4 4h16v16H4zM9 4v16M12 8h5m-5 4h5m-5 4h3\" stroke=\"currentColor\" stroke-width=\"1.3\" stroke-linecap=\"round\"/>\u003c/svg>\u003cspan>Contents\u003c/span>\u003c/button>\u003cbutton id=\"reader-tab-pages\" type=\"button\" role=\"tab\" data-nav-tab=\"pages\" aria-selected=\"false\" aria-controls=\"reader-panel-pages\" tabindex=\"-1\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\">\u003crect x=\"4\" y=\"3\" width=\"7\" height=\"8\" rx=\"1\"/>\u003crect x=\"14\" y=\"3\" width=\"6\" height=\"8\" rx=\"1\"/>\u003crect x=\"4\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/>\u003crect x=\"14\" y=\"14\" width=\"6\" height=\"7\" rx=\"1\"/>\u003c/svg>\u003cspan>Pages\u003c/span>\u003c/button>\u003cbutton id=\"reader-tab-tools\" type=\"button\" role=\"tab\" data-nav-tab=\"tools\" aria-selected=\"false\" aria-controls=\"reader-panel-tools\" tabindex=\"-1\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\">\u003cpath d=\"M3 7h6m4 0h8M3 17h10m4 0h4\"/>\u003ccircle cx=\"11\" cy=\"7\" r=\"2\"/>\u003ccircle cx=\"15\" cy=\"17\" r=\"2\"/>\u003c/svg>\u003cspan>Tools\u003c/span>\u003c/button>\u003c/div>\u003clabel class=\"contents-search\">\u003cspan class=\"sr-only\">Find a section\u003c/span>\u003cinput id=\"contents-search\" type=\"search\" placeholder=\"Find a section\" autocomplete=\"off\">\u003c/label>\u003cdiv id=\"reader-panel-contents\" data-nav-panel=\"contents\" role=\"tabpanel\" aria-labelledby=\"reader-tab-contents\">\u003col class=\"contents-list\">\u003cli class=\"contents-row\" data-source-title=\"Source section\">\u003ca class=\"contents-link\" href=\"/pane/001-source-section/\" data-source-target=\"source-pane\" data-source-title=\"Source section\" aria-current=\"page\">\u003cspan class=\"contents-number\" hidden>01\u003c/span>\u003cspan>Source section\u003c/span>\u003c/a>\u003c/li>\u003c/ol>\u003c/div>\u003cdiv id=\"reader-panel-pages\" data-nav-panel=\"pages\" role=\"tabpanel\" aria-labelledby=\"reader-tab-pages\" hidden>\u003cdiv class=\"page-thumbnails\" data-pages-list>\u003c/div>\u003c/div>\u003cdiv id=\"reader-panel-tools\" data-nav-panel=\"tools\" role=\"tabpanel\" aria-labelledby=\"reader-tab-tools\" hidden>\u003csection id=\"reader-tools\" class=\"tools-panel\" aria-label=\"Reading tools\">\u003cdiv class=\"control-row js-control\">\u003clabel class=\"control-label\" for=\"reader-language\">Language\u003c/label>\u003cselect id=\"reader-language\">\u003coption value=\"/pane/001-source-section/\">und \u00b7 Original\u003c/option>\u003c/select>\u003c/div>\u003cnoscript>\u003cul class=\"language-links\">\u003c/ul>\u003c/noscript>\u003cdiv class=\"control-row js-control\">\u003clabel class=\"control-label\" for=\"reader-theme\">Paper\u003c/label>\u003cselect id=\"reader-theme\">\u003coption value=\"green\">Deep green\u003c/option>\u003coption value=\"blue\">Blue slate\u003c/option>\u003coption value=\"paper\" selected>Light paper\u003c/option>\u003c/select>\u003c/div>\u003cdiv class=\"control-row text-size-row js-control\">\u003clabel class=\"control-label\" for=\"text-size\">Text size\u003c/label>\u003cdiv class=\"text-size-control\">\u003cspan aria-hidden=\"true\">A\u003c/span>\u003cinput id=\"text-size\" type=\"range\" min=\"18\" max=\"27\" value=\"19\" step=\"1\">\u003cspan aria-hidden=\"true\">A\u003c/span>\u003coutput id=\"text-size-value\" for=\"text-size\">19\u003c/output>\u003c/div>\u003c/div>\u003cdiv class=\"mark-controls\">\u003clabel class=\"control-row js-control\" for=\"passage-toggle\">\u003cspan class=\"control-label\">Passage marks\u003c/span>\u003cinput class=\"switch-control\" id=\"passage-toggle\" type=\"checkbox\">\u003c/label>\u003clabel class=\"control-row js-control\" for=\"aq-toggle\" title=\"AQ per line. Letters A\u2013Z score 10\u201335. Digits keep their value.\">\u003cspan class=\"control-label\">AQ per line\u003c/span>\u003cinput class=\"switch-control\" id=\"aq-toggle\" type=\"checkbox\">\u003c/label>\u003c/div>\u003cdiv class=\"panel-divider\">\u003c/div>\u003cdiv class=\"download-section\" data-download-scope=\"book\" tabindex=\"-1\">\u003cnoscript>\u003cspan id=\"download\">\u003c/span>\u003c/noscript>\u003cp class=\"control-label\">Download und edition\u003c/p>\u003cdiv class=\"download-links\">\u003ca download href=\"#download\">TXT\u003c/a>\u003c/div>\u003cp class=\"control-note\">Whole book \u00b7 Clean source edition\u003c/p>\u003c/div>\u003cdiv class=\"panel-actions\">\u003ca class=\"open-care-action\" href=\"/library.html#book=pane&amp;source=pane\">\u003csvg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\u003cpath d=\"M4 5.5A2.5 2.5 0 0 1 6.5 3H11a2 2 0 0 1 2 2v14.5a2.7 2.7 0 0 0-2-1H6.5A2.5 2.5 0 0 1 4 16V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H15a2 2 0 0 0-2 2v14.5a2.7 2.7 0 0 1 2-1h2.5A2.5 2.5 0 0 0 20 16V5.5Z\"/>\u003c/svg>\u003cspan>Open in CARE\u003c/span>\u003cspan aria-hidden=\"true\">\u2197\u003c/span>\u003c/a>\u003ca href=\"/library.html\">Library home \u003cspan aria-hidden=\"true\">\u2197\u003c/span>\u003c/a>\u003c/div>\u003cdetails class=\"edition-note\">\u003csummary>Edition &amp; source\u003c/summary>\u003c/details>\u003c/section>\u003c/div>\u003cp data-contents-empty class=\"empty-contents\" hidden>No matching sections.\u003c/p>\u003cdiv class=\"reader-progress\">\u003cdiv class=\"progress-track\">\u003cspan class=\"progress-fill\">\u003c/span>\u003c/div>\u003cspan class=\"progress-label\" data-reading-progress>0%\u003c/span>\u003c/div>\u003c/aside>\u003c/details>\u003cmain id=\"source-document\" class=\"reader-document\" data-book-edition=\"/pane\" data-chapter-source=\"pane\">\u003cscript data-reader-opening-script>// Runs before the first sheet is parsed, including in standalone downloaded books.\n(() => {\n  const main = document.currentScript.parentElement;\n  // Only the neutral online address negotiates a language. A passage citation\n  // belongs to the exact original text. Standalone and explicitly chosen editions\n  // always keep their own wording, even in a browser with different preferences.\n  const options = [...(document.getElementById('reader-language')?.options || [])];\n  const online = ['https:', 'http:'].includes(location.protocol);\n  const canonicalUrl = document.querySelector('link[rel=\"canonical\"]')?.href;\n  const canonicalPath = canonicalUrl && new URL(canonicalUrl).pathname.replace(/\\/$/, '');\n  if (online && canonicalPath === location.pathname.replace(/\\/$/, '') && options.length > 1 &&\n      options.some(option => option.selected && option.hasAttribute('data-original')) &&\n      !location.hash.startsWith('#ref=')) {\n    const request = new URLSearchParams(location.search);\n    const explicit = request.get('language');\n    const preferences = explicit ? [explicit] : navigator.languages || [navigator.language];\n    const available = new Map(options.map(option => [option.lang.toLowerCase(), option]));\n    let chosen;\n    for (const preference of preferences) {\n      let code = String(preference).toLowerCase();\n      while (code && !chosen) {\n        chosen = available.get(code);\n        const parent = code.lastIndexOf('-');\n        if (parent \u003c 0) break;\n        code = code.slice(0, parent);\n      }\n      if (chosen) break;\n    }\n    if (chosen && !chosen.hasAttribute('data-original') &&\n        !(chosen.hasAttribute('data-pane-edition') && location.hash === '#download')) {\n      const target = new URL(chosen.value, location.href);\n      if (target.origin === location.origin) {\n        if (!chosen.hasAttribute('data-pane-edition')) {\n          target.search = location.search;\n          target.hash = location.hash;\n        }\n        location.replace(target.href);\n        return;\n      }\n    }\n  }\n  // A permanent chapter link has its own crawlable HTML. Reading it online opens\n  // the already-generated edition at the same chapter, with the book's true folios.\n  if (main.dataset.chapterSource && ['https:', 'http:'].includes(location.protocol)) {\n    const book = new URL(main.dataset.bookEdition, location.href);\n    const canonical = document.querySelector('link[rel=\"canonical\"]')?.href;\n    const cleanPath = path => path.replace(/\\/$/, '');\n    if (book.origin === location.origin && canonical &&\n        cleanPath(new URL(canonical).pathname) === cleanPath(location.pathname) &&\n        cleanPath(book.pathname) !== cleanPath(location.pathname)) {\n      book.search = location.search;\n      const chapter = 'source-' + main.dataset.chapterSource;\n      const go = target => {\n        book.hash = encodeURIComponent(target).replace(/^ref%3D/, 'ref=');\n        location.replace(book.href);\n      };\n      let requested = '';\n      try { requested = decodeURIComponent(location.hash.slice(1)); } catch {}\n      if (requested.startsWith('ref=') && !('translatedChapter' in main.dataset)) {\n        // The chapter's source HTML proves which exact passage IDs are aligned.\n        document.addEventListener('DOMContentLoaded', () => {\n          go(document.getElementById(requested)?.hasAttribute('data-passage-id') ? requested : chapter);\n        }, {once:true});\n      } else {\n        if (requested === 'download') book.searchParams.set('chapter', main.dataset.chapterSource);\n        go(requested === 'download' || requested === 'document-contents-title' ? requested : chapter);\n      }\n      return;\n    }\n  }\n  // The download fragment opens the tools. A chapter can independently identify\n  // the place where reading continues when those tools are closed.\n  if (location.hash === '#download') {\n    const chapter = new URLSearchParams(location.search).get('chapter');\n    if (chapter) {\n      const settle = () => {\n        const section = document.getElementById('source-' + chapter);\n        const finished = ['true', 'continuous'].includes(main.dataset.pagesReady);\n        if (!section && !finished) return;\n        if (section && main.contains(section)) section.scrollIntoView({behavior:'instant'});\n        document.removeEventListener('care-source-pages-added', settle);\n        document.removeEventListener('care-source-pages-changed', settle);\n      };\n      document.addEventListener('care-source-pages-added', settle);\n      document.addEventListener('care-source-pages-changed', settle);\n    }\n  }\n  const width = 210 * 96 / 25.4, height = 297 * 96 / 25.4;\n  const phone = matchMedia('(hover:none) and (pointer:coarse) and (max-width:700px), (hover:none) and (pointer:coarse) and (max-height:500px)');\n  const key = 'care-source-pages-v1';\n  let saved = {};\n  try { saved = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}\n  let zoom = ['fit', 'page'].includes(saved.zoom) ? saved.zoom : null;\n  if (Number.isFinite(saved.zoom)) zoom = Math.max(.25, Math.min(2.5, saved.zoom));\n  let theme = ['green', 'blue', 'paper'].includes(saved.theme) ? saved.theme : 'paper';\n  let manualPan = false, appliedScale = 0;\n  const applyScale = ({fitWindow = false} = {}) => {\n    if (fitWindow) manualPan = false;\n    const fit = Math.max(1, main.clientWidth) / width;\n    const fitPage = Math.min(fit, Math.max(100, window.innerHeight - 110) / height);\n    let scale = Math.min(.92, fit);\n    if (zoom === 'page') scale = fitPage;\n    else if (zoom === 'fit' || phone.matches) scale = fit;\n    else if (zoom !== null) scale = manualPan ? zoom : Math.min(zoom, fit);\n    if (scale !== appliedScale) {\n      appliedScale = scale;\n      main.style.setProperty('--page-scale', String(scale));\n      main.style.setProperty('--slot-width', (width * scale) + 'px');\n      main.style.setProperty('--slot-height', (height * scale) + 'px');\n      document.body.dataset.pageZoom = String(scale);\n      const indicator = document.getElementById('reader-zoom-value');\n      if (indicator) indicator.textContent = Math.round(scale * 100) + '%';\n    }\n    const mode = document.getElementById('reader-zoom-fit');\n    const fitMode = typeof zoom === 'string' ? zoom : '';\n    if (mode && mode.value !== fitMode) mode.value = fitMode;\n    return scale;\n  };\n  function save() {\n    try { localStorage.setItem(key, JSON.stringify({zoom, theme})); } catch {}\n  }\n  main.readerPaper = {\n    width, height, phone, applyScale,\n    setZoom(value) {\n      zoom = value;\n      manualPan = typeof zoom === 'number';\n      const scale = applyScale();\n      save();\n      return scale;\n    },\n    setTheme(value) { theme = value; document.body.dataset.readerTheme = theme; save(); }\n  };\n  document.body.dataset.readerTheme = theme;\n  applyScale();\n  main.dataset.pagesReady = 'opening';\n  // Failed or blocked module loading still leaves every ordinary HTML passage available.\n  window.addEventListener('load', () => {\n    if (main.dataset.pagesReady === 'opening') main.dataset.pagesReady = 'continuous';\n  }, {once:true});\n})();\n\u003c/script>\u003cdiv class=\"reading-pages\" data-reader-opening>\u003cdiv class=\"page-slot\" data-page-number=\"1\">\u003carticle id=\"reading-page-1\" class=\"reading-page\" data-page-number=\"1\" data-page-kind=\"title\">\u003cdiv class=\"page-content\">\u003cheader class=\"document-title\" data-title-page>\u003ch1 class=\"book-title\">Source pane\u003c/h1>\u003cp class=\"book-author\">\u003c/p>\u003c/header>\u003c/div>\u003c/article>\u003c/div>\u003c/div>\u003carticle class=\"reader-paper\" data-reader-source-flow>\u003cnav class=\"document-contents\" data-contents-page aria-labelledby=\"document-contents-title\">\u003ch2 id=\"document-contents-title\">\u003ca href=\"/pane#document-contents-title\">Contents of the whole book\u003c/a>\u003c/h2>\u003col class=\"document-contents-list\">\u003cli>\u003ca href=\"#source-pane\">\u003cspan class=\"toc-order\" hidden>1\u003c/span>\u003cspan class=\"toc-title\">Source section\u003c/span>\u003cspan class=\"toc-page\" data-page-ref=\"source-pane\">\u003c/span>\u003c/a>\u003c/li>\u003c/ol>\u003c/nav>\u003cdiv id=\"source-text\">\u003csection class=\"source-section\" id=\"source-pane\" data-source-id=\"pane\" lang=\"und\" dir=\"auto\">\u003ch2 class=\"source-section-title\">Source section\u003c/h2>\u003cp class=\"unavailable\" lang=\"en\">This section\u2019s original source text has not been published.\u003c/p>\u003c/section>\u003c/div>\u003cnav class=\"section-nav\" aria-label=\"Source section navigation\" lang=\"en\">\u003ca href=\"/pane#source-pane\">Read in the complete book\u003c/a>\u003c/nav>\u003c/article>\u003c/main>\u003cscript type=\"module\" data-source-reader-runtime>/* Fixed reading sheets measured at their logical size, independently of zoom. */\n\nexport function fittedPrefix(length, fits) {\n  let low = 0, high = length;\n  while (low \u003c high) {\n    const middle = Math.ceil((low + high) / 2);\n    if (fits(middle)) low = middle;\n    else high = middle - 1;\n  }\n  return low;\n}\n\nexport function readableBoundary(text, limit) {\n  let end = Math.min(text.length, Math.max(0, limit));\n  if (end === text.length) return end;\n  if (end > 0 && /[\\uDC00-\\uDFFF]/.test(text[end]) && /[\\uD800-\\uDBFF]/.test(text[end - 1])) end -= 1;\n  const floor = Math.max(1, end - Math.min(180, Math.floor(end / 3)));\n  for (let at = end; at > floor; at -= 1) {\n    if (/\\s/.test(text[at - 1])) return at;\n  }\n  return end;\n}\n\nconst TEXT_BLOCK = 'p,h1,h2,h3,h4,h5,h6';\n\nfunction textIndex(element, document) {\n  const walker = document.createTreeWalker(element, 4);\n  const nodes = [];\n  let end = 0, previousBlock, span;\n  for (let node = walker.nextNode(); node; node = walker.nextNode()) {\n    if (!node.length) continue;\n    const start = end;\n    end += node.length;\n    const block = node.parentElement?.closest(TEXT_BLOCK);\n    if (block !== previousBlock) {\n      span = block ? { start, end } : null;\n      previousBlock = block;\n    }\n    if (span) span.end = end;\n    nodes.push({ node, start, end, span });\n  }\n  return nodes;\n}\n\nfunction indexedTextAt(nodes, offset, endBoundary) {\n  let low = 0, high = nodes.length - 1;\n  while (low \u003c high) {\n    const middle = Math.floor((low + high) / 2);\n    if (nodes[middle].end \u003c offset || (!endBoundary && nodes[middle].end === offset)) low = middle + 1;\n    else high = middle;\n  }\n  return nodes[low];\n}\n\nexport function sliceElement(element, start, end, document, nodes = textIndex(element, document)) {\n  const part = element.cloneNode(false);\n  if (!nodes.length || start === end) return part;\n  const range = document.createRange();\n  const first = indexedTextAt(nodes, start, false), last = indexedTextAt(nodes, end, true);\n  range.setStart(first.node, start - first.start);\n  range.setEnd(last.node, end - last.start);\n  let contents = range.cloneContents();\n  // A Range within one paragraph/link omits all of its surrounding elements.\n  const ancestor = range.commonAncestorContainer;\n  let wrapper = ancestor.nodeType === 1 ? ancestor : ancestor.parentElement;\n  while (wrapper && wrapper !== element) {\n    const copy = wrapper.cloneNode(false);\n    copy.append(contents);\n    contents = copy;\n    wrapper = wrapper.parentElement;\n  }\n  part.append(contents);\n  // Mark a break inside a block, even when the cut falls between nested links.\n  // A cut between two original paragraphs keeps both paragraph boundaries.\n  if (first.span && start > first.span.start) {\n    const block = part.matches(TEXT_BLOCK) ? part : part.querySelector(TEXT_BLOCK);\n    if (block) block.dataset.continuesFrom = '';\n  }\n  if (last.span && end \u003c last.span.end) {\n    const block = part.matches(TEXT_BLOCK) ? part : Array.from(part.querySelectorAll(TEXT_BLOCK)).at(-1);\n    if (block) block.dataset.continuesTo = '';\n  }\n  if (start > 0) {\n    const note = first.node.parentElement?.closest('.care-endnote-list > li');\n    if (note?.contains(indexedTextAt(nodes, start, true).node)) {\n      const continuation = part.querySelector('.care-endnote-list > li');\n      if (continuation) continuation.dataset.continuesNote = '';\n    }\n  }\n  if (start === 0) {\n    const marker = element.querySelector(':scope > .passage-marker');\n    if (marker) part.prepend(marker.cloneNode(true));\n  }\n  return part;\n}\n\nfunction readingSheet(document, kind, number) {\n  const slot = document.createElement('div');\n  slot.className = 'page-slot';\n  slot.dataset.pageNumber = String(number);\n  slot.style.width = 'var(--slot-width)';\n  slot.style.height = 'var(--slot-height)';\n  const page = document.createElement('article');\n  page.className = 'reading-page';\n  page.dataset.pageNumber = String(number);\n  page.dataset.pageKind = kind;\n  const inner = document.createElement('div');\n  inner.className = 'page-content';\n  const footer = document.createElement('footer');\n  footer.className = 'page-number';\n  footer.setAttribute('aria-label', `Reading page ${number}`);\n  footer.textContent = String(number);\n  page.append(inner, footer);\n  slot.append(page);\n  return { slot, page, inner };\n}\n\nfunction makeThumbnail(document, page, link, pageWidth) {\n  if (link.dataset.previewReady) return;\n  const sheet = page.cloneNode(true);\n  sheet.classList.add('thumbnail-sheet');\n  sheet.style.textAlign = 'start';\n  sheet.setAttribute('aria-hidden', 'true');\n  sheet.setAttribute('inert', '');\n  for (const node of [sheet, ...sheet.querySelectorAll('[id]')]) node.removeAttribute('id');\n  sheet.querySelectorAll('.aq-overlay').forEach(node => node.remove());\n  const mini = link.querySelector('.mini-page');\n  mini.style.setProperty('--thumbnail-scale', String((mini.clientWidth || 156) / pageWidth));\n  mini.append(sheet);\n  link.dataset.previewReady = 'true';\n}\n\nexport function initialisePagedReader(document, window) {\n  const main = document.getElementById('source-document');\n  const flow = main?.querySelector('[data-reader-source-flow]');\n  if (!flow || !main.readerPaper || main.dataset.pagesReady !== 'opening') return null;\n  const paper = main.readerPaper;\n  main.dataset.pagesReady = 'pending';\n  const units = [];\n  const sectionTitles = new Map();\n  const flowMarkers = new Map();\n  for (const section of flow.querySelectorAll('.source-section[data-source-id]')) {\n    const sectionTemplate = section.cloneNode(false);\n    const title = section.dataset.sourceTitle || section.querySelector('.source-section-title')?.textContent;\n    if (title) sectionTitles.set(section.dataset.sourceId, title);\n    const marker = section.querySelector(':scope > .source-flow-marker');\n    if (marker) flowMarkers.set(section.dataset.sourceId, marker);\n    const children = section.querySelectorAll('.source-section-title,.source-text > .source-passage,.source-text > .care-source-endnotes,.unavailable');\n    for (const node of children) {\n      node.dataset.readerUnit = String(units.length);\n      units.push({ section: sectionTemplate, node, heading: node.matches('.source-section-title') });\n    }\n  }\n  if (flowMarkers.size) document.body.dataset.readerCitationMargin = '';\n  let openingCover = main.querySelector('[data-reader-opening]');\n  const title = openingCover?.querySelector('[data-title-page]');\n  const toc = flow.querySelector('[data-contents-page]')?.cloneNode(true);\n  const tail = flow.querySelector('.section-nav')?.cloneNode(true);\n  const theme = document.getElementById('reader-theme');\n  if (theme) {\n    theme.value = document.body.dataset.readerTheme;\n    theme.addEventListener('change', () => paper.setTheme(theme.value));\n  }\n  let stack, pages = [], slots = [], links = [], currentPage = 1;\n  const pageControls = document.querySelector('.reader-page-controls');\n  const pageInput = pageControls?.querySelector('[data-reader-page-input]');\n  const pageCount = pageControls?.querySelector('[data-reader-page-count]');\n  const pageSteps = pageControls?.querySelectorAll('[data-reader-step]') || [];\n  let pendingPage;\n  let thumbnailObserver, progressFrame, revision = 0;\n  const emit = (name, detail) => document.dispatchEvent(new window.CustomEvent(name, { detail }));\n  const scalePages = paper.applyScale;\n  scalePages();\n\n  // The page that contains the reading line stays current, even on tall sheets.\n  const visibleIndex = (y = window.innerHeight * .18) => {\n    let low = 0, high = slots.length - 1;\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      if (slots[middle].getBoundingClientRect().bottom \u003c y) low = middle + 1;\n      else high = middle;\n    }\n    return low;\n  };\n  function rescale(changeScale, previousHeight = window.innerHeight) {\n    const readingLine = previousHeight * .18;\n    const slot = window.scrollY > 0 ? slots[visibleIndex(readingLine)] : null;\n    const top = slot ? slot.getBoundingClientRect().top : 0;\n    const oldScale = Number(document.body.dataset.pageZoom) || 1;\n    const scale = changeScale();\n    if (scale !== oldScale) {\n      if (slot) {\n        // Keep the point on the sheet under the reading line through the scale change.\n        const position = (readingLine - top) / oldScale;\n        const delta = slot.getBoundingClientRect().top + position * scale - window.innerHeight * .18;\n        if (Math.abs(delta) > .5) window.scrollBy({top:delta, behavior:'instant'});\n      }\n      emit('care-source-scale-changed');\n    }\n    scheduleProgress();\n  }\n  const setZoom = next => {\n    if (paper.phone.matches && typeof next !== 'string') return;  // Touch still supports native pinch.\n    rescale(() => paper.setZoom(typeof next === 'string' ? next : Math.max(.25, Math.min(2.5, next))));\n  };\n  const zoomBy = step => setZoom((Number(document.body.dataset.pageZoom) || 1) + step);\n  document.getElementById('reader-zoom-out')?.addEventListener('click', () => zoomBy(-.1));\n  document.getElementById('reader-zoom-in')?.addEventListener('click', () => zoomBy(.1));\n  document.getElementById('reader-zoom-fit')?.addEventListener('change', event => setZoom(event.target.value));\n  document.getElementById('reader-zoom-value')?.addEventListener('click', () => setZoom(1));\n\n  const goToPage = number => {\n    if (!Number.isSafeInteger(number) || number \u003c 1 || !slots.length) return false;\n    if (number > slots.length && main.dataset.pagesReady === 'reading') {\n      pendingPage = number;\n      return true;\n    }\n    pendingPage = undefined;\n    slots[Math.min(number, slots.length) - 1].scrollIntoView({block:'start', inline:'nearest', behavior:'instant'});\n    scheduleProgress();\n    return true;\n  };\n  for (const button of pageSteps) button.addEventListener('click', () => goToPage(visibleIndex() + 1 + Number(button.dataset.readerStep)));\n  pageInput?.addEventListener('focus', () => pageInput.select());\n  pageInput?.addEventListener('keydown', event => {\n    if (event.key !== 'Enter') return;\n    event.preventDefault();\n    if (!goToPage(Number(pageInput.value))) pendingPage = undefined;\n    pageInput.blur();\n  });\n  pageInput?.addEventListener('blur', () => { pageInput.value = String(pendingPage || visibleIndex() + 1); });\n  document.addEventListener('keydown', event => {\n    if (event.defaultPrevented || event.target.closest?.('input,select,textarea,button,a,summary,[contenteditable]') ||\n        document.getElementById('reader-navigation')?.open || document.getSelection()?.isCollapsed === false) return;\n    if ((event.metaKey || event.ctrlKey) && !event.altKey && !paper.phone.matches) {\n      if (!['+', '=', '-', '0'].includes(event.key)) return;\n      event.preventDefault();\n      if (event.key === '0') setZoom('page');\n      else zoomBy(event.key === '-' ? -.1 : .1);\n    } else if (!event.altKey && !event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(event.key) &&\n        goToPage(visibleIndex() + (event.key === 'ArrowLeft' ? 0 : 2))) event.preventDefault();\n  });\n\n  const refreshProgress = (force = false) => {\n    if (!slots.length) return;\n    const number = visibleIndex() + 1;\n    if (!force && currentPage === number) return;\n    links[currentPage - 1]?.removeAttribute('aria-current');\n    currentPage = number;\n    links[number - 1]?.setAttribute('aria-current', 'page');\n    document.body.dataset.currentReadingPage = String(number);\n    const measuring = main.dataset.pagesReady === 'reading';\n    if (pageControls) pageControls.hidden = false;\n    if (pageInput && document.activeElement !== pageInput) pageInput.value = String(pendingPage || number);\n    if (pageCount) pageCount.textContent = measuring ? '/ \u2026' : '/ ' + pages.length;\n    for (const button of pageSteps) button.disabled = Number(button.dataset.readerStep) \u003c 0 ? number === 1 : number === pages.length && !measuring;\n    document.querySelectorAll('[data-reading-progress]').forEach(node => { node.textContent = main.dataset.pagesReady === 'reading' ? String(number) : `${number} / ${pages.length}`; });\n    document.querySelectorAll('.progress-fill').forEach(node => { node.style.width = `${number / pages.length * 100}%`; });\n  };\n  const scheduleProgress = () => {\n    if (!progressFrame) progressFrame = window.requestAnimationFrame(() => { progressFrame = 0; refreshProgress(); });\n  };\n  window.addEventListener('scroll', scheduleProgress, { passive: true });\n\n  const installThumbnails = (append = false) => {\n    const list = document.querySelector('[data-pages-list]');\n    if (!list) return;\n    if (!append) {\n      thumbnailObserver?.disconnect();\n      thumbnailObserver = null;\n      links = [];\n      list.replaceChildren();\n    }\n    const start = links.length;\n    const added = pages.slice(start).map((page, index) => {\n      const number = start + index + 1;\n      const link = document.createElement('a');\n      const section = page.querySelector('.source-section');\n      const sectionName = section && sectionTitles.get(section.dataset.sourceId);\n      const label = sectionName || (page.dataset.pageKind === 'title' ? 'Title' : page.dataset.pageKind === 'contents' ? 'Contents' : '');\n      link.className = 'page-thumbnail';\n      link.href = `#reading-page-${number}`;\n      link.dataset.readerPageLink = String(number);\n      link.dataset.sourceTitle = `Page ${number} ${label}`;\n      link.setAttribute('aria-label', `Go to page ${number}${label ? ' \u00b7 ' + label : ''}`);\n      const preview = document.createElement('span');\n      preview.className = 'page-preview';\n      preview.setAttribute('aria-hidden', 'true');\n      const mini = document.createElement('span');\n      mini.className = 'mini-page';\n      preview.append(mini);\n      const caption = document.createElement('span');\n      caption.className = 'thumbnail-label';\n      caption.textContent = String(number);\n      link.append(preview, caption);\n      return link;\n    });\n    links.push(...added);\n    list.append(...added);\n    if (window.IntersectionObserver && !thumbnailObserver) {\n      const observer = new window.IntersectionObserver(entries => {\n        if (observer !== thumbnailObserver) return;\n        for (const entry of entries) {\n          if (!entry.isIntersecting) continue;\n          makeThumbnail(document, pages[Number(entry.target.dataset.readerPageLink) - 1], entry.target, paper.width);\n          observer.unobserve(entry.target);\n        }\n      }, { root: list, rootMargin: '250px' });\n      thumbnailObserver = observer;\n    }\n    for (const link of added) {\n      if (thumbnailObserver) thumbnailObserver.observe(link);\n      else makeThumbnail(document, pages[Number(link.dataset.readerPageLink) - 1], link, paper.width);\n    }\n  };\n  function readingLocation() {\n    const y = Math.min(100, window.innerHeight * .18);\n    const index = visibleIndex(y);\n    const current = pages[index] || main;\n    const rect = current.getBoundingClientRect();\n    const x = Math.min(window.innerWidth - 1, Math.max(1, (rect.left + rect.right) / 2));\n    const point = document.caretPositionFromPoint?.(x, y);\n    const range = !point && document.caretRangeFromPoint?.(x, y);\n    const node = point?.offsetNode || range?.startContainer;\n    const unit = node?.parentElement?.closest('[data-reader-unit]');\n    if (unit && current.contains(unit) && node.nodeType === 3 && !node.parentElement.closest('.aq-overlay,.passage-marker')) {\n      const before = document.createRange();\n      before.selectNodeContents(unit);\n      before.setEnd(node, point?.offset ?? range.startOffset);\n      const passage = node.parentElement.closest('[data-passage-id]');\n      return { unit: unit.dataset.readerUnit, passageId: passage?.dataset.passageId,\n        offset: Number(unit.dataset.readerOffset || 0) + before.toString().length, y };\n    }\n    const line = [...current.querySelectorAll('[data-reader-unit]')].find(el => el.getBoundingClientRect().bottom > y);\n    if (line && line.getBoundingClientRect().top \u003c window.innerHeight) {\n      return { unit: line.dataset.readerUnit, offset: Number(line.dataset.readerOffset || 0), y: line.getBoundingClientRect().top };\n    }\n    return { index, top: rect.top };\n  }\n\n  // Split continuations retain their original unit even after the printed\n  // passage anchor moves to an earlier sheet.\n  main.careSourcePosition = () => {\n    const selection = window.getSelection();\n    const selectedText = !selection?.isCollapsed && selection?.anchorNode?.parentElement;\n    const selected = selectedText && selectedText.closest('[data-reader-unit]');\n    const location = selected && stack?.contains(selected)\n      ? {unit:selected.dataset.readerUnit, passageId:selectedText.closest('[data-passage-id]')?.dataset.passageId}\n      : readingLocation();\n    const unit = units[location.unit];\n    if (!unit) return null;\n    return { sourceId:unit.section.dataset.sourceId, passageId:location.passageId || unit.node.dataset.passageId || '',\n      paneRow:unit.node.dataset.paneRow };\n  };\n\n  function restoreLocation(location) {\n    if (location.unit !== undefined) {\n      const pieces = [...stack.querySelectorAll(`[data-reader-unit=\"${location.unit}\"]`)];\n      const piece = pieces.reverse().find(el => Number(el.dataset.readerOffset || 0) \u003c= location.offset);\n      if (piece) {\n        const nodes = textIndex(piece, document);\n        if (nodes.length) {\n          const offset = Math.min(nodes.at(-1).end, location.offset - Number(piece.dataset.readerOffset || 0));\n          const point = indexedTextAt(nodes, offset, false);\n          const range = document.createRange();\n          range.setStart(point.node, offset - point.start);\n          range.collapse(true);\n          const rect = range.getClientRects()[0] || piece.getBoundingClientRect();\n          window.scrollBy({ top: rect.top - location.y, behavior: 'instant' });\n          return;\n        }\n      }\n    }\n    const slot = slots[Math.min(location.index ?? 0, slots.length - 1)];\n    if (slot) window.scrollBy({ top: slot.getBoundingClientRect().top - (location.top ?? 0), behavior: 'instant' });\n  }\n\n  async function reflow() {\n    const token = ++revision;\n    const first = main.dataset.pagesReady !== 'true';\n    const progressive = !stack;\n    const nextStack = document.createElement('div');\n    nextStack.className = 'reading-pages reader-page-stack';\n    const textSize = document.body.style.getPropertyValue('--reader-text-size');\n    nextStack.style.setProperty('--reader-text-size', textSize);\n    const probe = document.createElement('div');\n    probe.setAttribute('aria-hidden', 'true');\n    probe.setAttribute('inert', '');\n    probe.style.cssText = 'position:fixed;left:-100000px;top:0;width:210mm;height:297mm;visibility:hidden;contain:strict;pointer-events:none;';\n    probe.style.setProperty('--reader-text-size', textSize);\n    document.body.append(probe);\n    const nextPages = [], nextSlots = [], ids = new Map();\n    const sectionPages = new Map(), contentsRefs = [];\n    const placedMarkers = new Set();\n    let exposed = 0;\n    let page, inner, section, host, sectionKey;\n    const deferIds = el => {\n      for (const node of [el, ...el.querySelectorAll('[id]')]) {\n        if (!node.id) continue;\n        if (!ids.has(node.id)) ids.set(node.id, node);\n        node.removeAttribute('id');\n      }\n    };\n    const newPage = kind => {\n      if (section && section.childElementCount === 1 && !host.childElementCount) section.remove();\n      if (page) nextSlots.at(-1).append(page);\n      const number = nextPages.length + 1;\n      const sheet = readingSheet(document, kind, number);\n      page = sheet.page;\n      inner = sheet.inner;\n      const slot = sheet.slot;\n      ids.set(`reading-page-${number}`, page);\n      if (kind === 'text' && !ids.has('source-text')) ids.set('source-text', slot);\n      nextSlots.push(slot);\n      nextPages.push(page);\n      probe.replaceChildren(page);\n      section = host = sectionKey = null;\n    };\n    const fits = () => inner.clientHeight > 0 && inner.scrollHeight \u003c= inner.clientHeight;\n    const requireFit = () => {\n      if (!fits()) throw new Error('The page content needs more than one sheet.');\n    };\n    const startSection = unit => {\n      if (sectionKey === unit.section.dataset.sourceId) return;\n      section = unit.section.cloneNode(false);\n      sectionKey = section.dataset.sourceId;\n      section.removeAttribute('id');\n      inner.append(section);\n      host = document.createElement('div');\n      host.className = 'source-text';\n      section.append(host);\n    };\n    const appendUnit = (unit, copy) => {\n      startSection(unit);\n      if (unit.heading) section.insertBefore(copy, host);\n      else host.append(copy);\n    };\n    const acceptUnit = (unit, copy) => {\n      // Keep the reference with the first actual words, including when a trial\n      // at the foot of the previous sheet could not fit a single word.\n      const sourceId = unit.section.dataset.sourceId;\n      if (!unit.heading && flowMarkers.has(sourceId) && !placedMarkers.has(sourceId) &&\n          (copy.textContent.trim() || copy.querySelector('img'))) {\n        section.insertBefore(flowMarkers.get(sourceId).cloneNode(true), host);\n        placedMarkers.add(sourceId);\n      }\n      if (!sectionPages.has(unit.section.id)) {\n        sectionPages.set(unit.section.id, nextPages.length);\n        if (unit.section.id) ids.set(unit.section.id, section);\n      }\n      deferIds(copy);\n    };\n    function reveal(count, complete) {\n      const replacing = stack !== nextStack;\n      const previous = stack;\n      const location = replacing ? readingLocation() : null;\n      let hashId;\n      if (first && window.location.hash) {\n        try { hashId = decodeURIComponent(window.location.hash.slice(1)); } catch {}\n      }\n      const knownTarget = hashId && previous?.contains(document.getElementById(hashId));\n      const added = nextSlots.slice(exposed, count);\n      nextStack.append(...added);\n      if (replacing) main.replaceChildren(nextStack);\n      stack = nextStack;\n      exposed = count;\n      pages = nextPages.slice(0, count);\n      slots = nextSlots.slice(0, count);\n      for (const [id, node] of ids) {\n        if (node.id !== id && nextStack.contains(node)) node.id = id;\n      }\n      // Printed and miniature contents use the same folios. Unmeasured destinations\n      // keep their real links and acquire a number when their sheet is available.\n      const previewRefs = document.querySelectorAll('.thumbnail-sheet [data-page-ref]');\n      for (const ref of [...contentsRefs, ...previewRefs]) {\n        const folio = sectionPages.get(ref.dataset.pageRef);\n        const label = folio \u003c= count ? String(folio) : complete ? '' : '\u2026';\n        if (ref.textContent !== label) ref.textContent = label;\n      }\n      main.dataset.pagesReady = complete ? 'true' : 'reading';\n      if (complete) document.body.dataset.paginated = 'true';\n      if (replacing) scalePages();\n      installThumbnails(!replacing);\n      const target = hashId && document.getElementById(hashId);\n      if (target && !knownTarget && stack.contains(target)) target.scrollIntoView({behavior:'instant'});\n      else if (replacing && (previous || window.scrollY > 0)) restoreLocation(location);\n      if (pendingPage && (pendingPage \u003c= slots.length || complete)) goToPage(pendingPage);\n      refreshProgress(true);\n      emit(complete ? 'care-source-pages-changed' : 'care-source-pages-added', { added, replacing });\n    }\n\n    let lastYield = window.performance.now();\n    const yieldLayout = async () => {\n      // The current sheet remains in the measurement probe. Finished sheets are\n      // immutable: append them once, without disturbing a selection or scroll.\n      const finished = nextPages.length - 1;\n      if (progressive && finished > exposed && nextPages[finished - 1]?.dataset.pageKind === 'text'\n          && (!exposed || finished - exposed >= 12)) reveal(finished, false);\n      await new Promise(resolve => window.setTimeout(resolve, 0));\n      lastYield = window.performance.now();\n    };\n\n    try {\n      if (title) {\n        newPage('title');\n        const copy = title.cloneNode(true);\n        deferIds(copy);\n        inner.append(copy);\n        requireFit();\n      }\n      if (toc) {\n        let list, continuation = 0;\n        const contentsPage = () => {\n          newPage('contents');\n          const nav = toc.cloneNode(false);\n          const heading = toc.querySelector('h2').cloneNode(true);\n          if (continuation) {\n            nav.dataset.contentsContinuation = '';\n            (heading.querySelector('[data-open-reader-contents]') || heading).textContent = 'Contents \u00b7 continued';\n            heading.id += '-' + (continuation + 1);\n          }\n          nav.setAttribute('aria-labelledby', heading.id);\n          list = document.createElement('ol');\n          list.className = 'document-contents-list';\n          nav.append(heading, list);\n          deferIds(nav);\n          inner.append(nav);\n          continuation += 1;\n        };\n        contentsPage();\n        // Keep a division heading and its first entry on the same sheet.\n        const entries = [...toc.querySelectorAll('ol > li')];\n        for (let index = 0; index \u003c entries.length;) {\n          const copies = [];\n          do {\n            copies.push(entries[index].cloneNode(true));\n            index += 1;\n          } while (index \u003c entries.length && copies.at(-1).classList.contains('toc-heading') &&\n                   Number(entries[index].dataset.tocDepth) > Number(copies.at(-1).dataset.tocDepth));\n          const hadEntries = list.firstElementChild;\n          list.append(...copies);\n          if (!fits() && hadEntries) {\n            for (const copy of copies) copy.remove();\n            contentsPage();\n            list.append(...copies);\n          }\n          requireFit();\n          for (const copy of copies) {\n            contentsRefs.push(...copy.querySelectorAll('[data-page-ref]'));\n            deferIds(copy);\n          }\n        }\n      }\n      for (const unit of units) {\n        if (token !== revision) return;\n        if (page?.dataset.pageKind !== 'text' || (unit.heading && inner.childElementCount)) newPage('text');\n        let copy = unit.node.cloneNode(true);\n        appendUnit(unit, copy);\n        if (!fits() && copy.classList.contains('figure-passage')) {\n          copy.remove();\n          newPage('text');\n          appendUnit(unit, copy);\n          requireFit();\n        }\n        if (fits()) {\n          acceptUnit(unit, copy);\n        } else {\n          copy.remove();\n          const text = unit.node.textContent;\n          const nodes = textIndex(unit.node, document);\n          let offset = 0;\n          while (offset \u003c text.length) {\n            if (token !== revision) return;\n            const remaining = text.length - offset;\n            const fitsPrefix = length => {\n              copy = sliceElement(unit.node, offset, offset + length, document, nodes);\n              appendUnit(unit, copy);\n              const result = fits();\n              copy.remove();\n              return result;\n            };\n            // Bound layout work per trial even for a book saved as a single paragraph.\n            let upper = Math.min(remaining, 2048);\n            while (upper \u003c remaining && fitsPrefix(upper)) upper = Math.min(remaining, upper * 2);\n            const count = fittedPrefix(upper, fitsPrefix);\n            const take = readableBoundary(text.slice(offset, Math.min(text.length, offset + count + 1)), count);\n            if (take) {\n              copy = sliceElement(unit.node, offset, offset + take, document, nodes);\n              copy.dataset.readerOffset = String(offset);\n              appendUnit(unit, copy);\n              requireFit();\n              acceptUnit(unit, copy);\n              offset += take;\n            } else if (!inner.textContent.trim()) {\n              throw new Error('A source glyph cannot fit on a reading page.');\n            }\n            if (offset \u003c text.length) newPage('text');\n            if (window.performance.now() - lastYield >= 10) await yieldLayout();\n          }\n        }\n        if (window.performance.now() - lastYield >= 10) await yieldLayout();\n      }\n      if (tail?.firstElementChild) {\n        if (!page) newPage('text');\n        const copy = tail.cloneNode(true);\n        inner.append(copy);\n        if (!fits()) {\n          copy.remove();\n          newPage('text');\n          inner.append(copy);\n        }\n        requireFit();\n        deferIds(copy);\n      }\n      if (token !== revision || !page) return;\n      nextSlots.at(-1).append(page);\n      if (!ids.has('source-text')) ids.set('source-text', nextSlots[0]);\n      reveal(nextPages.length, true);\n      openingCover = null;\n    } catch (error) {\n      if (token !== revision) return;\n      // Preserve access to every source node when the browser cannot measure a sheet.\n      console.warn('CARE reader kept the continuous source edition.', error);\n      if (first) {\n        if (title) flow.prepend(title);\n        const currentHash = window.location.hash;\n        main.replaceChildren(flow);\n        main.dataset.pagesReady = 'continuous';\n        openingCover = stack = null;\n        pages = []; slots = [];\n        if (pageControls) pageControls.hidden = true;\n        installThumbnails();\n        if (currentHash) {\n          try { document.getElementById(decodeURIComponent(currentHash.slice(1)))?.scrollIntoView({behavior:'instant'}); } catch {}\n        }\n        emit('care-source-pages-added');\n      }\n    } finally {\n      probe.remove();\n    }\n  }\n\n  let timer;\n  const requestReflow = delay => {\n    revision += 1;\n    window.clearTimeout(timer);\n    timer = window.setTimeout(reflow, delay);\n  };\n  document.addEventListener('care-source-reader-font-change', () => requestReflow(100));\n  let lastWidth = main.clientWidth, lastViewportWidth = window.innerWidth, lastHeight = window.innerHeight;\n  let fitFrame = 0;\n  const fitOnResize = () => {\n    if (fitFrame) return;\n    fitFrame = window.requestAnimationFrame(() => {\n      fitFrame = 0;\n      const width = main.clientWidth, viewportWidth = window.innerWidth, height = window.innerHeight;\n      const widthChanged = width !== lastWidth || viewportWidth !== lastViewportWidth;\n      if (!widthChanged && height === lastHeight) return;\n      rescale(() => scalePages({fitWindow:widthChanged}), lastHeight);\n      lastWidth = width;\n      lastViewportWidth = viewportWidth;\n      lastHeight = height;\n    });\n  };\n  if (window.ResizeObserver) new window.ResizeObserver(fitOnResize).observe(main);\n  window.addEventListener('resize', fitOnResize, { passive: true });\n  // Measure after initial fonts settle. Subsequent loads invalidate the layout once.\n  if (document.fonts) {\n    document.fonts.ready.then(() => requestReflow(0));\n    document.fonts.addEventListener('loadingdone', () => requestReflow(0));\n  } else window.requestAnimationFrame(() => requestReflow(0));\n  return { reflow, setZoom, get pages() { return pages; } };\n}\n\n/* Progressive reading controls. Source text nodes are never rewritten. */\n\n\nconst PREFERENCE_KEY = 'care-source-reader-preferences-v1';\nconst META_SELECTOR = 'script,style,noscript,template,.aq-overlay,.passage-marker';\n\nexport function calculateAq(value) {\n  let total = 0;\n  let found = false;\n  for (const character of String(value ?? '').normalize('NFKD').toUpperCase()) {\n    const code = character.codePointAt(0);\n    if (code >= 48 && code \u003c= 57) {\n      total += code - 48;\n      found = true;\n    } else if (code >= 65 && code \u003c= 90) {\n      total += code - 55;\n      found = true;\n    }\n  }\n  return found ? total : null;\n}\n\nexport function libraryReturnContext(search) {\n  return new URLSearchParams(search || '').get('from') === 'library';\n}\n\nexport function resolveLanguageTarget(value, baseHref, fromLibrary = false) {\n  try {\n    const base = new URL(baseHref);\n    const target = new URL(value, base);\n    const localPreview = base.protocol === 'file:' && target.protocol === 'file:'\n      && !/^(?:[a-z][a-z0-9+.-]*:|\\/\\/|\\\\)/i.test(String(value))\n      && target.hostname === base.hostname;\n    const sameOrigin = ['https:', 'http:'].includes(base.protocol)\n      && target.origin === base.origin && target.protocol === base.protocol;\n    if (!sameOrigin && !localPreview) return null;\n    if (fromLibrary) target.searchParams.set('from', 'library');\n    return target.href;\n  } catch {\n    return null;\n  }\n}\n\nfunction codePointBoundary(text, offset, forward = false) {\n  const value = Math.max(0, Math.min(text.length, offset));\n  const code = text.charCodeAt(value);\n  const previous = text.charCodeAt(value - 1);\n  return code >= 0xDC00 && code \u003c= 0xDFFF && previous >= 0xD800 && previous \u003c= 0xDBFF\n    ? value + (forward ? 1 : -1) : value;\n}\n\nfunction lineGroups(rectangles) {\n  const lines = [];\n  for (const rect of rectangles.filter(rect => rect.height > 0 && Number.isFinite(rect.top)).sort((a, b) => a.top - b.top)) {\n    const previous = lines.at(-1);\n    if (previous && Math.abs(previous.top - rect.top) \u003c= Math.max(1, Math.min(previous.height, rect.height) * 0.4)) {\n      previous.left = Math.min(previous.left, rect.left);\n      previous.right = Math.max(previous.right, rect.right);\n      previous.bottom = Math.max(previous.bottom, rect.bottom);\n      previous.height = previous.bottom - previous.top;\n    } else {\n      lines.push({ top: rect.top, bottom: rect.bottom, height: rect.height, left: rect.left, right: rect.right });\n    }\n  }\n  return lines;\n}\n\n/** Measure only a nearby vertical slice, including long tokens that wrap mid-word. */\nexport function measureTextNode(node, viewport, fallbackRect = null) {\n  const text = node.nodeValue || '';\n  if (!text) return [];\n  const range = node.ownerDocument.createRange();\n  const samples = new Map();\n  const rectAt = offset => {\n    const start = codePointBoundary(text, Math.min(offset, text.length - 1));\n    if (samples.has(start)) return samples.get(start);\n    range.setStart(node, start);\n    range.setEnd(node, codePointBoundary(text, start + 1, true));\n    const rect = [...range.getClientRects()].find(item => item.height > 0 && Number.isFinite(item.top)) || null;\n    samples.set(start, rect);\n    return rect;\n  };\n  const sampleAt = offset => {\n    const direct = rectAt(offset);\n    if (direct) return direct;\n    // Collapsed white space can lack a rectangle. Nearby glyphs determine its row.\n    for (const distance of [1, 2, 4, 8, 16, 32]) {\n      for (const index of [offset - distance, offset + distance]) {\n        if (index >= 0 && index \u003c text.length) {\n          const rect = rectAt(index);\n          if (rect) return rect;\n        }\n      }\n    }\n    return fallbackRect;\n  };\n  const firstMatching = (low, high, predicate) => {\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      const rect = sampleAt(middle);\n      if (!rect || predicate(rect)) high = middle;\n      else low = middle + 1;\n    }\n    return low;\n  };\n  const start = codePointBoundary(text, firstMatching(0, text.length, rect => rect.bottom >= viewport.top));\n  const end = codePointBoundary(text, firstMatching(start, text.length, rect => rect.top > viewport.bottom), true);\n  if (end \u003c= start) return [];\n  range.setStart(node, start);\n  range.setEnd(node, end);\n  const lines = lineGroups([...range.getClientRects()].filter(rect => rect.bottom >= viewport.top && rect.top \u003c= viewport.bottom));\n  const result = [];\n  let cursor = start;\n  for (let index = 0; index \u003c lines.length; index += 1) {\n    const next = lines[index + 1];\n    const boundary = next\n      ? codePointBoundary(text, firstMatching(cursor, end, rect => rect.top >= next.top - Math.max(1, next.height * 0.25)))\n      : end;\n    if (boundary > cursor) result.push({ ...lines[index], text: text.slice(cursor, boundary) });\n    cursor = boundary;\n  }\n  return result;\n}\n\n/** Select nearby block passages without walking a long chapter's offscreen DOM. */\nexport function visibleTextRoots(host, viewport, overlay = null) {\n  const children = host.children;\n  let count = children.length;\n  if (count && children.item(count - 1) === overlay) count -= 1;\n  if (!count || !children.item(0).matches('.source-passage')\n      || !children.item(count - 1).matches('.source-passage')) return [host];\n  const bounds = new Map();\n  const rectAt = index => {\n    if (!bounds.has(index)) bounds.set(index, children.item(index).getBoundingClientRect());\n    return bounds.get(index);\n  };\n  const firstMatching = predicate => {\n    let low = 0, high = count;\n    while (low \u003c high) {\n      const middle = Math.floor((low + high) / 2);\n      if (predicate(rectAt(middle))) high = middle;\n      else low = middle + 1;\n    }\n    return low;\n  };\n  const start = firstMatching(rect => rect.bottom >= viewport.top);\n  const end = firstMatching(rect => rect.top > viewport.bottom);\n  const roots = [];\n  for (let index = start; index \u003c end; index += 1) roots.push(children.item(index));\n  return roots;\n}\n\nexport function readerSourceElements(document) {\n  const root = document.getElementById('source-document') || document;\n  return {\n    hosts: [...root.querySelectorAll('.source-text')],\n    sections: [...root.querySelectorAll('.source-section[data-source-id]')],\n  };\n}\n\nexport function logicalAqLineBox(row, hostRect, logicalWidth, scrollTop = 0, borderTop = 0) {\n  const measuredScale = logicalWidth > 0 ? hostRect.width / logicalWidth : 1;\n  const scale = Number.isFinite(measuredScale) && measuredScale > 0 ? measuredScale : 1;\n  return { top: (row.top - hostRect.top) / scale + scrollTop - borderTop, height: row.height / scale };\n}\n\n// A one-finger gesture starts at the left margin. Let the browser handle\n// ordinary page scrolling, pinching and panning a magnified page.\nfunction installContentsSwipe(document, window, compact, navigation, openContents) {\n  let start = null;\n  function reset() {\n    start = null;\n    document.removeEventListener('touchmove', move);\n  }\n  function move(event) {\n    if (!start || event.touches.length !== 1) { reset(); return; }\n    const touch = event.touches[0];\n    const dx = touch.clientX - start.x;\n    const dy = Math.abs(touch.clientY - start.y);\n    if (touch.identifier !== start.id || dx \u003c -8 || (dy > 12 && dy >= dx)) {\n      reset();\n      return;\n    }\n    if (dx > 16 && dx > 1.5 * dy && event.cancelable) event.preventDefault();\n  }\n  document.addEventListener('touchstart', event => {\n    reset();\n    if (!compact.matches || navigation.open || event.touches.length !== 1\n        || window.scrollX > 1 || (window.visualViewport?.scale || 1) > 1.01) return;\n    const touch = event.touches[0];\n    if (touch.clientX > 48 || document.getSelection()?.isCollapsed === false) return;\n    if (window !== window.top) {\n      try {\n        // A reader in the Library pane shares its host's pinch magnification.\n        if (window.top.visualViewport?.scale > 1.01) return;\n      } catch {\n        // An external embedder owns its viewport and edge gestures.\n        return;\n      }\n    }\n    start = { id: touch.identifier, x: touch.clientX, y: touch.clientY };\n    document.addEventListener('touchmove', move, { passive: false });\n  }, { passive: true });\n  document.addEventListener('touchend', event => {\n    if (!start) return;\n    const touch = Array.from(event.changedTouches).find(item => item.identifier === start.id);\n    const dx = touch ? touch.clientX - start.x : 0;\n    const dy = touch ? Math.abs(touch.clientY - start.y) : Infinity;\n    reset();\n    if (!event.touches.length && dx >= 52 && dx > 1.5 * dy) openContents();\n  }, { passive: true });\n  document.addEventListener('touchcancel', reset, { passive: true });\n}\n\nfunction installLibraryPane(document, window, navigation, selectPanel) {\n  const compact = window.matchMedia('(max-width:700px), (pointer:coarse) and (max-height:500px)');\n  const pane = navigation.querySelector('.contents-panel');\n  const button = navigation.querySelector('summary');\n  const closeButton = navigation.querySelector('[data-close-navigation]');\n  const downloads = navigation.querySelector('[data-download-scope]');\n  const downloadButton = document.querySelector('[data-open-reader-downloads]');\n  if (downloadButton) downloadButton.hidden = !downloads?.querySelector('a[download]');\n  const main = document.getElementById('source-document');\n  let opener = button;\n  let closeTimer;\n  function linger() {\n    window.clearTimeout(closeTimer);\n    navigation.setAttribute('data-library-near', '');\n    closeTimer = window.setTimeout(() => navigation.removeAttribute('data-library-near'), 3200);\n  }\n\n  function syncPane() {\n    const modal = navigation.open && compact.matches;\n    button?.setAttribute('aria-expanded', String(navigation.open));\n    button?.setAttribute('aria-label', navigation.open ? 'Close CARE the Librarian' : 'Open CARE the Librarian');\n    button?.setAttribute('title', navigation.open ? 'Close CARE the Librarian' : 'Contents, pages and reading tools');\n    if (main && main.inert !== modal) main.inert = modal;\n    if (modal) {\n      pane?.setAttribute('role', 'dialog');\n      pane?.setAttribute('aria-modal', 'true');\n    } else {\n      pane?.removeAttribute('role');\n      pane?.removeAttribute('aria-modal');\n    }\n  }\n  function closePane(restoreFocus) {\n    if (!navigation.open) return;\n    navigation.open = false;\n    syncPane();\n    if (restoreFocus) (opener?.isConnected ? opener : button)?.focus({ preventScroll: true });\n    if (!compact.matches) linger();\n  }\n  function openContents(control = button) {\n    opener = control;\n    selectPanel('contents');\n    navigation.open = true;\n    syncPane();\n    navigation.querySelector('[data-nav-tab=\"contents\"]')?.focus({ preventScroll: true });\n  }\n\n  closeButton?.addEventListener('click', () => closePane(true));\n  button?.addEventListener('click', event => {\n    event.preventDefault();\n    if (navigation.open) {\n      closePane(true);\n      return;\n    }\n    opener = button;\n    navigation.open = true;\n    syncPane();\n  });\n  navigation.addEventListener('toggle', () => {\n    syncPane();\n    if (navigation.open && compact.matches && !pane?.contains(document.activeElement)) {\n      navigation.querySelector('[data-nav-tab][aria-selected=\"true\"]')?.focus({ preventScroll: true });\n    }\n  });\n  compact.addEventListener('change', syncPane);\n  syncPane();\n  installContentsSwipe(document, window, compact, navigation, openContents);\n  function openDownloadTools(control = button) {\n    opener = control;\n    selectPanel('tools');\n    navigation.open = true;\n    syncPane();\n    focusTool(downloads?.querySelector('a[download]') || downloads);\n  }\n  function focusTool(target) {\n    if (!target) return;\n    target.focus({preventScroll:true});\n    for (let parent = target.parentElement; parent && pane?.contains(parent); parent = parent.parentElement) {\n      if (parent.clientHeight && parent.scrollHeight > parent.clientHeight\n          && ['auto','scroll'].includes(window.getComputedStyle(parent).overflowY)) {\n        parent.scrollTop += target.getBoundingClientRect().top - parent.getBoundingClientRect().top - 12;\n      }\n    }\n  }\n  function openDownloadHash() {\n    if (window.location.hash === '#download') openDownloadTools();\n  }\n  window.addEventListener('hashchange', openDownloadHash);\n  openDownloadHash();\n\n  document.addEventListener('click', event => {\n    const target = event.target.closest?.('a,button,summary');\n    if (target?.matches('[data-open-source-note]') && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) {\n      const note = document.getElementById(target.hash.slice(1));\n      if (note && navigation.contains(note)) {\n        event.preventDefault();\n        opener = target;\n        selectPanel('tools');\n        navigation.open = true;\n        for (let parent = note.parentElement; parent && navigation.contains(parent); parent = parent.parentElement) {\n          if (parent.tagName === 'DETAILS') parent.open = true;\n        }\n        syncPane();\n        focusTool(note);\n        return;\n      }\n    }\n    if (target?.matches('[data-open-reader-contents]') && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {\n      event.preventDefault();\n      openContents(target);\n      return;\n    }\n    if (target?.matches('[data-open-reader-downloads]')) {\n      openDownloadTools(target);\n      return;\n    }\n    if (!navigation.open) return;\n    if (compact.matches && navigation.contains(target) && target?.matches('[data-source-target],[data-reader-page-link]')) {\n      closePane(false);\n    } else if (!pane?.contains(event.target) && !button?.contains(event.target) &&\n        (compact.matches || document.getSelection()?.isCollapsed !== false)) {\n      closePane(compact.matches || Boolean(pane?.contains(document.activeElement)));\n    }\n  });\n  document.addEventListener('keydown', event => {\n    if (!navigation.open || event.defaultPrevented) return;\n    if (event.key === 'Escape') {\n      event.preventDefault();\n      closePane(true);\n    } else if (event.key === 'Tab' && compact.matches && pane) {\n      const candidates = pane.querySelectorAll('button,a[href],input,select,summary,[tabindex]');\n      const eligible = element => element.tabIndex >= 0 && !element.disabled\n        && !element.closest('[hidden],[inert]') && element.getClientRects().length > 0;\n      // Seek from each end so a page list only measures its first and last controls.\n      let first, last;\n      for (let i = 0; i \u003c candidates.length && !first; i += 1) {\n        if (eligible(candidates[i])) first = candidates[i];\n      }\n      for (let i = candidates.length - 1; i >= 0 && !last; i -= 1) {\n        if (eligible(candidates[i])) last = candidates[i];\n      }\n      if (first && last && (document.activeElement === (event.shiftKey ? first : last)\n          || !pane.contains(document.activeElement))) {\n        event.preventDefault();\n        (event.shiftKey ? last : first).focus();\n      }\n    }\n  });\n}\n\nexport function initialiseSourceReader(document, window) {\n  if (!document?.body || document.body.dataset.sourceReaderReady === 'true') return;\n  document.body.dataset.sourceReaderReady = 'true';\n  const body = document.body;\n  const navigation = document.getElementById('reader-navigation');\n  const font = document.getElementById('text-size');\n  const fontOutput = document.getElementById('text-size-value');\n  const passages = document.getElementById('passage-toggle');\n  const aq = document.getElementById('aq-toggle');\n  const fromLibrary = libraryReturnContext(window.location.search);\n  const pinnedOriginal = new URLSearchParams(window.location.search).get('language') === 'original';\n  if (fromLibrary || pinnedOriginal) {\n    // Carry the entry context through source navigation, including local review files.\n    const readerLinks = document.querySelectorAll('.source-section-title a,.source-flow-marker,.document-contents-list a,.section-nav a,.contents-link,.page-thumbnail');\n    for (const link of readerLinks) {\n      const href = link.getAttribute('href');\n      if (!href || href.startsWith('#')) continue;\n      const destination = resolveLanguageTarget(href, window.location.href, fromLibrary);\n      if (destination) {\n        const address = new URL(destination);\n        if (pinnedOriginal) address.searchParams.set('language','original');\n        link.href = address.href;\n      }\n    }\n  }\n  const readPreferences = () => {\n    try {\n      const value = JSON.parse(window.localStorage.getItem(PREFERENCE_KEY) || '{}');\n      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};\n    } catch { return {}; }\n  };\n  const preferences = readPreferences();\n  const savePreferences = () => {\n    try {\n      window.localStorage.setItem(PREFERENCE_KEY, JSON.stringify({\n        textSize: Number(font?.value || 19), passages: Boolean(passages?.checked), aq: Boolean(aq?.checked),\n      }));\n    } catch { /* Reading remains available when storage is disabled. */ }\n  };\n  if (font && Number.isFinite(preferences.textSize)) font.value = String(Math.max(18, Math.min(27, preferences.textSize)));\n  if (passages && typeof preferences.passages === 'boolean') passages.checked = preferences.passages;\n  if (aq && typeof preferences.aq === 'boolean') aq.checked = preferences.aq;\n\n  // The native Reader's standard 1.19rem is 19.04 logical pixels.\n  const textSize = () => {\n    const step = Math.max(18, Math.min(27, Number(font?.value) || 19));\n    return step === 19 ? 19.04 : step;\n  };\n  let currentTextSize = textSize();\n  body.style.setProperty('--reader-text-size', `${currentTextSize}px`);\n  const sourceDocument = document.getElementById('source-document');\n  if (sourceDocument && !sourceDocument.careSourcePosition) {\n    sourceDocument.careSourcePosition = () => {\n      const line = Math.min(100, window.innerHeight * .18);\n      for (const passage of sourceDocument.querySelectorAll('.source-passage,.source-section-title')) {\n        const rect = passage.getBoundingClientRect();\n        if (rect.height && rect.bottom > line && rect.top \u003c window.innerHeight) {\n          return {sourceId:passage.closest('[data-source-id]')?.dataset.sourceId,\n            passageId:passage.dataset.passageId || '', paneRow:passage.dataset.paneRow};\n        }\n      }\n      return null;\n    };\n  }\n  for (const back of document.querySelectorAll('.open-care-action,[data-reader-back]')) {\n    // The installed offline reader's blob URL has no relative base. Its host\n    // wires both links directly to the originating native pane.\n    let original;\n    try { original = new URL(back.href, document.baseURI); } catch { continue; }\n    const update = () => {\n      if (back.hasAttribute('data-clean-source-back')) return;\n      const address = new URL(original);\n      const params = new URLSearchParams(address.hash.slice(1));\n      if (!params.has('book')) return;\n      const edition = document.getElementById('reader-language')?.selectedOptions?.[0];\n      if (edition?.lang) {\n        params.set('edition',edition.hasAttribute('data-original') ? 'original' : edition.lang);\n        address.hash = params.toString();\n      }\n      const position = sourceDocument?.careSourcePosition?.();\n      if (position?.sourceId) {\n        params.set('source', position.sourceId);\n        if (position.passageId) params.set('focus', position.passageId);\n        else params.delete('focus');\n        address.hash = params.toString();\n      }\n      back.href = address.href;\n    };\n    for (const event of ['focus','pointerdown','contextmenu','click','auxclick']) back.addEventListener(event, update);\n  }\n  let { hosts, sections } = readerSourceElements(document);\n  const activeHosts = new Set();\n  const measured = new WeakMap();\n  const overlays = new WeakMap();\n  let frame = 0;\n  let geometryRevision = 0;\n  const schedule = () => {\n    if (!frame) frame = window.requestAnimationFrame(update);\n  };\n  const applyPreferences = () => {\n    const size = textSize();\n    const fontChanged = size !== currentTextSize;\n    currentTextSize = size;\n    body.style.setProperty('--reader-text-size', `${size}px`);\n    if (fontOutput) fontOutput.textContent = `${Math.round(size)} px`;\n    body.dataset.passages = String(Boolean(passages?.checked));\n    body.dataset.aq = String(Boolean(aq?.checked));\n    geometryRevision += 1;\n    schedule();\n    if (fontChanged) document.dispatchEvent(new window.CustomEvent('care-source-reader-font-change', { detail: { textSize: size } }));\n  };\n  for (const control of [font, passages, aq]) control?.addEventListener('input', () => {\n    applyPreferences();\n    savePreferences();\n  });\n  applyPreferences();\n\n  const contentsSearch = document.getElementById('contents-search');\n  const contentsEmpty = navigation?.querySelector('[data-contents-empty]');\n  let searchableHeadings = [];\n  const searchQuery = () => (contentsSearch?.value || '').normalize('NFC').toLowerCase().trim();\n  const filterContents = () => {\n    const query = searchQuery();\n    let matches = 0;\n    for (const { element, title } of searchableHeadings) {\n      element.hidden = !title.includes(query);\n      if (!element.hidden && !element.closest('[data-nav-panel]')?.hidden) matches += 1;\n    }\n    if (contentsEmpty) contentsEmpty.hidden = !query || matches > 0 || body.dataset.readerTab === 'tools';\n    if (!query) searchableHeadings = [];\n  };\n  const refreshSearchableHeadings = () => {\n    if (navigation && searchQuery()) {\n      searchableHeadings = [...navigation.querySelectorAll('.contents-row[data-source-title],.page-thumbnail[data-source-title]')]\n        .map(element => ({ element, title: element.dataset.sourceTitle.normalize('NFC').toLowerCase() }));\n    }\n    filterContents();\n  };\n  contentsSearch?.addEventListener('input', refreshSearchableHeadings);\n  navigation?.addEventListener('toggle', () => { if (navigation.open) refreshSearchableHeadings(); });\n  refreshSearchableHeadings();\n  const tabs = [...document.querySelectorAll('[data-nav-tab]')];\n  const selectTab = selected => {\n    body.dataset.readerTab = selected.dataset.navTab;\n    const settings = selected.dataset.navTab === 'tools';\n    const searchLabel = contentsSearch?.closest('label');\n    if (searchLabel) {\n      searchLabel.hidden = settings;\n      const prompt = selected.dataset.navTab === 'pages' ? 'Find a page' : 'Find a section';\n      contentsSearch.placeholder = prompt;\n      const name = searchLabel.querySelector('.sr-only');\n      if (name) name.textContent = prompt;\n    }\n    for (const tab of tabs) {\n      const current = tab === selected;\n      tab.setAttribute('role', 'tab');\n      if (!tab.id) tab.id = `reader-tab-${tab.dataset.navTab}`;\n      tab.setAttribute('aria-controls', `reader-panel-${tab.dataset.navTab}`);\n      tab.setAttribute('aria-selected', String(current));\n      tab.tabIndex = current ? 0 : -1;\n    }\n    for (const panel of document.querySelectorAll('[data-nav-panel]')) {\n      panel.hidden = panel.dataset.navPanel !== selected.dataset.navTab;\n      panel.setAttribute('role', 'tabpanel');\n      panel.id = `reader-panel-${panel.dataset.navPanel}`;\n      panel.setAttribute('aria-labelledby', `reader-tab-${panel.dataset.navPanel}`);\n    }\n    filterContents();\n  };\n  tabs[0]?.parentElement?.setAttribute('role', 'tablist');\n  for (const [index, tab] of tabs.entries()) {\n    tab.addEventListener('click', () => selectTab(tab));\n    tab.addEventListener('keydown', event => {\n      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1\n        : ['ArrowRight', 'ArrowDown'].includes(event.key) ? (index + 1) % tabs.length\n          : ['ArrowLeft', 'ArrowUp'].includes(event.key) ? (index + tabs.length - 1) % tabs.length : null;\n      if (next === null) return;\n      event.preventDefault();\n      selectTab(tabs[next]);\n      tabs[next].focus();\n    });\n  }\n  if (tabs.length) selectTab(tabs.find(tab => tab.getAttribute('aria-selected') === 'true') || tabs[0]);\n  if (navigation) installLibraryPane(document, window, navigation, name => {\n    const selected = tabs.find(tab => tab.dataset.navTab === name);\n    if (selected) selectTab(selected);\n  });\n  initialisePagedReader(document, window);\n  document.getElementById('reader-language')?.addEventListener('change', event => {\n    const destination = resolveLanguageTarget(event.target.value, window.location.href, fromLibrary);\n    if (!destination) return;\n    const address = new URL(destination);\n    const option = event.target.selectedOptions[0];\n    if (option?.hasAttribute('data-pane-edition')) { window.location.href = address.href; return; }\n    if (option?.hasAttribute('data-original')) address.searchParams.set('language','original');\n    const position = sourceDocument?.careSourcePosition?.();\n    if (position?.sourceId) address.hash = 'source-' + encodeURIComponent(position.sourceId);\n    window.location.href = address.href;\n  });\n\n  const sectionVisibility = new Map();\n  let links = [];\n  const refreshSourceLinks = () => {\n    links = [...document.querySelectorAll(body.dataset.paginated === 'true'\n      ? '.contents-link[data-source-target]' : '.contents-link[data-source-target],.page-thumbnail[data-source-target]')];\n  };\n  refreshSourceLinks();\n  let activeSource = null;\n  const selectSource = sourceId => {\n    if (!sourceId || activeSource === sourceId) return;\n    activeSource = sourceId;\n    for (const link of links) {\n      const current = link.dataset.sourceTarget === sourceId || link.dataset.sourceTarget === `source-${sourceId}`;\n      if (current) link.setAttribute('aria-current', 'location');\n      else link.removeAttribute('aria-current');\n    }\n  };\n  let sectionObserver = null;\n  const observeSections = () => {\n    if (!window.IntersectionObserver) return;\n    sectionObserver?.disconnect();\n    sectionVisibility.clear();\n    const observer = new window.IntersectionObserver(entries => {\n      if (sectionObserver !== observer) return;\n      for (const entry of entries) {\n        if (entry.isIntersecting) sectionVisibility.set(entry.target, entry.boundingClientRect.top);\n        else sectionVisibility.delete(entry.target);\n      }\n      // Only currently visible sections are measured, never all book sections on scroll.\n      const visible = [...sectionVisibility.keys()].map(section => ({ section, top: section.getBoundingClientRect().top }));\n      visible.sort((a, b) => Math.abs(a.top - window.innerHeight * 0.2) - Math.abs(b.top - window.innerHeight * 0.2));\n      if (visible[0]) selectSource(visible[0].section.dataset.sourceId);\n    }, { rootMargin: `-${window.innerHeight * 0.1}px 0px -${window.innerHeight * 0.55}px 0px`, threshold: 0 });\n    sectionObserver = observer;\n    sections.forEach(section => observer.observe(section));\n  };\n  observeSections();\n  selectSource(sections[0]?.dataset.sourceId);\n\n  const resizeObserver = window.ResizeObserver ? new window.ResizeObserver(entries => {\n    for (const entry of entries) measured.delete(entry.target);\n    schedule();\n  }) : null;\n  let hostObserver = null;\n  const observeHosts = () => {\n    hostObserver?.disconnect();\n    hostObserver = null;\n    for (const host of activeHosts) resizeObserver?.unobserve(host);\n    activeHosts.clear();\n    if (!aq?.checked) return;\n    if (!window.IntersectionObserver) {\n      hosts.forEach(host => activeHosts.add(host));\n      return;\n    }\n    const observer = new window.IntersectionObserver(entries => {\n      if (hostObserver !== observer) return;\n      for (const entry of entries) {\n        if (entry.isIntersecting) {\n          activeHosts.add(entry.target);\n          resizeObserver?.observe(entry.target);\n        } else {\n          activeHosts.delete(entry.target);\n          resizeObserver?.unobserve(entry.target);\n          overlays.get(entry.target)?.replaceChildren();\n          measured.delete(entry.target);\n        }\n      }\n      schedule();\n    }, { rootMargin: `${window.innerHeight}px 0px`, threshold: 0 });\n    hostObserver = observer;\n    hosts.forEach(host => observer.observe(host));\n  };\n  observeHosts();\n  aq?.addEventListener('input', observeHosts);\n\n  document.addEventListener('care-source-scale-changed', () => {\n    geometryRevision += 1;\n    schedule();\n  });\n  const observeNewPages = event => {\n    const batch = event.detail;\n    if (batch && !batch.replacing) {\n      for (const slot of batch.added) {\n        for (const section of slot.querySelectorAll('.source-section[data-source-id]')) {\n          sections.push(section);\n          sectionObserver?.observe(section);\n        }\n        for (const host of slot.querySelectorAll('.source-text')) {\n          hosts.push(host);\n          if (hostObserver) hostObserver.observe(host);\n          else if (aq?.checked) activeHosts.add(host);\n        }\n      }\n      if (searchQuery()) refreshSearchableHeadings();\n      return;\n    }\n    geometryRevision += 1;\n    ({ hosts, sections } = readerSourceElements(document));\n    refreshSearchableHeadings();\n    refreshSourceLinks();\n    const previousSource = activeSource;\n    activeSource = null;\n    observeSections();\n    observeHosts();\n    selectSource(previousSource || sections[0]?.dataset.sourceId);\n    schedule();\n  };\n  document.addEventListener('care-source-pages-added', observeNewPages);\n  document.addEventListener('care-source-pages-changed', observeNewPages);\n\n  function measureHost(host, viewport) {\n    const hostRect = host.getBoundingClientRect();\n    if (hostRect.bottom \u003c viewport.top || hostRect.top > viewport.bottom) return;\n    const prior = measured.get(host);\n    const documentTop = window.scrollY + viewport.top;\n    const documentBottom = window.scrollY + viewport.bottom;\n    const buffer = window.innerHeight * 0.5;\n    if (prior && prior.revision === geometryRevision && prior.width === hostRect.width\n        && prior.top \u003c= documentTop + buffer && prior.bottom >= documentBottom - buffer) return;\n    let overlay = overlays.get(host);\n    if (!overlay) {\n      overlay = document.createElement('div');\n      overlay.className = 'aq-overlay';\n      overlay.setAttribute('aria-hidden', 'true');\n      host.append(overlay);\n      overlays.set(host, overlay);\n    }\n    const parentBounds = new Map();\n    const parentVisibility = new Map();\n    const filter = {\n      acceptNode(node) {\n        const parent = node.parentElement;\n        if (!parent || parent.closest(META_SELECTOR)) return 2;\n        let visible = parentVisibility.get(parent);\n        if (visible === undefined) {\n          const style = window.getComputedStyle(parent);\n          visible = style.display !== 'none' && style.visibility !== 'hidden' && !parent.closest('[hidden]');\n          parentVisibility.set(parent, visible);\n        }\n        if (!visible) return 2;\n        let rect = parentBounds.get(parent);\n        if (!rect) { rect = parent.getBoundingClientRect(); parentBounds.set(parent, rect); }\n        return rect.bottom >= viewport.top && rect.top \u003c= viewport.bottom ? 1 : 2;\n      },\n    };\n    const fragments = [];\n    for (const root of visibleTextRoots(host, viewport, overlay)) {\n      const walker = document.createTreeWalker(root, 4, filter);\n      for (let node = walker.nextNode(); node; node = walker.nextNode()) {\n        fragments.push(...measureTextNode(node, viewport, parentBounds.get(node.parentElement)));\n      }\n    }\n    const rows = [];\n    for (const fragment of fragments.sort((a, b) => a.top - b.top)) {\n      let row = rows.at(-1);\n      if (!row || Math.abs(row.top - fragment.top) > Math.max(1, Math.min(row.height, fragment.height) * 0.4)) {\n        row = { top: fragment.top, height: fragment.height, value: null };\n        rows.push(row);\n      }\n      const value = calculateAq(fragment.text);\n      if (value !== null) row.value = (row.value ?? 0) + value;\n    }\n    const labels = document.createDocumentFragment();\n    const border = Number.parseFloat(window.getComputedStyle(host).borderTopWidth) || 0;\n    for (const row of rows) {\n      const box = logicalAqLineBox(row, hostRect, host.offsetWidth, host.scrollTop, border);\n      const label = document.createElement('span');\n      label.className = 'aq-line';\n      label.textContent = row.value === null ? '\u2014' : `AQ ${row.value}`;\n      label.style.top = `${box.top}px`;\n      label.style.height = `${box.height}px`;\n      label.style.lineHeight = `${box.height}px`;\n      labels.append(label);\n    }\n    overlay.replaceChildren(labels);\n    measured.set(host, { top: documentTop, bottom: documentBottom, width: hostRect.width, revision: geometryRevision });\n  }\n\n  function update() {\n    frame = 0;\n    if (body.dataset.paginated !== 'true' && document.getElementById('source-document')?.dataset.pagesReady !== 'reading') {\n      const scrollable = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);\n      const progress = scrollable ? Math.max(0, Math.min(100, window.scrollY / scrollable * 100)) : 100;\n      document.querySelectorAll('.progress-fill').forEach(element => { element.style.width = `${progress}%`; });\n      document.querySelectorAll('[data-reading-progress]').forEach(element => { element.textContent = `${Math.round(progress)}%`; });\n    }\n    if (!aq?.checked) return;\n    const viewport = { top: -window.innerHeight, bottom: window.innerHeight * 2 };\n    for (const host of activeHosts) measureHost(host, viewport);\n  }\n  window.addEventListener('scroll', schedule, { passive: true });\n  let observerHeight = window.innerHeight, observerTimer, resizeFrame = 0;\n  window.addEventListener('resize', () => {\n    // IntersectionObserver follows width and transforms. Only its pixel\n    // margins need updating after a resize that changed viewport height.\n    window.clearTimeout(observerTimer);\n    if (observerHeight !== window.innerHeight) {\n      observerTimer = window.setTimeout(() => {\n        observerHeight = window.innerHeight;\n        observeSections();\n        if (aq?.checked) observeHosts();\n      }, 120);\n    }\n    if (resizeFrame) return;\n    resizeFrame = window.requestAnimationFrame(() => {\n      resizeFrame = 0;\n      geometryRevision += 1;\n      schedule();\n    });\n  }, { passive: true });\n  document.fonts?.ready?.then(() => { geometryRevision += 1; schedule(); });\n  schedule();\n}\n\nif (typeof document !== 'undefined' && typeof window !== 'undefined') initialiseSourceReader(document, window);\n\u003c/script>\u003c/body>\u003c/html>\n";
 const nativeReaderLibrary=(()=>{
 const referenceLibraryMarkup = "    <aside class=\"library-dock\" id=\"care-writing-library-dock\" data-library-dock aria-labelledby=\"care-writing-library-title\" hidden>\n      <header class=\"library-dock-head\">\n        <div class=\"library-pane-history\" role=\"group\" aria-label=\"Library pane history\">\n          <button type=\"button\" data-pane-history=\"back\" aria-label=\"Back in Library pane\" title=\"Back in Library pane\" disabled>\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"m11.5 5-5 5 5 5\"/></svg>\n          </button>\n          <button type=\"button\" data-pane-history=\"forward\" aria-label=\"Forward in Library pane\" title=\"Forward in Library pane\" disabled>\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"m8.5 5 5 5-5 5\"/></svg>\n          </button>\n        </div>\n        <div class=\"library-dock-heading\">\n          <span class=\"eyebrow\" data-library-label>Library beside draft</span>\n          <h2 id=\"care-writing-library-title\" data-library-title>CARE Library</h2>\n        </div>\n        <div class=\"library-dock-controls\" role=\"group\" aria-label=\"Library pane controls\">\n          <button type=\"button\" data-action=\"library-shelf\" title=\"Open CARE Library\" aria-label=\"Open CARE Library\">\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><circle cx=\"10\" cy=\"4.5\" r=\"2.3\"/><path d=\"M10 17.5v-7m0 0C8 8.7 5.5 7.8 2.5 7.8v7.3c3 0 5.5.9 7.5 2.4m0-7c2-1.8 4.5-2.7 7.5-2.7v7.3c-3 0-5.5.9-7.5 2.4\"/></svg>\n          </button>\n          <button type=\"button\" data-action=\"library-width\" title=\"Expand Library to fill Studio\" aria-label=\"Full Studio reading view\" aria-pressed=\"false\">\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\">\n              <path class=\"library-expand-icon\" d=\"M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4\"/>\n              <path class=\"library-restore-icon\" d=\"M3 7h4V3m6 0v4h4M7 17v-4H3m14 0h-4v4\"/>\n            </svg>\n          </button>\n          <button type=\"button\" data-action=\"library-full\" title=\"Open in Library tab\" aria-label=\"Open in Library tab\">\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M10.5 4H16v5.5m0-5.5-7 7m5.5-.5V16H4V5.5h5.5\"/></svg>\n          </button>\n          <button type=\"button\" data-action=\"minimize-library\" title=\"Minimize Library pane\" aria-label=\"Minimize Library pane\">\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M3.5 15h13\"/></svg>\n          </button>\n          <button type=\"button\" data-action=\"close-library\" title=\"Close Library pane\" aria-label=\"Close Library pane\">\n            <svg class=\"icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"m5 5 10 10M15 5 5 15\"/></svg>\n            <span class=\"drawer-back-label\">Back to draft</span>\n          </button>\n        </div>\n      </header>\n      <div class=\"library-dock-body\">\n        <iframe data-library-frame title=\"CARE Library reading workspace\"></iframe>\n        <div class=\"library-dock-loading\" data-library-loading role=\"status\" hidden>\n          <span>Opening the Library\u2026</span>\n        </div>\n      </div>\n    </aside>\n<div class=\"writing-resume-tools\">    <button type=\"button\" class=\"library-resume-launcher\" data-action=\"resume-library\" aria-controls=\"care-writing-library-dock\" title=\"Return to your place in the Library pane\" hidden>\n      <svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 20 20\"><path d=\"M3.5 14.5h13m-10-6L10 5l3.5 3.5M10 5v6.5\"/></svg>\n      <span>Resume Library</span>\n    </button></div>";
 const referenceLibraryStyles = ".library-dock {\n  --dock-light: var(--accent);\n  --dock-glass: color-mix(in srgb, var(--dock-light) 5%, var(--studio-panel-ground));\n  --dock-edge: color-mix(in srgb, var(--dock-light) 32%, var(--dock-glass));\n  --dock-inset: max(.6rem, var(--librarian-edge));\n  --dock-top: var(--studio-inset);\n  position: absolute;\n  z-index: 2;\n  inset: var(--dock-top) var(--dock-inset) var(--librarian-panel-baseline) auto;\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr);\n  width: min(var(--studio-dock-width, 35rem), calc(100% - 2 * var(--dock-inset)));\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n  border: 1px solid var(--dock-edge);\n  border-radius: .95rem;\n  background: var(--dock-glass);\n  color: var(--ink);\n  box-shadow: var(--writing-material-sheet-shadow);\n}\n.library-dock:is([data-library-layer=\"source\"], [data-library-layer=\"raw\"]) { --dock-light: #deb089; }\n.library-dock[data-library-layer=\"ch\"] { --dock-light: #9abfe7; }\n.library-dock[data-library-layer=\"cl\"] { --dock-light: #91d6cd; }\n.library-dock[data-library-layer=\"mc\"] { --dock-light: #c0ade9; }\n.library-dock[data-library-layer=\"wb\"] { --dock-light: #e0c68e; }\n.library-dock[data-library-layer=\"numo\"] { --dock-light: #c7ade9; }\n/* Keep the reader's viewport intact while the pane is tucked away. */\n.studio.library-minimized .library-dock { visibility: hidden; }\n.studio:is(.library-open, .library-minimized).library-expanded:not(.compact) .library-dock {\n  position: absolute;\n  grid-area: auto;\n  z-index: 5;\n  inset: 0;\n  width: auto;\n  margin: 0;\n  border-radius: 0;\n  border-inline: 0;\n  border-block-end: 0;\n  box-shadow: none;\n}\n.studio.library-open.library-expanded :is(.workspace > :not(.library-dock), .writing-launchers, .writing-tools-launchers),\n.studio.compact.library-open .writing-tools-launchers {\n  visibility: hidden;\n}\n.library-dock [data-action=\"library-width\"][aria-pressed=\"false\"] .library-restore-icon,\n.library-dock [data-action=\"library-width\"][aria-pressed=\"true\"] .library-expand-icon {\n  display: none;\n}\n.library-dock-head {\n  display: flex;\n  align-items: center;\n  gap: .55rem;\n  min-width: 0;\n  min-height: 3rem;\n  padding: .38rem .62rem;\n  border-bottom: 1px solid color-mix(in srgb, var(--dock-light) 22%, var(--dock-glass));\n  background:\n    var(--writing-material-grain, none) 0 0 / 144px 144px,\n    linear-gradient(120deg, color-mix(in srgb, var(--dock-light) 17%, var(--dock-glass)), var(--dock-glass) 85%);\n  box-shadow: inset 0 1px #e6efe42e, inset 0 -1px #0a111653;\n}\n.library-pane-history {\n  display: flex;\n  flex: none;\n  border: 1px solid var(--dock-edge);\n  border-radius: .45rem;\n  background: color-mix(in srgb, var(--dock-glass) 88%, #070c0f);\n  box-shadow: var(--companion-inset-edge);\n  color: var(--dock-light);\n}\n.library-pane-history button {\n  display: grid;\n  place-items: center;\n  width: 1.5rem;\n  min-height: 1.7rem;\n  padding: 0;\n  border: 0;\n  border-radius: .32rem;\n  background: transparent;\n}\n.library-pane-history button:focus-visible { outline-offset: -2px; }\n.library-dock-heading { display: grid; flex: 1; gap: .09rem; min-width: 0; }\n.library-dock-heading :is(.eyebrow, h2) { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.library-dock-heading .eyebrow { color: var(--dock-light); font-size: .54rem; text-transform: uppercase; }\n.library-dock-heading h2 { font: 600 1.12rem/1.1 var(--serif); }\n.library-dock-controls { display: flex; flex: none; gap: .28rem; }\n@container writing (max-width: 22rem) {\n  .library-dock-head { gap: .32rem; padding-inline: .4rem; }\n  .library-dock-controls { gap: .14rem; }\n}\n.library-dock-controls button {\n  display: grid;\n  place-items: center;\n  width: 1.8rem;\n  min-height: 1.8rem;\n  padding: 0;\n  border-color: color-mix(in srgb, var(--dock-light) 18%, var(--dock-glass));\n  border-radius: .42rem;\n  background: var(--companion-control-finish), color-mix(in srgb, var(--dock-light) 6%, var(--dock-glass));\n  box-shadow: var(--companion-raised-edge);\n  color: color-mix(in srgb, var(--dock-light) 75%, #e2ede6);\n}\n.library-dock-controls button:is(:hover, :focus-visible, [aria-pressed=\"true\"]) {\n  border-color: var(--dock-edge);\n  background: color-mix(in srgb, var(--dock-light) 17%, var(--dock-glass));\n  outline-color: var(--dock-light);\n}\n.library-dock-body { position: relative; min-height: 0; background: var(--dock-glass); }\n.library-dock-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--dock-glass); }\n.library-dock-body iframe[data-library-staging] { position: absolute; inset: 0; opacity: 0; pointer-events: none; }\n.library-dock-body iframe:focus-visible { outline: 2px solid var(--dock-light); outline-offset: -2px; }\n.library-dock-loading {\n  position: absolute;\n  inset: auto .75rem .75rem auto;\n  display: grid;\n  place-items: center;\n  padding: .32rem .6rem;\n  border: 1px solid var(--dock-edge);\n  border-radius: 999px;\n  background: var(--dock-glass);\n  color: var(--dock-light);\n  font: 550 .68rem/1.4 var(--st-font, system-ui, sans-serif);\n  pointer-events: none;\n}\n.library-dock-loading span { display: flex; align-items: center; gap: .55rem; }\n.studio:not(.compact) {\n  --writing-resume-stack-height: 2.25rem;\n  --librarian-panel-baseline: calc(var(--librarian-baseline) + var(--writing-resume-stack-height) + .65rem);\n}\n.studio .writing-resume-tools :is(.library-resume-launcher, [data-numo-resume], .librarian-launcher, .writing-resume-chooser) {\n  position: relative;\n  inset: auto;\n  display: inline-flex;\n  justify-content: center;\n  align-items: center;\n  box-sizing: border-box;\n  inline-size: 2.25rem;\n  block-size: 2.25rem;\n  min-inline-size: 2.25rem;\n  min-block-size: 2.25rem;\n  min-height: 2.25rem;\n  padding: 0;\n  gap: 0;\n  border: 1px solid var(--accent-rule);\n  border-radius: .62rem;\n  background: var(--writing-material-grain, none), var(--studio-panel-ground);\n  color: var(--ink);\n  box-shadow: inset 0 1px #d4e5e21b, 0 .35rem 1rem #05080d73;\n  font: inherit;\n  cursor: pointer;\n}\n.studio .writing-resume-tools :is([data-resume-label], [data-librarian-launcher-label]) { display: none; }\n.studio .writing-resume-tools svg { inline-size: 1.05rem; block-size: 1.05rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.45; filter: none; }\n.studio .writing-resume-tools .resume-numogram-glyph { block-size: 1.4rem; }\n.studio .writing-resume-tools .librarian-launcher svg { fill: var(--accent); stroke: none; }\n.studio .writing-resume-tools button:is(:hover, :focus-visible, [aria-expanded=\"true\"]):not(:disabled) {\n  border-color: var(--accent); background-color: var(--wash); color: var(--accent);\n}\n";
@@ -10405,6 +12769,7 @@ const cleanCopySelector = '.passage-text,.axiom-text,.route-card-text,.item-copy
 const cleanRowId = row => row?.dataset.refId || row?.dataset.itemId || '';
 const cleanPaneOwners = new WeakMap();
 const cleanPaneSessions = new WeakMap();
+const cleanNoteKey = /^(?:inline|endnote|footnote)-([1-9]\d{0,3})$/;
 
 function cleanReaderPassageSource(passageId) {
   const address = /^(RAW_[^:\s]+):(P\d+|S\d+)$/i.exec(passageId || '');
@@ -10491,6 +12856,10 @@ function cleanPaneMarkup(doc, copy, markup) {
   template.innerHTML = markup;
   const semantic = new Set('p h1 h2 h3 h4 h5 h6 blockquote pre code strong b em i u s del ins sup sub small br hr a figure figcaption table caption thead tbody tfoot tr td th ul ol li dl dt dd ruby rt rp bdi bdo details summary'.split(' '));
   const endnoteClasses = new Set(['care-source-note-ref','care-source-endnotes','care-endnote-heading','care-endnote-list','care-endnote-preface','care-endnote-continuation']);
+  const labelledClasses = {
+    p:['care-labelled-entry','care-labelled-heading'], span:['care-labelled-marker','care-labelled-wording','care-labelled-source-ref'],
+    sup:['care-labelled-note-ref'], details:['care-labelled-notes'],
+  };
   function append(child, target) {
     if (child.nodeType === 3) { target.append(doc.createTextNode(child.nodeValue)); return; }
     const tag = child.localName;
@@ -10505,8 +12874,15 @@ function cleanPaneMarkup(doc, copy, markup) {
       target.append(img); return;
     }
     let node = target;
+    // The paginator expects a flat set of blocks, so retain the projection's
+    // class on the passage copy while unwrapping the semantic article.
+    if (tag === 'article' && target === copy && child.classList.contains('care-named-source')) {
+      copy.classList.add('care-named-source');
+      if (child.classList.contains('care-printed-flow')) copy.classList.add('care-printed-flow');
+    }
     const endnoteClass = [...child.classList].find(name => endnoteClasses.has(name));
-    if (semantic.has(tag) || (endnoteClass && ['section','div'].includes(tag))) {
+    const labels = (Object.hasOwn(labelledClasses, tag) ? labelledClasses[tag] : []).filter(name => child.classList.contains(name));
+    if (semantic.has(tag) || labels.length || (endnoteClass && ['section','div'].includes(tag))) {
       node = doc.createElement(tag);
       if (tag === 'a' && /^https?:\/\//i.test(child.getAttribute('href') || '')) {
         node.href = child.getAttribute('href'); node.target = '_blank'; node.rel = 'noopener noreferrer';
@@ -10516,14 +12892,68 @@ function cleanPaneMarkup(doc, copy, markup) {
       if (/^h[1-6]$/.test(tag)) node.className = 'source-subheading';
       if (tag === 'p' && child.querySelector('br')) node.className = 'lineated';
       if (endnoteClass) node.className = endnoteClass;
+      for (const label of labels) node.classList.add(label);
+      if (labels.includes('care-labelled-entry') && ['rubric','instruction','variant','speech','prose'].includes(child.dataset.sectionKind)) {
+        node.dataset.sectionKind = child.dataset.sectionKind;
+      }
+      if (labels.includes('care-labelled-heading') && child.dataset.sourceHeadingMatch === 'true') node.dataset.sourceHeadingMatch = 'true';
+      if (labels.includes('care-labelled-note-ref') && /^\d{1,4}$/.test(child.textContent)) {
+        const noteLabel = 'Source note ' + child.textContent;
+        for (const attribute of ['aria-label','title']) {
+          if (child.getAttribute(attribute) === noteLabel) node.setAttribute(attribute, noteLabel);
+        }
+      }
       if (tag === 'ol' && /^-?\d+$/.test(child.getAttribute('start') || '')) node.start = Number(child.getAttribute('start'));
       if (tag === 'li' && /^-?\d+$/.test(child.getAttribute('value') || '')) node.value = Number(child.getAttribute('value'));
+      const note = tag === 'li' && cleanNoteKey.exec(child.dataset.careNote || '');
+      if (note) {
+        node.dataset.careNote = child.dataset.careNote;
+        // Page splitting clones list fragments. Give each note its own
+        // printed number so a new page cannot restart the sequence.
+        node.value = Number(note[1]);
+      }
+      if (tag === 'sup' && endnoteClass === 'care-source-note-ref' && cleanNoteKey.test(child.dataset.careNoteRef || '')) {
+        node.dataset.careNoteRef = child.dataset.careNoteRef;
+      }
       for (const attr of ['colspan','rowspan']) if (['td','th'].includes(tag) && /^\d{1,3}$/.test(child.getAttribute(attr) || '')) node.setAttribute(attr,child.getAttribute(attr));
       target.append(node);
     }
     for (const nested of child.childNodes) append(nested, node);
   }
   for (const child of template.content.childNodes) append(child, copy);
+}
+
+function cleanPaneLinkNotes(doc, section, chapterNumber) {
+  const notes = new Map();
+  for (const note of section.querySelectorAll('.care-endnote-list > li[data-care-note]')) {
+    const key = note.dataset.careNote;
+    notes.set(key, notes.has(key) ? null : note);
+  }
+  if (!notes.size) return;
+  const prefix = 'pane-note-' + chapterNumber + '-';
+  let referenceNumber = 0;
+  for (const marker of section.querySelectorAll('sup.care-source-note-ref')) {
+    const number = marker.textContent.trim();
+    if (!/^[1-9]\d{0,3}$/.test(number) || marker.closest('.care-source-endnotes')) continue;
+    const key = marker.dataset.careNoteRef || 'inline-' + number;
+    const note = notes.get(key);
+    if (!note || cleanNoteKey.exec(key)?.[1] !== number) continue;
+    const reference = doc.createElement('a');
+    reference.id = prefix + 'ref-' + (++referenceNumber);
+    reference.setAttribute('aria-label', 'Go to note ' + number);
+    if (!note.id) {
+      note.id = prefix + key;
+      const back = doc.createElement('a');
+      back.className = 'care-endnote-return';
+      back.href = '#' + reference.id;
+      back.textContent = number + '.';
+      back.setAttribute('aria-label', 'Return to reference ' + number + ' in the text');
+      note.prepend(back);
+    }
+    reference.href = '#' + note.id;
+    reference.append(...marker.childNodes);
+    marker.append(reference);
+  }
 }
 
 function cleanPassage(doc, saved, index, passageId, paneRow, fallbackId) {
@@ -10600,6 +13030,17 @@ function cleanBookOpener(doc, divisions) {
     opener.append(heading);
   }
   return opener;
+}
+
+function cleanLabelledHeading(block, target, titleKey) {
+  if (!target || !block.matches('.care-labelled-heading[data-source-heading-match="true"]')) return false;
+  const plain = block.cloneNode(true);
+  plain.querySelectorAll('.care-labelled-note-ref').forEach(note => note.remove());
+  if (titleKey(plain.textContent) !== titleKey(target.textContent)) return false;
+  const title = target.querySelector('.source-heading-title') || target;
+  title.append(...block.querySelectorAll('.care-labelled-note-ref'));
+  block.remove();
+  return true;
 }
 
 function paneSourceDocument(runtime, pane, rows, urls, book = null, bookUnavailable = false, alternateBook = '') {
@@ -10783,13 +13224,14 @@ function paneSourceDocument(runtime, pane, rows, urls, book = null, bookUnavaila
       heading.className = 'source-section-title';
       heading.textContent = groupStart ? group : source.title;
     }
+    const labelledTitle = opener ? opener.lastElementChild : (!flow || groupStart ? heading : null);
     text.className = 'source-text';
     const chapterNotes = doc.createElement('details'), chapterLabel = doc.createElement('summary');
     chapterLabel.textContent = source.title; chapterNotes.append(chapterLabel);
     const headingKeys = new Set([source.title, source.original_title, source.source_section_label,
       ...(source.reading_heading_titles || [])].filter(Boolean).map(titleKey));
     const openingRows = new Map((layout?.openings || []).map(opening => [opening.row, opening.blocks.map(titleKey)]));
-    let opening = true, last = null;
+    let opening = true, last = null, mergedLabelledHeading = false;
     const folded = [];
     source.passages.forEach((passage, index) => {
       const row = cleanPassage(doc, passage, index, passage.id, source.raw_unit_id === activeId ? index : undefined,
@@ -10807,6 +13249,11 @@ function paneSourceDocument(runtime, pane, rows, urls, book = null, bookUnavaila
       }
       for (const block of [...copy.children]) {
         if (!opening) break;
+        if (!mergedLabelledHeading && cleanLabelledHeading(block, labelledTitle, titleKey)) {
+          mergedLabelledHeading = true;
+          continue;
+        }
+        if (block.matches('.care-labelled-heading,.care-labelled-entry')) { opening = false; break; }
         const value = block.textContent.trim();
         const noteRefs = block.matches('.source-subheading') ? [...block.querySelectorAll('sup.care-source-note-ref')] : [];
         if (opener && noteRefs.length && !block.querySelector('img')) {
@@ -10853,8 +13300,9 @@ function paneSourceDocument(runtime, pane, rows, urls, book = null, bookUnavaila
       const predecessor = passage.beautiful_join_previous || passage.reading_projection?.join_previous;
       const inlineImage = passage.beautiful_inline_figure && copy.childElementCount === 1 &&
         first?.matches('figure') && !first.querySelector('figcaption') && first.querySelector(':scope > img:only-child');
-      const joinsProse = predecessor && last?.id === predecessor && first?.matches('p:not(.lineated)');
-      if ((inlineImage || joinsProse) && last?.block?.matches('p:not(.lineated)')) {
+      const plainParagraph = 'p:not(.lineated,.care-labelled-heading,.care-labelled-entry)';
+      const joinsProse = predecessor && last?.id === predecessor && first?.matches(plainParagraph);
+      if ((inlineImage || joinsProse) && last?.block?.matches(plainParagraph)) {
         for (const locator of folded.splice(0)) {
           const seam = doc.createElement('span');
           for (const {name, value} of locator.attributes) seam.setAttribute(name, value);
@@ -10881,10 +13329,15 @@ function paneSourceDocument(runtime, pane, rows, urls, book = null, bookUnavaila
       if (!passage.beautiful_inline_figure) last = {id:passage.id, block:copy.lastElementChild};
     });
     text.append(...folded);
+    if (text.querySelector('.passage-copy.care-named-source')) section.dataset.namedSource = '';
     if (source.reading_inline_notes_html) cleanPaneMarkup(doc, text, source.reading_inline_notes_html);
     if (bookChapters && !layout?.continuation) {
-      downloadParagraphs.push(...(layout ? [...newDivisions, layout.entry].map(division =>
-        [division.label, division.title].filter(Boolean).join(' ')) : [source.title]));
+      const entries = layout ? [...newDivisions, layout.entry].map(division =>
+        [division.label, division.title].filter(Boolean).join(' ')) : [source.title];
+      if (mergedLabelledHeading) entries[entries.length - 1] = labelledTitle.textContent.trim();
+      downloadParagraphs.push(...entries);
+    } else if (mergedLabelledHeading && labelledTitle.querySelector('.care-labelled-note-ref')) {
+      downloadParagraphs.push(labelledTitle.textContent.trim());
     }
     if (originalMark) downloadParagraphs.push(originalMark);
     let noteNumber = 0;
@@ -10943,6 +13396,7 @@ function paneSourceDocument(runtime, pane, rows, urls, book = null, bookUnavaila
       section.append(mark);
     }
     section.append(text);
+    cleanPaneLinkNotes(doc, section, number + 1);
     template.before(section);
 
     const row = item.cloneNode(true), link = row.querySelector('a');
@@ -11988,7 +14442,28 @@ function comparePaneModel(pane,layer){
 function compareSourceModel(chapter){
   const options=compareReadingOptions(arr(chapter.compare_options).map(row=>({...row,raw_unit_id:row.raw_unit_id||row.id})))
   const stack={active_chapter:chapter,chapters:options,work:{id:chapter.work_id,title:chapter.work_title,author:chapter.author}}
-  return {reading:String(chapter.work_id||"source"),unit:chapter,stack,options,index:options.findIndex(option=>option.id===chapter.raw_unit_id),source:true,markup:selected=>sourcePane(stack,selected,null,arr(chapter.bookmarks))}
+  return {reading:String(chapter.work_id||"source"),unit:chapter,stack,options,index:options.findIndex(option=>option.id===chapter.raw_unit_id),source:true,markup:selected=>sourcePane(stack,selected,null,arr(chapter.bookmarks),null,{paneMenu:true})}
+}
+function compareSourceLinksStatus(comparison,selected){
+  const rows=arr(comparison.differences)
+  const index=rows.findIndex(row=>row.id===selected)
+  const summary=rows.length?`${rows.length} source ${rows.length===1?'difference':'differences'}`:'Same recorded passage coverage'
+  const extent=comparison.matched===comparison.total?'in this chapter':`across ${comparison.matched} of ${comparison.total} passages`
+  return index<0?`${summary} ${extent}`:`${index+1} of ${rows.length} · Linked by ${rows[index].readers.join(', ')}`
+}
+function compareSourceLinksBar(comparison,selected){
+  if(!comparison)return ''
+  return `<div class="compare-source-links">${comparison.differences.length?'<button type="button" class="desk-action" data-next-source-difference>Next source difference →</button>':''}<span role="status">${esc(compareSourceLinksStatus(comparison,selected))}</span></div>`
+}
+function jumpToCompareSourceDifference(root,chapter,selected,selectCard){
+  const rows=chapter.link_comparison.differences
+  const position=chapter.passages.findIndex(passage=>passage.id===selected)
+  const next=rows.find(row=>row.position>position)||rows[0]
+  if(!next)return
+  const card=root.querySelector(`[data-pane="source"] [data-select-passage="${CSS.escape(next.id)}"]`)
+  if(!card)return
+  card.closest('.care-pane-minimized')?.querySelector('[data-pane-control="minimize"]')?.click()
+  if(selectCard(card))card.scrollIntoView({block:'center',inline:'nearest'})
 }
 function installCompareSourceRouteMarks(root,marks){
   const source=root.querySelector('[data-pane="source"] .source-copy'),doc=root.ownerDocument,view=doc.defaultView
@@ -12072,10 +14547,9 @@ function compareRouteDrawers(route,readings,bookTitle){
   return source+panes.join("")
 }
 function installCompareAxiomBookmarks(runtime,component,locate){
-  const inventory=runtime.data?.compare_axiom_bookmarks||{}
   runtime.axiomBookmarkTarget=card=>{
     const id=card?.dataset.selectAxiom,location=id&&locate(card)
-    const marks=location&&inventory[location.scope]
+    const marks=location&&runtime.data?.compare_axiom_bookmarks?.[location.scope]
     if(!marks||!Object.hasOwn(marks,id))return null
     return {...location,care_item_id:id,active:marks[id]}
   }
@@ -12109,6 +14583,41 @@ function mountCompareLineage(root,component,state){
   })
   return()=>cleanups.forEach(cleanup=>cleanup())
 }
+function compareDeskRenderSignature(data){
+  const axiomTargets=Object.entries(data.compare_axiom_bookmarks||{}).map(([scope,marks])=>[scope,Object.keys(marks)])
+  return JSON.stringify({...data,compare_axiom_bookmarks:axiomTargets,
+    compare_source:data.compare_source&&{...data.compare_source,bookmarks:undefined},
+    compare_panes:arr(data.compare_panes).map(pane=>({...pane,bookmarked:undefined,
+      sheet:pane.sheet&&{...pane.sheet,pane_bookmarked:undefined}}))})
+}
+function compareDeskBookmarkSignature(data){
+  return JSON.stringify([data.compare_axiom_bookmarks,data.compare_source?.bookmarks,
+    arr(data.compare_panes).map(pane=>pane.bookmarked)])
+}
+function reuseCompareDeskRender(state,component,signature,bookmarks){
+  const cleanup=state.renderCleanup?.resources
+  if(!cleanup||signature!==state.renderSignature||!state.canReuse?.())return null
+  state.component=component
+  if(bookmarks!==state.bookmarkSignature){
+    state.paintBookmarks(component.data)
+    state.bookmarkSignature=bookmarks
+  }
+  return ownStudyDeskCleanup(state,cleanup)
+}
+function paintCompareBookmarks(runtime,data,panes=[]){
+  runtime.data.compare_axiom_bookmarks=data.compare_axiom_bookmarks
+  paintAxiomBookmarkButtons(runtime)
+  const saved=new Map(arr(data.compare_panes).map(pane=>[`compare:${pane.reading}`,pane]))
+  for(const pane of panes){
+    if(pane.dataset.pane==='source'){
+      runtime.data.bookmarks=arr(data.compare_source?.bookmarks)
+      paintPaneBookmarkButtons(pane,runtime.data.bookmarks)
+      continue
+    }
+    const reading=saved.get(pane.dataset.pane)
+    paintPaneBookmarkButtons(pane,reading?.bookmarked&&reading.sheet?[{care_unit_id:reading.sheet.id}]:[])
+  }
+}
 function renderCompareRouteDesk(component,root,state,route){
   const doc=root.ownerDocument,view=doc.defaultView,readings=arr(component.data.compare_panes)
   const prior=root.querySelector('[data-strip]'),lastRoute=root.hasAttribute('data-compare-routes')
@@ -12135,13 +14644,15 @@ function renderCompareRouteDesk(component,root,state,route){
   const cardId=card=>`${scope(card)}|${card.dataset.refId}`
   const refs=new Map([...arr(route.sources),...arr(route.readers).flatMap(reader=>reader.cards)].map(item=>[`${item.scope}|${item.id}`,item]))
   const reference={kind:route.focus?.kind||"passage",route_edges:arr(route.edges)}
-  const runtime={root,data:{reference,compare_axiom_bookmarks:component.data.compare_axiom_bookmarks},routeCardId:cardId,visibleRouteEndpoints:true,routeThreadColor:(edge,side)=>edge[`${side}_layer`]==='SOURCE'?layerColor("SOURCE"):accent.get(edge[`${side}_work`]),
+  const runtime={root,data:{...component.data,reference},routeCardId:cardId,visibleRouteEndpoints:true,routeThreadColor:(edge,side)=>edge[`${side}_layer`]==='SOURCE'?layerColor("SOURCE"):accent.get(edge[`${side}_work`]),
     eventScope:'compare-routes',readerView:'sheets',isRouting:()=>true,trackZoomState:()=>({mode:'read'}),focus,paintFocus:()=>focus(runtime.focused)}
   const bookmark=installCompareAxiomBookmarks(runtime,component,card=>refs.get(cardId(card)))
   const cardSelector='[data-select-axiom],[data-select-passage]'
   const routeSelector='[data-open-axiom-routes],[data-open-passage-routes]'
   const selectedKey=route.focus?`${route.focus.scope}|${route.focus.id}`:""
   let selected=changed?selectedKey:state.routeSelection||selectedKey,frame=0,requesting=false
+  state.canReuse=()=>!requesting
+  state.paintBookmarks=data=>paintCompareBookmarks(runtime,data)
   const queue=()=>{if(!frame)frame=view.requestAnimationFrame(()=>{frame=0;drawRouteThreads(runtime)})}
   runtime.queueThreads=queue
   const layout=()=>{for(const pane of panes)fitPaneSize(pane);queue()}
@@ -12157,11 +14668,12 @@ function renderCompareRouteDesk(component,root,state,route){
       if(button)button.hidden=!active||selected===selectedKey
     }
   }
-  const select=card=>{
+  const select=(card)=>{
     const ref=refs.get(cardId(card))
     if(!ref)return false
     selected=state.routeSelection=cardId(card);paint();focus(card.closest('[data-pane]').dataset.pane)
-    view.dispatchEvent(new view.CustomEvent('care-reference-select',{cancelable:true,detail:{kind:ref.kind,id:ref.id,scope:ref.scope,open:false}}))
+    const detail={kind:ref.kind,id:ref.id,scope:ref.scope,open:false}
+    view.dispatchEvent(new view.CustomEvent('care-reference-select',{cancelable:true,detail}))
     return true
   }
   const send=payload=>{if(!requesting){requesting=true;component.setTriggerValue('action',payload)}}
@@ -12232,6 +14744,14 @@ function renderCompareDesk(component){
   const fitHeight=()=>{if(host?.clientHeight)root.style.height=`${host.clientHeight}px`}
   let state=COMPARE_DESKS.get(root)
   if(!state){state={root,controls:{},pins:new Map(),selected:new Map(),sheets:new Map()};COMPARE_DESKS.set(root,state)}
+  const signature=compareDeskRenderSignature(data),bookmarks=compareDeskBookmarkSignature(data)
+  const reused=reuseCompareDeskRender(state,component,signature,bookmarks)
+  if(reused)return reused
+  state.component=component
+  state.renderSignature=signature
+  state.bookmarkSignature=bookmarks
+  // Retained controls send events through the current component callback.
+  component={...component,setTriggerValue:(...args)=>state.component.setTriggerValue(...args)}
   const priorStrip=root.querySelector('[data-strip]'),scroll=priorStrip?.scrollLeft||0
   const wasRouting=root.hasAttribute('data-compare-routes')
   const previousFocus=root.getRootNode().activeElement
@@ -12262,7 +14782,9 @@ function renderCompareDesk(component){
   const arriving=arrival?.nonce&&arrival.nonce!==state.arrival
   if(arriving){state.selected.clear();state.selected.set(arrival.scope,arrival.id);state.arrival=arrival.nonce}
   root.dataset.compareDesk='';root.dataset.studioEmbed='false';root.dataset.careSliderArrows='true';root.dataset.skin='care'
-  root.innerHTML=`<div class="desk-toolbar desk-menu-toolbar"></div><div class="desk-strip" data-strip>${order.map(id=>{const model=models.get(id);return model.markup(state.selected.get(scope(model))||'')}).join('')}</div><span id="desk-selection-help" class="desk-selection-help">Select an axiom or passage to open it in the Axiom viewer.</span>`
+  const comparison=data.compare_source?.link_comparison
+  const sourceSelection=()=>models.has('source')?state.selected.get(scope(models.get('source'))):''
+  root.innerHTML=`<div class="desk-toolbar desk-menu-toolbar">${compareSourceLinksBar(comparison,sourceSelection())}</div><div class="desk-strip" data-strip>${order.map(id=>{const model=models.get(id);return model.markup(state.selected.get(scope(model))||'')}).join('')}</div><span id="desk-selection-help" class="desk-selection-help">Select an axiom or passage to open it in the Axiom viewer.</span>`
   fitHeight()
   const strip=root.querySelector('[data-strip]'),panes=[...strip.children]
   const modelFor=node=>models.get(node?.closest('[data-pane]')?.dataset.pane)
@@ -12271,7 +14793,7 @@ function renderCompareDesk(component){
   const followSheet=sourceModel?.unit.compare_follow_sheet||''
   const followsNewSheet=Boolean(followSheet&&followSheet!==state.sourceFollowSheet)
   state.sourceFollowSheet=followSheet
-  const runtime={root,data:{...data,stack:sourceModel?.stack,clean_source_local_exports:true},panePinPreferences:state.pins,eventScope:'compare',readerView:'sheets',isRouting:()=>false,trackZoomState:()=>({mode:'read'}),focus,paintFocus:()=>focus(runtime.focused),onWheel:scrollReadingSlider}
+  const runtime={root,data:{...data,stack:sourceModel?.stack,bookmarks:arr(data.compare_source?.bookmarks),clean_source_local_exports:true},panePinPreferences:state.pins,eventScope:'compare',readerView:'sheets',isRouting:()=>false,trackZoomState:()=>({mode:'read'}),focus,paintFocus:()=>focus(runtime.focused),onWheel:scrollReadingSlider}
   const bookmarkAxiom=installCompareAxiomBookmarks(runtime,component,card=>{
     const model=modelFor(card)
     return model?.realUnit&&!model.sealed?{scope:scope(model),work_id:model.unit.work_id,unit_id:model.unit.id}:null
@@ -12288,6 +14810,8 @@ function renderCompareDesk(component){
     if(pan){keepSliderVisible(input,true);paintSliderStopWindow(input,model.options)}
   }
   let pending=''
+  state.canReuse=()=>!pending
+  state.paintBookmarks=next=>paintCompareBookmarks(runtime,next,panes)
   const choose=(input,position,step=0)=>{
     const model=modelFor(input);if(!model||input.disabled)return
     const index=sliderIndex(position,model.options.length),option=model.options[index]
@@ -12317,6 +14841,7 @@ function renderCompareDesk(component){
     if(!id)return false
     state.selected.clear();state.selected.set(referenceScope,id)
     runtime.paintSelection();focus(pane.dataset.pane)
+    if(comparison)root.querySelector('.compare-source-links [role="status"]').textContent=compareSourceLinksStatus(comparison,sourceSelection())
     const detail={kind:passage?'passage':'axiom',id,scope:referenceScope,open:false}
     if(routes){
       view.dispatchEvent(new view.CustomEvent('care-compare-route-open'))
@@ -12343,6 +14868,10 @@ function renderCompareDesk(component){
   runtime.onClick=event=>{
     if(bookmarkAxiom(event))return
     const target=event.target
+    if(target.closest?.('[data-next-source-difference]')){
+      jumpToCompareSourceDifference(root,data.compare_source,sourceSelection(),selectCard)
+      return
+    }
     const control=target.closest?.('[data-compare-reading-action],[data-compare-add-versions] [data-open-sheet-build]')
     if(control){
       event.preventDefault()
@@ -12376,6 +14905,13 @@ function renderCompareDesk(component){
     }
     const model=modelFor(target),pane=target.closest?.('[data-pane]')
     if(!model)return
+    const bookmark=target.closest('[data-bookmark-toggle]')
+    if(bookmark&&model.source){
+      component.setTriggerValue('action',{action:'source_bookmark',reading:model.reading,sheet:model.unit.raw_unit_id,passage:bookmark.dataset.bookmarkPassage||'',active:bookmark.getAttribute('aria-pressed')!=='true'});return
+    }
+    if(bookmark&&model.realUnit&&!model.sealed){
+      component.setTriggerValue('action',{action:'bookmark',reading:model.reading,layer:model.unit.type,sheet:model.unit.id,active:bookmark.getAttribute('aria-pressed')!=='true'});return
+    }
     focus(pane.dataset.pane)
     const route=target.closest(routeSelector)
     if(route&&!route.hidden){const card=route.parentElement.querySelector(cardSelector);if(card)selectCard(card,true);return}
@@ -12391,13 +14927,6 @@ function renderCompareDesk(component){
     }
     const sections=target.closest('[data-sheet-sections]')
     if(sections){pane.querySelectorAll('.care-section').forEach(section=>{section.open=sections.dataset.sheetSections==='expand'});return}
-    const bookmark=target.closest('[data-bookmark-toggle]')
-    if(bookmark&&model.source){
-      component.setTriggerValue('action',{action:'source_bookmark',reading:model.reading,sheet:model.unit.raw_unit_id,passage:bookmark.dataset.bookmarkPassage||'',active:bookmark.getAttribute('aria-pressed')!=='true'});return
-    }
-    if(bookmark&&model.realUnit&&!model.sealed){
-      component.setTriggerValue('action',{action:'bookmark',reading:model.reading,layer:model.unit.type,sheet:model.unit.id,active:bookmark.getAttribute('aria-pressed')!=='true'});return
-    }
     const card=target.closest(cardSelector)
     if(card&&!liveReadingSelection(root))selectCard(card)
   }
@@ -12482,11 +15011,15 @@ function renderCompareDesk(component){
     }
   }
   if(!arriving)restoreCompareAxiomBookmarkFocus(root,bookmarkFocus)
+  const stopScrollLock=installStudyScrollLock(root,state,pane=>{
+    const model=models.get(pane.dataset.pane)
+    return model?.source?model.unit:model?.realUnit
+  },true)
   const resize=new ResizeObserver(()=>{fitHeight();layout()});resize.observe(strip)
   if(host)resize.observe(host)
   const stopWritingSource=mountWritingSourceSlot(root)
   const stopLineage=mountCompareLineage(root,component,state)
   doc.dispatchEvent(new view.Event('care:reading-ready'))
-  return finishRender(()=>{stopWritingSource();stopLineage();listeners.abort();resize.disconnect();sliderArrows.cleanup();runtime.cleanupSliderJumpMenu();runtime.cleanupSheetVersionMenu();runtime.cleanupTitleView?.();runtime.cleanupVibrantView?.();stopSourceMarks();runtime.cleanupBeautifulText?.();stopCleanSource();stopScrollbar();stopPins();stopReading()})
+  return finishRender(()=>{stopScrollLock();stopWritingSource();stopLineage();listeners.abort();resize.disconnect();sliderArrows.cleanup();runtime.cleanupSliderJumpMenu();runtime.cleanupSheetVersionMenu();runtime.cleanupTitleView?.();runtime.cleanupVibrantView?.();stopSourceMarks();runtime.cleanupBeautifulText?.();stopCleanSource();stopScrollbar();stopPins();stopReading()})
 }
 export default function(component){return component.data?.mode==="compare"?renderCompareDesk(component):renderStudyDesk(component)}

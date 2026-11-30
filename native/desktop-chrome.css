@@ -109,6 +109,7 @@ body[data-workbench-room="assistant"] { --room-accent: #faba80; --room-surface: 
 body[data-workbench-room="run_room"] { --room-accent: #d9b587; --room-surface: #2d241d; --room-active: #514030; }
 body[data-workbench-room="studio"] { --room-accent: #c2c7d3; --room-surface: #252632; --room-active: #2f6f68; }
 body[data-workbench-room="reader"] { --room-accent: #a8c9b7; --room-surface: #20342b; --room-active: #2a5445; }
+body[data-workbench-room="firmament"] { --room-accent: #e3bd6a; --room-surface: #36332d; --room-active: #73561f; }
 body[data-workbench-room="lineage"] { --room-accent: #a593f0; --room-surface: #35333d; --room-active: #5b47b8; }
 body[data-workbench-room="laterals"] { --room-accent: #b49ac9; --room-surface: #211b2a; --room-active: #563d6b; }
 body[data-workbench-room="compare"] { --room-accent: #c186df; --room-surface: #30243b; --room-active: #382647; }

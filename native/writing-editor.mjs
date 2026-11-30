@@ -429,7 +429,7 @@ function installWritingA4(runtime) {
   if (pages.parentElement !== stage) stage.append(pages);
   runtime.footnotes.dataset.a4Original = "";
   const state = runtime.a4 = {
-    well, stage, pages, active: false, width: 0, frame: 0, caretFrame: 0, typingTimer: 0,
+    well, stage, pages, active: false, width: 0, frame: 0, caretFrame: 0, timer: 0,
     signature: null, document: "", followCaret: false,
   };
   const mount = new AbortController();
@@ -483,9 +483,8 @@ function installWritingA4(runtime) {
   });
   signal.addEventListener("abort", () => {
     if (stage[a4Mount] === mount) delete stage[a4Mount];
-    cancelAnimationFrame(state.frame);
+    cancelWritingPagePaint(state);
     cancelAnimationFrame(state.caretFrame);
-    clearTimeout(state.typingTimer);
   }, {once: true});
 }
 
@@ -500,6 +499,39 @@ function stripWritingA4Layout(root) {
   for (const block of root.querySelectorAll(a4PageStart)) clearWritingA4Start(block);
 }
 
+function cancelWritingPagePaint(state) {
+  if (state.frame) cancelAnimationFrame(state.frame);
+  clearTimeout(state.timer);
+  state.frame = state.timer = 0;
+  state.firstInputAt = state.paintAfter = null;
+}
+
+function queueWritingPagePaint(state, paint, delay, typing) {
+  // A long manuscript can take several frames to measure. Prefer a pause
+  // between words, with a deadline so page turns still advance in a long run.
+  if (typing && state.layoutMs > 32) {
+    const now = performance.now();
+    state.firstInputAt ??= now;
+    state.paintAfter = Math.min(now + 400, state.firstInputAt + 2000);
+  }
+  if (state.timer || state.frame) return;
+  function nextFrame() {
+    state.timer = 0;
+    state.frame = requestAnimationFrame(() => {
+      state.frame = 0;
+      const wait = (state.paintAfter ?? 0) - performance.now();
+      if (wait > 0) {
+        state.timer = setTimeout(nextFrame, wait);
+        return;
+      }
+      state.firstInputAt = state.paintAfter = null;
+      paint();
+    });
+  }
+  if (delay) state.timer = setTimeout(nextFrame, delay);
+  else nextFrame();
+}
+
 function refreshWritingA4(runtime, immediate = false, followCaret = false, typing = false) {
   const state = runtime.a4;
   if (!state || runtime.composing) return;
@@ -508,22 +540,15 @@ function refreshWritingA4(runtime, immediate = false, followCaret = false, typin
     if (state.caretFrame) cancelAnimationFrame(state.caretFrame);
     state.caretFrame = 0;
     state.document = runtime.docId;
+    state.layoutMs = 0;
     state.signature = null;
     state.followCaret = false;
     state.pages.replaceChildren();
     state.well.scrollTop = 0;
   }
-  // A stream of keystrokes must not postpone page layout indefinitely. Keep
-  // its first scheduled paint; explicit layout changes still supersede it.
-  const keepTypingPaint = typing && !immediate && !documentChanged && state.active && (state.typingTimer || state.frame);
-  if (!keepTypingPaint) {
-    if (state.frame) cancelAnimationFrame(state.frame);
-    state.frame = 0;
-    clearTimeout(state.typingTimer);
-    state.typingTimer = 0;
-  }
+  if (!typing || immediate || documentChanged || runtime.continuous) cancelWritingPagePaint(state);
   const wasActive = state.active;
-  state.active = Boolean(!runtime.compact && !runtime.continuous && runtime.docId);
+  state.active = Boolean(!runtime.continuous && runtime.docId);
   state.pages.hidden = !state.active;
   state.stage.classList.toggle("writing-a4-live", state.active);
   // Reveal a new line on the next frame, even while page layout is deferred
@@ -545,22 +570,8 @@ function refreshWritingA4(runtime, immediate = false, followCaret = false, typin
     if (state.followCaret !== "insert") state.followCaret = false;
     return;
   }
-  const paintNextFrame = () => {
-    state.frame = requestAnimationFrame(() => {
-      state.frame = 0;
-      paintWritingA4(runtime);
-    });
-  };
   if (immediate) paintWritingA4(runtime);
-  // Coalesce typing without starving page turns during a continuous sentence.
-  // The separate caret frame keeps each inserted line visible in between.
-  else if (typing) {
-    if (!keepTypingPaint) state.typingTimer = setTimeout(() => {
-      state.typingTimer = 0;
-      paintNextFrame();
-    }, 180);
-  }
-  else paintNextFrame();
+  else queueWritingPagePaint(state, () => paintWritingA4(runtime), typing ? 180 : 0, typing);
 }
 
 function writingA4Boundary(block, node, offset) {
@@ -1016,6 +1027,7 @@ function paintWritingA4(runtime) {
     followWritingA4Caret(runtime);
     return;
   }
+  const started = performance.now();
   const prior = [...pages.children].find(page => page.getBoundingClientRect().bottom > state.well.getBoundingClientRect().top);
   const priorOffset = prior && prior.getBoundingClientRect().top - state.well.getBoundingClientRect().top;
   const priorIndex = prior && [...pages.children].indexOf(prior);
@@ -1146,8 +1158,11 @@ function paintWritingA4(runtime) {
     runtime.replacingFootnoteFields = true;
     try {
       pages.replaceChildren(assembled);
-      alignWritingA4(runtime, turns);
+      // A Book probe only measures cuts. Its caller aligns the actual chapter.
+      if (state.measuredTurns) state.measuredTurns.push(...turns);
+      else alignWritingA4(runtime, turns);
       state.signature = signature;
+      state.layoutMs = performance.now() - started;
       const current = priorIndex == null ? null : pages.children[Math.min(priorIndex, pages.children.length - 1)];
       if (current && priorOffset !== false && priorOffset !== undefined) {
         state.well.scrollTop += current.getBoundingClientRect().top - state.well.getBoundingClientRect().top - priorOffset;
@@ -1352,7 +1367,7 @@ function bookPaginationProbe(runtime, sheet, units) {
   }
   const source = element("article", undefined, "page"), paper = element("div", undefined, "paper");
   const pages = element("div", undefined, "writing-a4-pages");
-  source.append(paper); stage.append(source, pages); context.readingText.append(stage);
+  source.append(paper); stage.append(source, pages);
   const origin = sheet.getBoundingClientRect(), scale = origin.width / parseFloat(getComputedStyle(sheet).width) || runtime.a4.scale || 1;
   const top = origin.top + (parseFloat(getComputedStyle(sheet).paddingTop) || 0) * scale;
   let previous = top;
@@ -1388,10 +1403,13 @@ function bookPaginationProbe(runtime, sheet, units) {
     }
   }
   const footnotes = element("aside"); footnotes.dataset.mode = mode;
+  // Finish reading chapter geometry before attaching any of the measured
+  // copies. Interleaved inserts force a layout for each source paragraph.
+  context.readingText.append(stage);
   const proxy = Object.assign(Object.create(runtime), {paper, docId: `book-pages:${context.bookOverviewId}`,
     footnotes, footnoteList: list, composing: false, composingFootnote: false,
     a4: {active: true, pages, stage, well: {scrollTop: 0, getBoundingClientRect: () => stage.getBoundingClientRect()},
-      scale, signature: null, layoutNodes: [], followCaret: false}});
+      scale, signature: null, layoutNodes: [], measuredTurns: [], followCaret: false}});
   return {proxy, stage, pages, units, scale};
 }
 
@@ -1403,15 +1421,12 @@ function bookPaginationRestoreFootnoteIdentities(pages) {
 
 function bookPaginationTurns(probe) {
   const byKey = new Map(probe.units.map(unit => [unit.key, unit]));
-  return probe.proxy.a4.layoutNodes.flatMap((layout, index) => {
-    const wrapper = layout.closest("[data-book-pagination-key]");
-    const unit = wrapper && byKey.get(wrapper.dataset.bookPaginationKey);
-    const page = probe.pages.children[index + 1]?.querySelector(".writing-a4-paper");
-    if (!unit || !page) return [];
-    const text = layout === wrapper ? 0 : writingA4Boundary(wrapper, layout.parentNode,
-      Array.prototype.indexOf.call(layout.parentNode.childNodes, layout));
+  return probe.proxy.a4.measuredTurns.flatMap(({part, paper}) => {
+    const unit = byKey.get(part.block.dataset.bookPaginationKey);
+    if (!unit) return [];
+    const text = part.start.text;
     const point = text ? pointAtOffset(unit.node, text) : [unit.node, 0];
-    return point ? [{part: {block: unit.node, start: {node: point[0], offset: point[1], text}}, paper: page}] : [];
+    return point ? [{part: {block: unit.node, start: {node: point[0], offset: point[1], text}}, paper}] : [];
   });
 }
 
@@ -1532,6 +1547,7 @@ function paintBookPagination(runtime, state) {
   const roots = [...binder.readingText.children].filter(sheet => sheet.matches(".binder-book-sheet"));
   if (!roots.length || roots.some(sheet => sheet.getBoundingClientRect().width <= 0)) return;
   const restorePosition = keepBookPaginationPosition(runtime, roots);
+  const started = performance.now();
   state.observer?.disconnect();
   const groups = [], cache = new Map();
   try {
@@ -1566,9 +1582,11 @@ function paintBookPagination(runtime, state) {
         sheet.style.setProperty("--book-pagination-height", `${box.height / probe.scale}px`);
         sheet.style.minBlockSize = `${box.height / probe.scale}px`;
         alignWritingA4(Object.assign(Object.create(runtime), {paper: sheet, a4: {scale: probe.scale}}), turns);
-        for (const page of probe.pages.children) {
+        const measuredPapers = [...probe.pages.children].map(page => {
           const paper = page.querySelector(".writing-a4-paper");
-          const height = paper.getBoundingClientRect().height / probe.scale;
+          return [paper, paper.getBoundingClientRect().height / probe.scale];
+        });
+        for (const [paper, height] of measuredPapers) {
           paper.replaceChildren(); paper.style.blockSize = `${height}px`;
         }
         const group = {id: identity, kind: section?.kind || identity, count, pages: probe.pages, map};
@@ -1599,6 +1617,7 @@ function paintBookPagination(runtime, state) {
       });
     }
     state.bookId = book.id; state.cache = cache; state.signature = signature; state.error = null;
+    state.layoutMs = performance.now() - started;
     bookPaginationValues(runtime, state);
   } catch (error) {
     // A geometry failure leaves the native sources and their ordinary
@@ -1648,7 +1667,7 @@ function refreshBookPagination(runtime, immediate = false) {
         state.caretFrame = 0;
         followBookPaginationCaret(runtime, state, false);
       });
-      refreshBookPagination(runtime);
+      queueWritingPagePaint(state, () => paintBookPagination(runtime, state), 100, true);
     };
     binder.readingText.addEventListener("input", requestCaret, {signal});
     binder.readingText.addEventListener("compositionend", requestCaret, {signal});
@@ -1658,25 +1677,16 @@ function refreshBookPagination(runtime, immediate = false) {
       if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"].includes(event.key)) cancelCaret();
     }, {signal});
     signal?.addEventListener("abort", () => {
-      cancelAnimationFrame(state.frame); cancelAnimationFrame(state.caretFrame); clearTimeout(state.timer);
+      cancelWritingPagePaint(state); cancelAnimationFrame(state.caretFrame);
       state.observer?.disconnect(); state.resize?.disconnect();
     }, {once: true});
   }
   if (immediate) {
-    if (state.frame) cancelAnimationFrame(state.frame);
-    state.frame = 0;
-    clearTimeout(state.timer);
-    state.timer = 0;
+    cancelWritingPagePaint(state);
     paintBookPagination(runtime, state);
     return;
   }
-  // Keep the first pending deadline. Resetting it for every input/mutation
-  // postpones page turns indefinitely while the writer continues typing.
-  if (state.timer || state.frame) return;
-  state.timer = setTimeout(() => {
-    state.timer = 0;
-    state.frame = requestAnimationFrame(() => { state.frame = 0; paintBookPagination(runtime, state); });
-  }, 100);
+  queueWritingPagePaint(state, () => paintBookPagination(runtime, state), 100, false);
 }
 
 // The editor's pagination and paragraph commands can replace DOM nodes used
@@ -2810,7 +2820,8 @@ function binderBookCitationEditor(runtime, sectionId = "") {
   const proxy = state.editor;
   proxy.references = state.references.filter(reference => !state.removed.has(reference.id));
   proxy.revision = context.section.revision;
-  proxy.footnotes.dataset.mode = runtime.footnotes?.dataset.mode || "citation";
+  const mode = runtime.footnotes?.dataset.mode || "citation";
+  if (proxy.footnotes.dataset.mode !== mode) proxy.footnotes.dataset.mode = mode;
   return proxy;
 }
 
@@ -4016,7 +4027,8 @@ function writingBinderContents(documents, folders, books = []) {
       }
     }
   }
-  for (const document of [...documents].sort((left, right) => left.title.localeCompare(right.title))) {
+  for (const document of [...documents].sort((left, right) =>
+    (left.title_preview || left.title).localeCompare(right.title_preview || right.title))) {
     if (bookDocuments.has(document.id) || document.hidden_by_container) continue;
     if (document.first_draft) firstDrafts.push(document);
     else group(documentsByFolder, foldersById.has(document.folder_id) ? document.folder_id : null, document);
@@ -4046,8 +4058,9 @@ function installWritingBinder(runtime) {
   const search = element("input", undefined, "binder-search");
   search.type = "search";
   search.autocomplete = "off";
+  search.maxLength = 300;
   search.placeholder = "Find in the Binder";
-  search.setAttribute("aria-label", "Find a draft, folder or book in the Binder");
+  search.setAttribute("aria-label", "Find a draft, folder, book or draft text in the Binder");
   const folderForm = element("form", undefined, "binder-folder-form");
   folderForm.hidden = true;
   const folderName = element("input");
@@ -4175,7 +4188,16 @@ function installWritingBinder(runtime) {
   runtime.navigator.addEventListener("focusin", cancelDismissal, {signal});
   runtime.navigator.addEventListener("pointerdown", cancelDismissal, {signal});
   signal.addEventListener("abort", cancelDismissal, {once: true});
-  search.addEventListener("input", () => renderWritingBinderTree(runtime), {signal});
+  let searchTimer;
+  search.addEventListener("input", () => {
+    renderWritingBinderTree(runtime);
+    clearTimeout(searchTimer);
+    const query = binderSearchQuery(binder);
+    if (runtime.searchBinderDrafts && query !== runtime.binderSearch?.query) {
+      searchTimer = setTimeout(() => runtime.searchBinderDrafts?.(query), 220);
+    }
+  }, {signal});
+  signal.addEventListener("abort", () => clearTimeout(searchTimer), {once: true});
   folderForm.addEventListener("submit", event => {
     event.preventDefault();
     const name = folderName.value.trim();
@@ -6046,7 +6068,7 @@ function paintWritingBinder(runtime, documents, folders, trashed = [], acknowled
     sections.map(({id, title, kind, available, parent_section_id, parent_part_id, heading_level}) =>
       [id, title, kind, available, parent_section_id || parent_part_id, heading_level])]);
   const signature = JSON.stringify([fileShape, bookShape, folders, trashed, archived,
-    runtime.selectedDraftId || runtime.docId, binder.editingBook, runtime.readerBinderBookId]);
+    runtime.selectedDraftId || runtime.docId, binder.editingBook, runtime.readerBinderBookId, runtime.binderSearch]);
   const moved = new Set(ack?.binder_selection_moved || []);
   if (signature === binder.signature && !ack?.binder_folder && !moved.size) return;
   binder.signature = signature;
@@ -6067,8 +6089,13 @@ function paintWritingBinder(runtime, documents, folders, trashed = [], acknowled
   if (trashPosition) restoreWritingBinderTrashPosition(binder.tree, trashPosition);
 }
 
-function matchesBinderTitle(query, title, preview) {
-  return title.toLocaleLowerCase().includes(query) || Boolean(preview?.toLocaleLowerCase().includes(query));
+function binderSearchQuery(binder) {
+  return binder.search.value.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function matchesBinderTitle(query, title = "", preview) {
+  const placeholder = /^(?:untitled(?: (?:draft|document|chapter))?|new (?:draft|document))(?: (?:\d+|\(\d+\)))?$/i;
+  return (preview ?? (placeholder.test(title) ? "" : title)).toLowerCase().includes(query);
 }
 
 function binderDraftRow(runtime, draft, {sharedTitles = new Set(), selected = new Set()} = {}) {
@@ -6129,9 +6156,10 @@ function renderWritingBinderFirstDrafts(runtime, keepPosition = false) {
   const drafts = (binder.contents.firstDrafts || []).filter(draft => !protectedIds.has(draft.id));
   const total = archived.length + drafts.length;
   const unavailable = !total && runtime.showUnavailableArchive;
-  const query = binder.search.value.trim().toLocaleLowerCase();
-  const originals = archived.filter(draft => !query || draft.title.toLocaleLowerCase().includes(query));
-  const visible = drafts.filter(draft => matchesBinderTitle(query, draft.title, draft.title_preview));
+  const query = binderSearchQuery(binder);
+  const textMatches = new Set(runtime.binderSearch?.query === query ? runtime.binderSearch.ids : []);
+  const originals = archived.filter(draft => matchesBinderTitle(query, draft.title));
+  const visible = drafts.filter(draft => textMatches.has(draft.id) || matchesBinderTitle(query, draft.title, draft.title_preview));
   binder.archive.hidden = false;
   binder.archiveCount.textContent = unavailable ? "Full version" : total ? String(total) : "";
   if (unavailable) {
@@ -6235,7 +6263,8 @@ function renderWritingBinderTree(runtime, keepPosition = false) {
   const {foldersById, foldersByParent, documentsByFolder, booksById, booksByFolder} = binder.contents;
   const sharedTitles = new Set([...binder.contents.byId.values()]
     .filter(document => document.shared).map(document => document.title));
-  const query = binder.search.value.trim().toLocaleLowerCase();
+  const query = binderSearchQuery(binder);
+  const textMatches = new Set(runtime.binderSearch?.query === query ? runtime.binderSearch.ids : []);
   const selected = new Set(binder.order);
   const seen = new Set();
   const containsCurrent = new Set();
@@ -6277,7 +6306,7 @@ function renderWritingBinderTree(runtime, keepPosition = false) {
         const draft = binder.contents.byId.get(part.document_id);
         return draft?.title === part.title ? draft.title_preview : undefined;
       };
-      const matchesPartTitle = part => matchesBinderTitle(query, part.title, sectionPreview(part));
+      const matchesPartTitle = part => textMatches.has(part.document_id) || matchesBinderTitle(query, part.title, sectionPreview(part));
       if (!showAll && !book.sections.some(matchesPartTitle)) continue;
       const structure = binderBookSectionTree(book);
       let chapterNumber = 0;
@@ -6402,14 +6431,17 @@ function renderWritingBinderTree(runtime, keepPosition = false) {
       container.append(row);
     }
     for (const document of documentsByFolder.get(parentId) || []) {
-      if (!reveal && !matchesBinderTitle(query, document.title, document.title_preview)) continue;
+      if (!reveal && !textMatches.has(document.id) && !matchesBinderTitle(query, document.title, document.title_preview)) continue;
       container.append(binderDraftRow(runtime, document, {sharedTitles, selected}));
     }
   };
   const fragment = document.createDocumentFragment();
   appendChildren(fragment, null, !query);
   if (!fragment.childElementCount) {
-    fragment.append(element("p", query ? "No drafts, folders or books match." : "Create a draft, folder or book to begin.", "binder-empty"));
+    const message = !query ? "Create a draft, folder or book to begin." :
+      runtime.searchBinderDrafts && runtime.binderSearch?.query !== query ? "Searching draft text…" :
+      runtime.binderSearch?.error ? "Draft text search is unavailable." : "No drafts, folders or books match.";
+    fragment.append(element("p", message, "binder-empty"));
   }
   binder.tree.replaceChildren(fragment);
   renderWritingBinderFirstDrafts(runtime, keepPosition);
@@ -6425,9 +6457,11 @@ function renderWritingBinderSelection(runtime) {
     checkbox.disabled = binder.locked || (!checkbox.checked && binder.order.length >= writingBinderLimit);
   }
   const rows = binder.order.map((id, position) => {
-    const title = binder.contents.byId.get(id)?.title || "Untitled";
+    const draft = binder.contents.byId.get(id);
+    const title = draft?.title_preview || draft?.title || "Untitled";
     const row = element("li", undefined, "binder-ordered-draft");
     const name = element("span", title, "binder-ordered-name");
+    if (draft?.title_preview) name.dataset.binderTitlePreview = "";
     name.title = title;
     const actions = element("div", undefined, "binder-order-actions");
     for (const [offset, label, symbol] of [[-1, "Move earlier", "↑"], [1, "Move later", "↓"]]) {
@@ -11735,7 +11769,7 @@ function scheduleSave(runtime, delay = 650) {
   }, wait);
 }
 
-function holdNavigation(runtime, resume) {
+function holdNavigation(runtime, resume, closingTab = false) {
   if (!runtime.root.isConnected) return false;
   // A search status poll hasn't changed the draft. A late reply is ignored
   // by nonce, so it needn't keep a tab waiting or delay its final autosave.
@@ -11746,7 +11780,7 @@ function holdNavigation(runtime, resume) {
     return held;
   }
   if (!runtime.docId) return false;
-  if (runtime.compact && !runtime.writingClipboardRequest && writingSharedDocument(runtime.docId)) return false;
+  if (!closingTab && runtime.compact && !runtime.writingClipboardRequest && writingSharedDocument(runtime.docId)) return false;
   if (runtime.pending?.type === "close" || runtime.queued?.type === "close") return false;
   if (runtime.collaboration) return deferWritingShared(runtime.collaboration, () => {
     if (typeof scheduleWritingModeLayout === "function") scheduleWritingModeLayout(window, resume);
@@ -15770,14 +15804,15 @@ function paintReferences(runtime) {
 }
 
 function paintDocuments(runtime, documents) {
-  const signature = JSON.stringify(documents.map(({id, title}) => [id, title]));
+  const signature = JSON.stringify(documents.map(({id, title, title_preview}) => [id, title, title_preview]));
   if (signature !== runtime.documentSignature) {
     runtime.documentSignature = signature;
     const placeholder = element("option", documents.length ? "Choose a draft" : "No drafts yet");
     placeholder.value = "";
     placeholder.disabled = true;
     runtime.select.replaceChildren(placeholder, ...documents.map(doc => {
-      const option = element("option", doc.title || "Untitled document");
+      const option = element("option", doc.title_preview || doc.title || "Untitled document");
+      if (doc.title_preview) option.className = "writing-title-preview";
       option.value = doc.id;
       return option;
     }));
@@ -15785,8 +15820,10 @@ function paintDocuments(runtime, documents) {
   runtime.select.value = runtime.docId;
   if (runtime.select.selectedIndex < 0) runtime.select.selectedIndex = 0;
   if (runtime.compact && runtime.drawerDraftLabel) {
-    const title = runtime.select.selectedOptions[0]?.textContent || "Choose a draft";
+    const option = runtime.select.selectedOptions[0];
+    const title = option?.textContent || "Choose a draft";
     runtime.drawerDraftLabel.textContent = title;
+    runtime.drawerDraftLabel.className = option?.className || "";
     runtime.select.title = title;
   }
 }
@@ -17398,7 +17435,8 @@ function setup(root, api) {
   for (const event of ["pointerup", "keyup", "focus"]) on(runtime.paper, event, rememberNativeSelection);
   on(document, "selectionchange", rememberNativeSelection);
   on(window, "care-workspace-before-navigation", event => {
-    if (typeof event.detail?.resume === "function" && holdNavigation(runtime, event.detail.resume)) event.preventDefault();
+    if (event.detail?.saveEditor) event.detail.saveEditor(done => holdNavigation(runtime, done, true));
+    else if (typeof event.detail?.resume === "function" && holdNavigation(runtime, event.detail.resume)) event.preventDefault();
   });
   on(window, "care-writing-binder-selection-request", () => reportWritingBinderSelection(runtime));
   on(window, "care-writing-file-command", event => {
@@ -17869,8 +17907,10 @@ function mountWritingEditor(root, {data, setTriggerValue}) {
 
 function updateWritingEditor(runtime, component) {
   const {root} = runtime;
-  const {data, setTriggerValue} = component;
+  const {data, setTriggerValue, setStateValue} = component;
   runtime.api = {setTriggerValue};
+  runtime.binderSearch = data.binder_search;
+  runtime.searchBinderDrafts = data.binder_search && setStateValue ? query => setStateValue("binder_query", query) : null;
   runtime.libraryEntryPath = data.library_entry_path || "";
   runtime.writeBesideHost = component.writeBesideHost || null;
   runtime.privateSaveRedelivery = Boolean(data.private_save_redelivery);

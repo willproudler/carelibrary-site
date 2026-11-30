@@ -1,7 +1,7 @@
 /* The catalogue is small; complete books are fetched only when opened. */
 const emptyLateral=()=>({id:'',title:'',parents:[],sections:[]});
 const message='This reading could not load. Please try again.';
-const immutableURL=/^\.\/data\/chunks\/(?:work|lateral|references)-[a-f0-9]{24}\.json$/;
+const immutableURL=/^\.\/data\/chunks\/(?:work|lateral|references|map)-[a-f0-9]{24}\.json$/;
 
 export async function fetchPublicJSON(url,{fetch:fetcher=globalThis.fetch.bind(globalThis),cache='default',timeout=45000,retries=1,baseURL=import.meta.url}={}) {
   for(let attempt=0;;attempt++){
@@ -71,6 +71,14 @@ export function createLibraryLoader(catalog,{fetch:fetcher=globalThis.fetch.bind
       const position=data.works.findIndex(row=>row.id===id);data.works[position]=work;byId.set(id,work);loaded.add(id);return work;
     });
   }
+  const maps = new Map();
+  async function ensureBookMap(id) {
+    const descriptor = assets.book_maps?.[id];
+    if (!descriptor) return;
+    const model = await once(descriptor.url, () => chunk(descriptor));
+    if (model.corpus !== descriptor.corpus || !model.books.includes(id)) throw Error('The map belongs to another edition.');
+    maps.set(id, model);
+  }
   async function ensureWorks(ids){return Promise.all([...new Set(ids)].map(ensureWork));}
   function ensureLateral(){
     if(!data.lateral.id)return Promise.resolve(data);
@@ -89,7 +97,7 @@ export function createLibraryLoader(catalog,{fetch:fetcher=globalThis.fetch.bind
     return Object.hasOwn(referenceOwners,id)?referenceOwners[id]:null;
   }
   async function ensureReference(id){const owner=await ownerFor(id);if(!owner)throw Error('This saved reference is no longer in the public collection.');return owner===data.lateral.id?ensureLateral():ensureWork(owner);}
-  return {data,ensureWork,ensureWorks,ensureLateral,ensureAll,ownerFor,ensureReference,isWorkLoaded:value=>loaded.has(resolveId(value))};
+  return {data,ensureBookMap,bookMap:id=>maps.get(id),ensureWork,ensureWorks,ensureLateral,ensureAll,ownerFor,ensureReference,isWorkLoaded:value=>loaded.has(resolveId(value))};
 }
 
 let sharedLibrary;

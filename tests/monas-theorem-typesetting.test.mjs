@@ -78,7 +78,10 @@ test('retained chapter rails use the mounted theorem in both public readers',()=
       const options=[{id:'CH_I',title:'Theorem I.'},{id:'CH_III',title:'Theorem III.'}];
       const sliderHeadingOriginals=new WeakMap(),sliderTitle=option=>option.title;
       const paneCompactHeading=sliderTitle,sliderStopLabel=sliderTitle;
+      ${snippet('const sliderRange=', 'const sliderTitle=')}
       const sliderOptions=()=>options,sliderMemoryKey=()=>'CH';
+      ${snippet('function readingSliderOptions(', 'function localizedSliderOptions(')}
+      ${snippet('const sliderReadingId=', 'const sliderPickerForInput=')}
       ${snippet('function paintSliderHeading(', 'function keepSliderVisible(')}
       let heading,body;
       const mount=(id,title)=>{

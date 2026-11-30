@@ -18,7 +18,7 @@
 <link rel="icon" href="/favicon.svg?v=20261022-transparent" type="image/svg+xml" sizes="any">
 <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=20261021-opened-cube" sizes="180x180">
 <link rel="manifest" href="/site.webmanifest?v=20261109-standalone">
-<link rel="stylesheet" href="/public-app.css?v=20261023-simple-search"><script type="module" src="/library-boot.mjs?v=e43e98ab82533844"></script>
+<link rel="stylesheet" href="/public-app.css?v=20261023-simple-search"><script type="module" src="/library-boot.mjs?v=6801ca872b377cd8"></script>
 <link rel="stylesheet" href="/brand-header.css?v=c47c12affb3ca81e">
 <link rel="stylesheet" href="/auth.css?v=20261102-beta">
 <link rel="stylesheet" href="/web-workspace.css?v=20261111-fixed-workbench">
@@ -98,7 +98,7 @@ html[data-care-library-boot="loading"] #care-library-loading,html[data-care-libr
   ready(){clearTimeout(timer);canRestart=false;root.dataset.careLibraryBoot='ready';panel()?.remove();},
   fail,retryStartup
  };
- document.querySelector('script[src^="/library-boot.mjs?v=e43e98ab82533844"]')?.addEventListener('error',retryStartup);
+ document.querySelector('script[src^="/library-boot.mjs"]')?.addEventListener('error',retryStartup);
  document.addEventListener('visibilitychange',restartIfVisible);
  window.addEventListener('online',restartIfVisible);
  document.addEventListener('click',event=>{
@@ -122,6 +122,7 @@ html[data-care-library-boot="loading"] #care-library-loading,html[data-care-libr
      <button type="button" data-workspace-file-action="find">Find in Library</button>
      <a href="#view=preparation">Add to Library…</a>
      <a href="#view=saved">Saved Library</a>
+     <button type="button" data-workspace-file-action="rooms" aria-haspopup="dialog" aria-controls="workbench-rooms">Rooms…</button>
     </div>
     <div class="workspace-file-group" data-file-group="numogram" hidden>
      <div class="library-command-heading">Numogram</div>
@@ -166,26 +167,7 @@ html[data-care-library-boot="loading"] #care-library-loading,html[data-care-libr
     <a data-page="reader" data-reader-trigger href="#view=reader" aria-label="CARE Reader" title="CARE Reader" aria-haspopup="dialog" aria-expanded="false" aria-controls="care-studio-picker-panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v12H9l-5 4zm4 8 5-5 2 2-5 5H8z"/></svg><span class="nav-label">Reader</span></a>
    </div>
   </div>
-  <details class="workbench-rooms" id="workbench-rooms">
-   <summary aria-label="Rooms" title="Rooms and tools"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#door_open"/></svg><span class="nav-label">Rooms</span></summary>
-   <div class="workbench-menu rooms-menu">
-    <header class="care-rooms-heading"><span>CARE ROOMS</span><strong>Ways into the library</strong></header>
-    <!-- Shared desktop Rooms -->
-    <a data-care-room="laterals" data-page="laterals" href="#view=laterals"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#hub"/></svg></span><span class="room-card-label"><strong>Laterals</strong>Follow ideas across books</span></span></a>
-    <button type="button" data-care-room="dialogues" data-full-feature="Dialogues"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#forum"/></svg></span><span class="room-card-label"><strong>Dialogues</strong>Read and listen to conversations<small class="room-unavailable">Available in the full version</small></span></span></button>
-    <a data-care-room="corpuses" data-page="corpuses" href="#view=corpuses"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#public"/></svg></span><span class="room-card-label"><strong>Corpora</strong>Read a body of work together</span></span></a>
-    <a data-care-room="numo" data-page="numogram" href="#view=numogram"><span class="room-card-content"><span class="room-card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><g data-numogram-glyph="" stroke-width=".8"><path d="M10.1 2.2h2.5m3 3.1 1.4 2.2M7.1 9.4l1.6-2.1m3.6 6.2v2.9m0 2.8V22"/><path opacity=".7" d="M9.5 2.9C7 3.2 6.5 5.4 8.1 6.7m6.9-.8c-2 1.2-3.6-.2-4.3-2.7M8.9 8.2c.7 2.1 1.1 3.8 2.6 4.9m5-4.8c-.1 2.8-1.8 4.6-3.3 5m-.2 3.5c1.6.6 1.6 1.8.1 2.2"/><g fill="var(--workspace-icon-zone-fill,none)"><circle data-numogram-zone="3" cx="10.1" cy="2.2" r=".9"/><circle data-numogram-zone="6" cx="12.6" cy="2" r=".9"/><circle data-numogram-zone="2" cx="15.6" cy="5.3" r=".9"/><circle data-numogram-zone="7" cx="17" cy="7.5" r=".9"/><circle data-numogram-zone="5" cx="8.7" cy="7.3" r=".9"/><circle data-numogram-zone="4" cx="7.1" cy="9.4" r=".9"/><circle data-numogram-zone="1" cx="12.3" cy="13.5" r=".9"/><circle data-numogram-zone="8" cx="12.3" cy="16.4" r=".9"/><circle data-numogram-zone="9" cx="12.3" cy="19.2" r=".9"/><circle data-numogram-zone="0" cx="12.3" cy="22" r=".9"/></g></g></svg></span><span class="room-card-label"><strong>NUMO</strong>Enter the Numogram and its readings</span></span></a>
-    <button type="button" data-care-room="store" data-full-feature="CARE Store"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#storefront"/></svg></span><span class="room-card-label"><strong>Store</strong>Find books for your library<small class="room-unavailable">Available in the full version</small></span></span></button>
-    <a data-care-room="lineage" data-page="lineage" href="#view=lineage"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#hub"/></svg></span><span class="room-card-label"><strong>Lineage</strong>Trace the connections within a reading</span></span></a>
-    <a data-care-room="compare" data-page="compare" href="#view=compare"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#auto_stories"/></svg></span><span class="room-card-label"><strong>Compare</strong>Open saved readings side by side</span></span></a>
-    <!-- End shared desktop Rooms -->
-    <div class="care-rooms-tools">TOOLS</div>
-    <button type="button" data-numo-tools hidden>Numogram tools</button>
-    <a data-page="study-sets" href="#view=study-sets"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#school"/></svg></span><span class="room-card-label"><strong>Study sets</strong>Build a shelf of published books</span></span></a>
-    <a data-page="saved" href="#view=saved"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#bookmark"/></svg></span><span class="room-card-label"><strong>Saved</strong>Return to passages and readings</span></span></a>
-    <a class="discover" href="/discover.html"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#auto_stories"/></svg></span><span class="room-card-label"><strong>Discover CARE</strong>Explore the published collection</span></span></a>
-   </div>
-  </details>
+
   <div class="workbench-tools">
   <a class="workbench-desktop-tool" data-page="run-room" href="#view=run-room" aria-label="Run Room" title="Run Room"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#downloading"/></svg><span class="nav-label">Run Room</span></a>
   <button class="workbench-saved" type="button" data-page="saved" aria-label="Saved readings" title="Saved on this device"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#bookmark"/></svg><span class="nav-label">Saved</span></button>
@@ -211,6 +193,24 @@ html[data-care-library-boot="loading"] #care-library-loading,html[data-care-libr
   </div>
  </nav>
 </header>
+<dialog id="workbench-rooms" aria-labelledby="care-rooms-title">
+ <header class="rooms-heading"><h2 id="care-rooms-title">Rooms</h2><form method="dialog"><button aria-label="Close Rooms" autofocus>×</button></form></header>
+ <div class="rooms-menu">
+    <!-- Shared desktop Rooms -->
+    <a data-care-room="laterals" data-page="laterals" href="#view=laterals"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#hub"/></svg></span><span class="room-card-label"><strong>Laterals</strong>Follow ideas across books</span></span></a>
+    <button type="button" data-care-room="dialogues" data-full-feature="Dialogues"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#forum"/></svg></span><span class="room-card-label"><strong>Dialogues</strong>Read and listen to conversations<small class="room-unavailable">Available in the full version</small></span></span></button>
+    <a data-care-room="corpuses" data-page="corpuses" href="#view=corpuses"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#public"/></svg></span><span class="room-card-label"><strong>Corpora</strong>Read a body of work together</span></span></a>
+    <a data-care-room="numo" data-page="numogram" href="#view=numogram"><span class="room-card-content"><span class="room-card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><g data-numogram-glyph="" stroke-width=".8"><path d="M10.1 2.2h2.5m3 3.1 1.4 2.2M7.1 9.4l1.6-2.1m3.6 6.2v2.9m0 2.8V22"/><path opacity=".7" d="M9.5 2.9C7 3.2 6.5 5.4 8.1 6.7m6.9-.8c-2 1.2-3.6-.2-4.3-2.7M8.9 8.2c.7 2.1 1.1 3.8 2.6 4.9m5-4.8c-.1 2.8-1.8 4.6-3.3 5m-.2 3.5c1.6.6 1.6 1.8.1 2.2"/><g fill="var(--workspace-icon-zone-fill,none)"><circle data-numogram-zone="3" cx="10.1" cy="2.2" r=".9"/><circle data-numogram-zone="6" cx="12.6" cy="2" r=".9"/><circle data-numogram-zone="2" cx="15.6" cy="5.3" r=".9"/><circle data-numogram-zone="7" cx="17" cy="7.5" r=".9"/><circle data-numogram-zone="5" cx="8.7" cy="7.3" r=".9"/><circle data-numogram-zone="4" cx="7.1" cy="9.4" r=".9"/><circle data-numogram-zone="1" cx="12.3" cy="13.5" r=".9"/><circle data-numogram-zone="8" cx="12.3" cy="16.4" r=".9"/><circle data-numogram-zone="9" cx="12.3" cy="19.2" r=".9"/><circle data-numogram-zone="0" cx="12.3" cy="22" r=".9"/></g></g></svg></span><span class="room-card-label"><strong>NUMO</strong>Enter the Numogram and its readings</span></span></a>
+    <button type="button" data-care-room="store" data-full-feature="CARE Store"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#storefront"/></svg></span><span class="room-card-label"><strong>Store</strong>Find books for your library<small class="room-unavailable">Available in the full version</small></span></span></button>
+    <a data-care-room="lineage" data-page="lineage" href="#view=lineage"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#hub"/></svg></span><span class="room-card-label"><strong>Lineage</strong>Trace the connections within a reading</span></span></a>
+    <a data-care-room="compare" data-page="compare" href="#view=compare"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#auto_stories"/></svg></span><span class="room-card-label"><strong>Compare</strong>Open saved readings side by side</span></span></a>
+    <!-- End shared desktop Rooms -->
+    <button type="button" data-numo-tools hidden>Numogram tools</button>
+    <a data-page="study-sets" href="#view=study-sets"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#school"/></svg></span><span class="room-card-label"><strong>Study sets</strong>Build a shelf of published books</span></span></a>
+    <a data-page="saved" href="#view=saved"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#bookmark"/></svg></span><span class="room-card-label"><strong>Saved</strong>Return to passages and readings</span></span></a>
+    <a class="discover" href="/discover.html"><span class="room-card-content"><span class="room-card-icon"><svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true"><use href="/assets/ui-icons/workbench.svg#auto_stories"/></svg></span><span class="room-card-label"><strong>Discover CARE</strong>Explore the published collection</span></span></a>
+ </div>
+</dialog>
 <div class="reading-tabbar" id="reading-tabbar" hidden>
  <nav id="open-books" class="open-books" aria-label="Open readings"></nav>
  <div class="reading-tab-scroll" id="reading-tab-scroll" role="group" aria-label="Scroll open tabs" hidden>

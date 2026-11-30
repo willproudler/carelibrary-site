@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {readFile,writeFile,mkdir,realpath} from 'node:fs/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
+import {projectCorpusMap} from './public-corpus-map.mjs';
 import {gzipSync} from 'node:zlib';
 import {materializePublicLibrary} from './materialize-public-library.mjs';
 
@@ -129,6 +130,17 @@ export async function buildPublicAssets(root=fileURLToPath(new URL('..',import.m
   catch(error){if(error.code!=='ENOENT')throw error;}
   const coverVariants=coverManifest?await validateCoverVariants(root,coverManifest):{};
   const {catalog,files}=createPublicAssetPlan(data,{coverVariants});
+  for (const field of (data.fields || []).filter(f => f.field === 'corpus' && f.bundle_url)) {
+    if (!/^\.\/data\/fields\/[a-f0-9]+-[a-f0-9]+\.json$/.test(field.bundle_url)) throw Error('Invalid published corpus URL.');
+    const bytes = await readFile(resolve(root,field.bundle_url));
+    if (digest(bytes) !== field.bundle_sha256) throw Error('Published corpus checksum changed.');
+    const map = projectCorpusMap(field,JSON.parse(bytes).bundle,data.works);
+    if (!map) continue;
+    const content = encode(map), hash = digest(content), url = './data/chunks/map-' + hash.slice(0,24) + '.json';
+    files.set(url,content);
+    const byWork = catalog.public_assets.book_maps ||= Object.create(null);
+    for (const work of map.books) byWork[work] ||= {url,corpus:map.corpus};
+  }
   await mkdir(resolve(root,'data/chunks'),{recursive:true});
   for(const [url,contents] of files)await writeFile(resolve(root,url),contents);
   await buildSearchProjection(root,data,catalog.public_assets.revision);

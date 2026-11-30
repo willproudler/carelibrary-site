@@ -12,12 +12,12 @@ function publicReaderCardCache(limit=1536){
 import {readingStorageKey} from './auth.mjs';
 import {chooseBookOpening,bindBookOpeningPreference} from './book-opening.mjs';
 import {loadText} from './resource-loader.mjs?v=20261018';
-import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=e43e98ab82533844';
-import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=e43e98ab82533844';
-import mountReader from './native/study-desk.mjs?v=e43e98ab82533844';
+import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=6801ca872b377cd8';
+import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=6801ca872b377cd8';
+import mountReader from './native/study-desk.mjs?v=6801ca872b377cd8';
 
-import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=e43e98ab82533844';
-import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=e43e98ab82533844';
+import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=6801ca872b377cd8';
+import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=6801ca872b377cd8';
 import {reconcileReadings,closeReading,standaloneBookState,READING_STYLES} from './reading-workspace.mjs';
 import {createTabMenus,createWorkspaceHistory,createBookAddressing,cleanSourceHref,paneSourceEdition,manuscriptHash,updateLibraryMenu,installFixedWorkbenchPreferences,NUMOGRAM_READING_STYLE,numogramDemonTarget,readSearchPageRoute,searchPageRouteParams,bookRouteUnitState,createSearchPageReady} from './web-workspace.mjs?v=20261121-source-reader';
 import {copyStudioLibraryReference,copyStudioSource,createStudioWorkspace} from './studio-workspace.mjs';
@@ -33,7 +33,7 @@ installFixedWorkbenchPreferences(window,document);
 
 const $ = selector => document.querySelector(selector);
 const desktopRooms = new Set(['preparation','lineage','compare','run-room']);
-const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=e43e98ab82533844');
+const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=6801ca872b377cd8');
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Public mode uses the original browser collection; accounts have separate saves.
 const storageKey = key => readingStorageKey(key,document.documentElement.dataset);
@@ -162,14 +162,14 @@ export async function start(loader, css, scope){
  const viewerHost=document.createElement('div');viewerHost.hidden=true;document.body.append(viewerHost);const viewerShadow=viewerHost;
  let mountViewer,mountField,viewerPromise,fieldPromise,fieldStyle;
  async function ensureViewer(){
-  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=e43e98ab82533844'),loadText('./native/reference-viewer.css?v=e43e98ab82533844'),loadText('./native/reference-viewer.html?v=e43e98ab82533844')]).then(([module,viewerCSS,viewerHTML])=>{
+  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=6801ca872b377cd8'),loadText('./native/reference-viewer.css?v=6801ca872b377cd8'),loadText('./native/reference-viewer.html?v=6801ca872b377cd8')]).then(([module,viewerCSS,viewerHTML])=>{
    mountViewer=module.default;
    viewerHost.innerHTML=`<style>.care-reference-component{--st-text-color:#ece8df;--st-background-color:#0e1117;--st-secondary-background-color:#171c23;--st-font:system-ui,sans-serif;--st-code-font:ui-monospace,monospace}${viewerCSS}\n.crv-tool-rate,.crv-tool-quality,.crv-tool-collect,.crv-tool-sheet,.crv-tool-reveal-sheet{display:none!important}.crv-text p:first-child{margin-top:0}.crv-text p:last-child{margin-bottom:0}</style>${viewerHTML}`;
   }).catch(error=>{viewerPromise=null;throw error;});
   return viewerPromise;
  }
  async function ensureField(){
-  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=e43e98ab82533844'),loadText('./native/study-field.css?v=e43e98ab82533844')]).then(([module,fieldCSS])=>{
+  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=6801ca872b377cd8'),loadText('./native/study-field.css?v=6801ca872b377cd8')]).then(([module,fieldCSS])=>{
    mountField=module.default;fieldStyle=document.createElement('style');fieldStyle.media='not all';
    // Keep the bottom save control still when pointer entry reveals trace links.
    fieldStyle.textContent=fieldCSS+`\n.field-desk .field-item[data-open-item] .item-links{display:flex;visibility:hidden}.field-desk .field-item[data-open-item]:hover .item-links,.field-desk .field-item[data-open-item]:focus-within .item-links{visibility:visible}`;
@@ -203,9 +203,9 @@ export async function start(loader, css, scope){
   host:studioHost,account,guestDrafts,preview:localPreview,navigate:navigateDocument,
   searchBooks:()=>data.works.map(work=>({work_id:work.id,title:work.title,author:work.author})),
   onSearch:query=>spotlight.open(query),
-  onBesideChange(){if(view==='workspace')paint();},
+  onBesideChange(){if(view==='workspace'||view==='compare')paint();},
   onChange({mode,draftId:id,title}){
-   if(mode==='beside'&&view==='workspace'&&id){
+   if(mode==='beside'&&['workspace','compare'].includes(view)&&id){
     lastDraftId=id;
     const key=draftKey(id);
     manuscriptTabs.set(key,{id,title:title||'Untitled',mode:'studio'});
@@ -340,7 +340,7 @@ export async function start(loader, css, scope){
   if(tabSplit?.kind==='numo'&&$('#numo-companion').hidden)closeTabSplit(false);
  }).observe($('#numo-companion'),{attributeFilter:['hidden']});
  const writeBeside=$('[data-write-beside]');
- const roomTitles={laterals:'Laterals',corpuses:'Corpora',dialogues:'Dialogues',numogram:'Numogram',studio:'Studio',reader:'Studio',preparation:'Import',lineage:'Lineage',compare:'Compare','run-room':'Run Room'};
+ const roomTitles={laterals:'Laterals',corpuses:'Corpora',dialogues:'Dialogues',numogram:'Numogram',studio:'Studio',reader:'Reader',preparation:'Import',lineage:'Lineage',compare:'Compare','run-room':'Run Room'};
  const shelfRooms={lateral:'laterals',corpus:'corpuses',dialogue:'dialogues'};
  function paintRoomChrome(){
   const room=view==='library'?shelfRooms[host.dataset.careShelfTheme]:
@@ -386,7 +386,7 @@ export async function start(loader, css, scope){
    libraryMenu.open=false;
    updateLibraryMenu(libraryMenu,view);
   }
-  writeBeside.hidden=libraryCompanion||view!=='workspace'||!studio.canWriteBeside;
+  writeBeside.hidden=libraryCompanion||!['workspace','compare'].includes(view)||!studio.canWriteBeside;
   writeBeside.setAttribute('aria-expanded',String(studio.besideOpen));
   writeBeside.textContent=studio.besideOpen?'Close Write beside':'Write beside';
   $('[data-guest-draft-storage]').hidden=!guestDrafts||!isManuscript();
@@ -421,7 +421,7 @@ export async function start(loader, css, scope){
   const openDraft=isManuscript()?draftId:lastDraftId;
   $('.beta-workbench [data-page=studio]').href=manuscriptHash('studio',openDraft);
   $('.beta-workbench [data-page=reader]').href=manuscriptHash('reader',openDraft);
-  document.querySelectorAll('.app-header nav [data-page]').forEach(el=>{
+  document.querySelectorAll('.app-header nav [data-page], #workbench-rooms [data-page]').forEach(el=>{
    const active=el.dataset.page===currentPage;
    el.classList.toggle('active',active);
    if(active)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');
@@ -756,7 +756,7 @@ export async function start(loader, css, scope){
    desktopRoomHost.replaceChildren();
   }
   savedHost.hidden=view!=='saved';
-  if(view==='workspace'&&studio.besideOpen)studio.syncBesideRoute();
+  if((view==='workspace'||view==='compare')&&studio.besideOpen)studio.syncBesideRoute();
   else if(!isManuscript()&&studio.besideOpen)studio.hide();
   studioHost.hidden=!isManuscript()&&!studio.besideOpen;
   setsHost.hidden=view!=='study-sets';
@@ -786,6 +786,16 @@ export async function start(loader, css, scope){
   }
   const payload=view==='workspace'?adapter.workspace(state):{mode:'library',books,fields,library_scope:view==='laterals'?'lateral':view==='corpuses'?'corpus':'',shelf_request:view,workspace_managed:true,book_opening_modes:!embedded,web_study_sets:!libraryCompanion,web_study_set_actions:!libraryCompanion&&Boolean(account)};
   if(view==='workspace')Object.assign(payload,{cleanSourceDocument,cleanSourceReturn,lineage_available:!embedded&&!state.connectionId});
+  if (view==='workspace' && !embedded && !state.connectionId && payload.stack) {
+   const model=loader.bookMap(state.workId), work=adapter.workFor(state.workId);
+   if(model && work) {
+    const route=model.routes[work.id], wb=payload.stack.care_path.find(p=>p.type==='WB');
+    payload.book_map={...model,current:work.id,tab:'public:'+model.corpus,
+     bookRoute:wb?.id===route.unit && !wb.sheet_versions?.is_translation ? route : null};
+    payload.book_map_links={units:Object.fromEntries(work.units.map(u=>[u.id,u.parents || []])),
+     chapters:Object.fromEntries(work.sources.map(c=>[c.id,c.chapter_id]))};
+   }
+  }
   if(citationCompanion||libraryCompanion)Object.assign(payload,{studio_embed:true,studio_axiom_draft_counts:{},copy_studio_source:citationCompanion?copyStudioPacket:null});
   else if(view==='workspace'&&studio.canWriteBeside)Object.assign(payload,{
    write_beside_available:true,writing_clipboard_request:studio.besideRequest,copy_studio_source:studio.besideRequest?copyStudioPacket:null,
@@ -944,7 +954,29 @@ export async function start(loader, css, scope){
     return;
    }
    if(kind==='book_action'){
-    const w=adapter.workFor(value.work_id);
+    const w=adapter.workFor(value.work_id || value.work);
+    if(!embedded && w?.id===state.workId && value.action==='reading_mode') {
+     if(value.mode==='lineage')openReadingRoute('#'+new URLSearchParams({view:'lineage',book:w.slug,unit:value.id||''}));
+     else if(['library','laterals'].includes(value.mode))openReadingRoute('#view='+value.mode);
+     return;
+    }
+    const model=loader.bookMap(state.workId);
+    if(!embedded && model && value.corpus===model.corpus && value.work===state.workId) {
+     if(value.action==='map_book' && model.books.includes(value.target)) {
+      const target=adapter.workFor(value.target);
+      if(target)openReadingRoute('#'+new URLSearchParams({book:target.slug}));
+      return;
+     }
+     if(value.action==='map_reading' || value.action==='map_route') {
+      const id=value.reference || value.chapter || value.unit;
+      const sheet=model.nodes.find(n=>n.id===value.unit)?.sheet;
+      const scope=sheet?.scope || (model.routes[state.workId]?.unit===value.unit ? model.routes[state.workId].scope : '');
+      if(value.action==='map_route' && !value.book_layer && scope)
+       openReadingRoute('#'+new URLSearchParams({field:model.field,scope,ref:id}));
+      else if(index.nodes.get(id)?.work?.id===state.workId)openNode(index.nodes.get(id),Boolean(value.reference));
+      return;
+     }
+    }
     if(value.action==='book_info'&&w)showBookInfo(w);
     if(value.action==='open_lineage'&&w&&!embedded)openReadingRoute('#'+new URLSearchParams({view:'lineage',book:w.slug,unit:value.unit_id||''}));
     if(value.action==='write_beside_section'&&w&&!libraryCompanion&&studio.canWriteBeside)await studio.showBeside(lastDraftId);
@@ -1058,7 +1090,9 @@ export async function start(loader, css, scope){
     ]);
     if(request!==routeRequest)return;
     refreshAdapter();
-    const roomOptions={work:book&&adapter.workFor(book.id),books:data.works,adapter,go:openReadingRoute,initial:p.get('unit')};
+    const roomOptions={work:book&&adapter.workFor(book.id),books:data.works,adapter,go:openReadingRoute,initial:p.get('unit'),
+     saved:()=>saved, writeBeside:studio.canWriteBeside ? nonce=>studio.showBeside(lastDraftId,nonce) : null,
+     mark:(kind,value)=>dispatch(kind,value), openReference:(node,route)=>openNode(node,route)};
     const room=await prepareDesktopRoom(desktopRoomHost,view,roomOptions);
     if(request!==routeRequest)return;
     desktopRoomCleanup?.();
@@ -1117,11 +1151,13 @@ export async function start(loader, css, scope){
    }else if(work){
     setLoadStatus('Opening '+work.title+'…');
     const openingReader=pendingBookReader?.workId===work.id;
+    const mapLoad = embedded ? null : loader.ensureBookMap(work.id).catch(()=>notice('The corpus map could not load. Reopen this reading to retry.'));
     if(openingReader){
      // This window only needs the source. Load CARE's reference inspector alongside it.
      void ensureViewer().then(()=>{if(request===routeRequest && view==='workspace')paintViewer();}).catch(()=>{});
      await loader.ensureWork(work.id);
     }else await Promise.all([loader.ensureWork(work.id),ensureViewer()]);
+    await mapLoad;
     if(request!==routeRequest)return;refreshAdapter();state=standaloneBookState(work.id,bookStates.get(work.id));view='workspace';
    }else{view=['laterals','corpuses'].includes(p.get('view'))?p.get('view'):'library';paint();signalLibraryCompanion();if(['library','laterals','corpuses'].includes(p.get('view')))searchPageReady({view});return;}
    if(p.has('unit')&&p.get('unit')!==data.lateral.id){
@@ -1241,7 +1277,11 @@ export async function start(loader, css, scope){
  const routeChanged=()=>{if(addressKey()!==routedAddress)void routeFromURL();};
  addEventListener('popstate',routeChanged);
  const settingsMenu=$('#workbench-settings'),roomsMenu=$('#workbench-rooms');
- const toolbarMenus=[libraryMenu,roomsMenu,settingsMenu];
+ const toolbarMenus=[libraryMenu,settingsMenu];
+ roomsMenu.addEventListener('click',event=>{
+  if(event.target.closest('a,button') || event.target===roomsMenu && !event.target.closest('.rooms-menu,.rooms-heading'))roomsMenu.close();
+ });
+ roomsMenu.addEventListener('close',()=>libraryMenuTrigger.focus({preventScroll:true}));
  $('[data-numo-tools]').onclick=()=>numoWorkspace?.openTools();
  for(const menu of toolbarMenus){
   menu.addEventListener('toggle',()=>{
@@ -1267,6 +1307,7 @@ export async function start(loader, css, scope){
   if(item===openReadings){openTabList(libraryMenuTrigger);return;}
   if(item===separateTabsButton){separateTabs();return;}
   if(action==='library'&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();showReading('');}
+  if(action==='rooms'){roomsMenu.showModal();return;}
   if(action==='map')numoWorkspace?.openReference({kind:'home'});
   if(action==='demons')numoWorkspace?.openReference({kind:'matrix'});
   if(action==='aq')numoHeader?.open();

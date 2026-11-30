@@ -4,8 +4,8 @@
     "Resolve the keyboard event origin across the standalone desk ShadowRoot"
   ],
   "assets": {
-    "reference-viewer.html": "af121d8d4f9e33e06695c3e218a8541bd03d1b0dcbe09c15447e4981acd4c653",
-    "reference-viewer.css": "0a417cb7aaf35d45ed1c3c2368ba639a25f9e39f49fa37873a9795b2d39147eb",
-    "reference-viewer.mjs": "138105bac79945d1825d5901e19061a1e188f2b5b2e47982f3786f6cc26b31d1"
+    "reference-viewer.html": "999712cbba800f1e7298e774637e2e2954411250d2967bc57f64dced1c9e82af",
+    "reference-viewer.css": "319f33ef7d26668d3593c52d7d4698d0d47e39430336322658fc33c52d539304",
+    "reference-viewer.mjs": "c32ac831bbac7ec221731fe69e0f9de737691a02517106faaf0b13a0edbdb9ea"
   }
 }

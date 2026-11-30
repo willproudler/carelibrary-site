@@ -51,7 +51,11 @@ export function lineageGraph(work) {
 }
 
 export function translatedSheets(work) {
-  return layers.flatMap(layer => work.units.filter(unit => unit.layer === layer && savedVariants(unit).length));
+  const depth = row => Number(row.id.match(/_L(\d+)_/)?.[1] || 1);
+  return layers.flatMap(layer => {
+    const sheets = work.units.filter(unit => unit.layer === layer && savedVariants(unit).length);
+    return layer === 'MC' ? sheets.sort((a,b) => depth(b) - depth(a)) : sheets;
+  });
 }
 
 function relatedSource(work, sheet) {
@@ -121,7 +125,7 @@ async function mountLineage(host, work, adapter, go, initial) {
   return {stage, start: () => {paint(selected?.id || ''); return () => finish?.();}};
 }
 
-async function mountCompare(host, work, adapter, go, initial) {
+async function mountCompare(host, work, adapter, go, initial, options) {
   const sheets = translatedSheets(work);
   const [{default: mount}, {stage, root}, viewer] = await Promise.all([
     import('./study-desk.mjs'), surface(host, './study-desk.css', doc => {
@@ -148,17 +152,23 @@ async function mountCompare(host, work, adapter, go, initial) {
     const variants = adapter.paneLanguages(sheet.id, original(work));
     const version = variants.options.find(option => option.id === rendition) || variants.options.find(option => option.id !== ORIGINAL);
     const chapter = source && {...adapter.chapter(source.id, original(work)), work_id: work.id, work_title: work.title, author: work.author,
-      compare_options: work.sources.map(row => ({id: row.id, layer: 'SOURCE', title: row.title}))};
+      compare_scope: 'compare:source', compare_options: work.sources.map(row => ({id: row.id, layer: 'SOURCE', title: row.title}))};
+    const saved = options.saved(), favourites = new Set(saved.favourites);
+    if (chapter) chapter.bookmarks = saved.bookmarks.filter(mark => mark.work_id === work.id && mark.care_unit_id === source.id);
+    const axiomMarks = {};
     const panes = [[ORIGINAL, variants.options.find(option => option.id === ORIGINAL)?.label || 'Original'],
       [version.id, version.label]].map(([id, label]) => {
       const projected = adapter.unit(sheet.id, {paneVersions: {[sheet.id]: id}});
       const reading = id === ORIGINAL ? 'original' : 'translation';
+      axiomMarks['compare:' + reading] = Object.fromEntries(projected.sections.flatMap(section =>
+        section.items.map(item => [item.id,favourites.has(item.id)])));
       return {reading, label, track, work_title: work.title, selected: sheet.id,
+        bookmarked: saved.bookmarks.some(mark => mark.work_id === work.id && mark.care_unit_id === sheet.id && !mark.passage_id),
         sheet: {...projected, work_id: work.id, work_title: work.title, author: work.author, compare_scope: 'compare:' + reading},
         versions: projected.sheet_versions, sealed: false};
     });
     finish?.();
-    finish = mount({parentElement: root, data: {mode: 'compare', layer: sheet.layer, compare_panes: panes, compare_source: chapter},
+    finish = mount({parentElement: root, data: {mode: 'compare', layer: sheet.layer, compare_panes: panes, compare_source: chapter, compare_axiom_bookmarks: axiomMarks},
       setTriggerValue(kind, action) {
         if (kind === 'seek') {
           const next = sheets.find(row => row.id === action.sheet);
@@ -169,6 +179,14 @@ async function mountCompare(host, work, adapter, go, initial) {
             if (sheet.layer !== 'WB') source = relatedSource(work, sheet) || source;
             paint();
           }
+        } else if (action.action === 'bookmark' || action.action === 'source_bookmark') {
+          options.mark('bookmark_action',{action:'toggle',work_id:work.id,care_unit_id:action.sheet,passage_id:action.passage,active:action.active});
+          paint();
+        } else if (action.action === 'axiom_bookmark') {
+          options.mark('axiom_favourite_action',{work_id:work.id,care_item_id:action.id,active:action.active});
+          paint();
+        } else if (action.action === 'close_reading') {
+          go('#' + new URLSearchParams({book:work.slug,unit:sheet.id}));
         } else if (action.action === 'source') {
           source = work.sources.find(row => row.id === action.sheet) || source;
           paint();
@@ -177,7 +195,7 @@ async function mountCompare(host, work, adapter, go, initial) {
           paint();
         } else if (['route', 'return_to_reading', 'open_reading'].includes(action.action)) {
           const params = new URLSearchParams({book: work.slug});
-          if (action.sheet) params.set(action.layer === 'SOURCE' ? 'source' : 'unit', action.sheet);
+          if (action.sheet && !action.id) params.set(work.sources.some(row => row.id === action.sheet) ? 'source' : 'unit', action.sheet);
           if (action.id) params.set('ref', action.id);
           go('#' + params);
         }
@@ -193,12 +211,22 @@ async function mountCompare(host, work, adapter, go, initial) {
     const {id, scope, kind} = event.detail || {};
     if (!scope?.startsWith('compare:') || adapter.index.nodes.get(id)?.work?.id !== work.id) return;
     const state = scope === 'compare:translation' ? {paneVersions: {[sheet.id]: rendition}} : original(work);
-    const card = {...adapter.card(id, {state}), scope};
+    const card = {...adapter.card(id, {state}), scope, favourite:options.saved().favourites.includes(id),
+      writing_available:Boolean(options.writeBeside)};
     closeViewer?.();
     closeViewer = viewer.mount({parentElement: viewer.root, data: {
-      read_only: true, comparison: {}, references: [card], default_id: id, default_kind: kind, default_scope: scope,
+      studio_mode: true, comparison: {}, references: [card], default_id: id, default_kind: kind, default_scope: scope,
       follow_default: true, ephemeral_workspace: true,
-    }, setTriggerValue() {}});
+    }, setTriggerValue(kind,value) {
+      const node = adapter.index.nodes.get(value.id);
+      if (kind !== 'action' || node?.work?.id !== work.id) return;
+      if (value.type === 'favourite') {
+        options.mark('axiom_favourite_action',{care_item_id:node.id,active:value.active});
+        paint();
+      } else if (value.type === 'studio_open_reference' || value.type === 'studio_open_sheet') {
+        options.openReference(node,value.type === 'studio_open_reference');
+      } else if (value.type === 'write_beside_axiom') options.writeBeside?.(value.nonce);
+    }});
   }
   return {stage: wrap, controls: sheetPicker.label, start: () => {
     const win = viewer.doc.defaultView;
@@ -251,7 +279,7 @@ export async function prepareDesktopRoom(host, view, options) {
   const {work, books, adapter, go, initial} = options;
   const render = {lineage: mountLineage, compare: mountCompare, preparation: mountPreparation, 'run-room': mountRunRoom}[view];
   const doc = host.ownerDocument;
-  const name = {lineage: 'Lineage', compare: 'Compare', preparation: 'Import', 'run-room': 'Run Room'}[view];
+  const name = {lineage: 'Lineage', compare: 'CARE Compare', preparation: 'Import', 'run-room': 'Run Room'}[view];
   const nav = element(doc, 'header');
   nav.className = 'desktop-room-controls';
   nav.append(element(doc, 'h1', name));
@@ -260,7 +288,7 @@ export async function prepareDesktopRoom(host, view, options) {
     bookPicker.input.onchange = () => go('#' + new URLSearchParams({view, book: bookPicker.input.value}));
     nav.append(bookPicker.label);
   }
-  const result = await render(host, work, adapter, go, initial);
+  const result = await render(host, work, adapter, go, initial, options);
   if (result.controls) nav.append(result.controls);
   const notes = {compare: 'Compare the published reading and its saved translation.',
     preparation: 'Browse a published source in the Import desk. File uploads and CARE runs use the Mac app.'};

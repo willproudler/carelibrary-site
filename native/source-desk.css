@@ -550,7 +550,7 @@
   font: 620 .57rem/1.35 var(--st-font, system-ui, sans-serif);
   pointer-events: none;
 }
-.writing-binder .binder-draft-open[data-binder-title-preview] { color: var(--muted); }
+.writing-binder :is(.binder-draft-open,.binder-ordered-name)[data-binder-title-preview] { color: var(--muted); }
 .writing-binder .binder-draft-open[data-binder-title-preview][aria-current="true"]::after { color: var(--accent); }
 .binder-draft-labeled { display: flex; align-items: center; gap: .3rem; }
 .binder-draft-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

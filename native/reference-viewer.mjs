@@ -638,6 +638,7 @@ function setup(parentElement, root, setTriggerValue, eventRoot=null, eventScope=
     runtime.editionTab.classList.toggle("active",runtime.surface==="edition");runtime.editionTab.setAttribute("aria-selected",runtime.surface==="edition"?"true":"false")
     if(runtime.compareTab){
       const comparing=runtime.surface==="comparison"
+      runtime.panel.classList.toggle("crv-comparison-empty",comparing&&!ref)
       runtime.compareTab.hidden=!hasComparison
       runtime.compareTab.classList.toggle("active",comparing)
       runtime.compareTab.setAttribute("aria-selected",String(comparing))
@@ -1198,7 +1199,7 @@ const detail=event.detail||{},selected=runtime.selected;if(!selected||keyFor(sel
     // The ordinary CARE sheet owns its selection controls. These attributes
     // are absent inside Routes, whose viewer shortcuts remain unchanged.
     const path=typeof event.composedPath==="function"?event.composedPath():[event.target]
-    if(path.some(node=>node instanceof HTMLElement&&node.matches('[role="dialog"],[data-writing-studio]')))return
+    if(path.some(node=>node instanceof HTMLElement&&node.matches('[role="dialog"],[data-writing-studio],[data-reading-map]')))return
     if(path.some(node=>node instanceof HTMLElement&&(node.matches("[data-reading-sheet]")||node.matches('[data-pane="original"]'))))return
     if(runtime.eventComesFromEditable(event))return
     const origin=event.composedPath?.()[0]||event.target

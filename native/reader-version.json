@@ -1,5 +1,5 @@
 {
-  "version": "care-study-desk/2.226",
+  "version": "care-study-desk/2.275",
   "source": "care_platform/study_desk_component.py",
   "compatibility_changes": [
     "Keep unaligned source translations readable without inventing passage routes",
@@ -7,11 +7,11 @@
     "Reuse shelf menus for published author browsing and private study sets"
   ],
   "assets": {
-    "study-desk.css": "add473523adbbbd7b61d0670b525f00237c3d1c16fce5c3784033c9e8b26ae9b",
-    "study-desk.mjs": "961dfc6b2aa0db982d507dd39a05e2202dfcfad20d0a54ae5fee14ba92b78949",
-    "reading-views.mjs": "9c8696364f758716c213bf3c366093336c600ce6197a5e3ca9de5949df20cd9b",
+    "study-desk.css": "77764317e5cfa3b7287b1c7f988f641215ebb98ea42d28450f466c281913f7b2",
+    "study-desk.mjs": "5c93d160298f42aefec555347d685c92e5be9ec4f018943af2dae77d6732d842",
+    "reading-views.mjs": "809bb82b2752e9ed6e06217e0edab052fb69ff47f1b846851caecb8991873dc5",
     "source-opening-views.mjs": "cc067bd2323f9b672ed718c3a635e5ef05424786d2dfb3e1d0f3d7f4614feb78"
   },
-  "reading_presentation": "care-item-presentation/7",
+  "reading_presentation": "care-item-presentation/8",
   "source_typography": "care-study-desk/2.74"
 }
