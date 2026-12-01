@@ -120,6 +120,6 @@ git diff --exit-code -- data server render.yaml
 
 The refresh reads the website’s published editions. It uses their recorded checksums to apply source formatting and witnessed titles. The website supplies the accounts, browser drafts, routes and bookmarks for the exported Mac components.
 
-The shelf opens first. File → Rooms opens the room switcher. Compare opens saved renditions of a published sheet. Import shows the published source and Run Room provides a preview. Local file intake and paid runs use the Mac app.
+The shelf opens first. File → Rooms expands the compact room list inside the menu. Compare opens saved renditions of a published sheet. Import shows the published source and Run Room provides a preview. Local file intake and paid runs use the Mac app.
 
 After building, open `Open-Web-Beta-Preview.command` to try this hosted candidate on port 8881. The separate single-reader Mac-code preview uses port 8879. For release sign-off, open the candidate on a desktop and a phone. Check a chapter, axiom, source passage, map, bookmark, saved translation and private Studio draft before deploying.

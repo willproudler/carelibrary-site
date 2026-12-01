@@ -241,10 +241,11 @@ async function mountCompare(host, work, adapter, go, initial, options) {
 }
 
 async function mountPreparation(host, work) {
-  const [{default: mount}, {stage, root}] = await Promise.all([
+  const [{default: mount, sourceDeskControls}, {stage, root}] = await Promise.all([
     import('./source-desk.mjs'), surface(host, './source-desk.css', doc => {
       const desk = element(doc, 'section');
       desk.className = 'source-desk';
+      desk.setAttribute('part','source-desk');
       desk.setAttribute('data-source-desk', '');
       return desk;
     }),
@@ -255,7 +256,7 @@ async function mountPreparation(host, work) {
     reading_page_count: 1, pages: [{start: 0, end: Array.from(row.text).length, text: row.text, source_pages: []}],
   }));
   return {stage, start: () => mount({parentElement: root, data: {
-    sections, disabled: true, boundaries_locked: true, title: work.title, author: work.author,
+    ...sourceDeskControls, sections, published_source: true, disabled: true, boundaries_locked: true, title: work.title, author: work.author,
     view: 'source', requested_source_view: 'overview', view_request_nonce: work.id, theme: 'dark',
   }, setTriggerValue() {}})};
 }
@@ -284,14 +285,13 @@ export async function prepareDesktopRoom(host, view, options) {
   nav.className = 'desktop-room-controls';
   nav.append(element(doc, 'h1', name));
   if (work) {
-    const bookPicker = selector(doc, 'Book', books.map(book => [book.slug, book.title]), work.slug);
+    const bookPicker = selector(doc, view === 'preparation' ? 'Published book' : 'Book', books.map(book => [book.slug, book.title]), work.slug);
     bookPicker.input.onchange = () => go('#' + new URLSearchParams({view, book: bookPicker.input.value}));
     nav.append(bookPicker.label);
   }
   const result = await render(host, work, adapter, go, initial, options);
   if (result.controls) nav.append(result.controls);
-  const notes = {compare: 'Compare the published reading and its saved translation.',
-    preparation: 'Browse a published source in the Import desk. File uploads and CARE runs use the Mac app.'};
+  const notes = {compare: 'Compare the published reading and its saved translation.'};
   if (notes[view]) nav.append(element(doc, 'p', notes[view]));
   result.stage.classList.add('desktop-room-stage');
   return {nav, ...result};

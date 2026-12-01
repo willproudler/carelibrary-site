@@ -245,6 +245,9 @@
  cursor:pointer;
 }
 .source-compact-chapter.excluded .source-overview-page{opacity:.45}
+
+.source-preview-location {min-width:0; padding:.2rem 0; border:0; background:none; color:inherit; font:inherit; text-align:start}
+.source-preview-location:is(:hover,:focus-visible) {color:var(--ink); text-decoration:underline; text-underline-offset:.17em}
 .studio { --writing-zoom-edge: max(.75rem, env(safe-area-inset-left)); }
 .writing-zoom {
   position: fixed;

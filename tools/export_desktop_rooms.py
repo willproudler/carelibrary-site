@@ -1,5 +1,6 @@
 """Copy the maintained Mac room renderers into the Beta browser bundle."""
 from argparse import ArgumentParser
+import json
 from pathlib import Path
 import sys
 
@@ -7,7 +8,7 @@ import sys
 def export(workspace: Path, native: Path) -> None:
     workspace = workspace.resolve(strict=True)
     sys.path.insert(0, str(workspace))
-    from care_platform.source_desk_component import source_desk_css, source_desk_js
+    from care_platform.source_desk_component import source_desk_controls, source_desk_css, source_desk_js
     from care_platform.run_terminal_component import TERMINAL_CSS, TERMINAL_JS
 
     platform = workspace / 'care_platform'
@@ -20,7 +21,7 @@ def export(workspace: Path, native: Path) -> None:
         'lineage-board.css': '\n'.join((lineage / name).read_text(encoding='utf-8') for name in (
             'board.css', 'reader.css', 'axiom-map.css', 'atlas-view.css',
         )),
-        'source-desk.mjs': source_desk_js(),
+        'source-desk.mjs': source_desk_js() + '\nexport const sourceDeskControls = ' + json.dumps(source_desk_controls()) + ';\n',
         'source-desk.css': source_desk_css(),
         'run-terminal.mjs': TERMINAL_JS,
         'run-terminal.css': TERMINAL_CSS,
