@@ -51,20 +51,13 @@ option[value="unprocessed"]{display:none}
   }
   .study-desk[data-document-scroll] > .library-window { height: auto; min-height: calc(100dvh - var(--shelf-tools-top)); overflow: visible; }
   .study-desk[data-document-scroll] .library-toolbar { top: var(--shelf-tools-top); }
-  :host(#reader) .library-toolbar[data-phone-shelf] .library-controls > .library-category {
-    width: var(--shelf-control-height);
-    flex: 0 0 var(--shelf-control-height);
-  }
-  .library-toolbar[data-phone-shelf] .library-category > summary { min-width: 0; justify-content: center; }
-  .library-toolbar[data-phone-shelf] .library-category > summary .library-control-icon { display: block; }
-  .library-toolbar[data-phone-shelf] .library-category > summary::after,
-  .library-toolbar[data-phone-shelf] [data-shelf-category-label],
+  .library-toolbar[data-phone-shelf] .library-controls > .library-category,
   .library-toolbar[data-phone-shelf] :is(.library-filter-toggle, .library-filters),
   .library-toolbar[data-phone-shelf] .library-sort svg { display: none; }
   .library-toolbar[data-phone-shelf] .library-search input::placeholder { opacity: 0; }
-  .library-toolbar[data-phone-shelf] .library-tools { flex-wrap: nowrap; justify-content: flex-end; gap: .35rem; }
+  .library-toolbar[data-phone-shelf] .library-tools { flex-wrap: nowrap; justify-content: space-between; gap: .35rem; }
   .library-toolbar[data-phone-shelf] .library-search {
-    flex: 0 1 clamp(7rem, 33vw, 9rem); min-width: 0; margin-inline: 0;
+    flex: 0 1 clamp(8rem, 36vw, 10rem); min-width: 0; margin-inline: 0;
   }
   .library-toolbar[data-phone-shelf] .library-search input { background: #ffffff04; box-shadow: none; font-size: 16px; }
   .library-toolbar[data-phone-shelf] .library-more > summary { width: var(--shelf-control-height); }
@@ -72,6 +65,12 @@ option[value="unprocessed"]{display:none}
     width: min(19rem, calc(100vw - 2rem));
     max-width: none;
   }
+  .phone-shelf-categories {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .2rem;
+    padding: .25rem .35rem .45rem; border-bottom: 1px solid var(--shelf-line);
+  }
+  .library-more .phone-shelf-categories button { min-height: 44px; }
+  .library-more .phone-shelf-categories button[aria-pressed="true"] { background: #33463d; }
   .phone-shelf-fields {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -1,4 +1,4 @@
-import {exploreDisplay, setExploreDisplay, explorePreferenceEvent} from './native/shelf-explore-preference.mjs?v=9ab1ff2b99a836d5';
+import {exploreDisplay, setExploreDisplay, explorePreferenceEvent} from './native/shelf-explore-preference.mjs?v=422247b59815b60a';
 function publicReaderCardCache(limit=1536){
   let owner=null,context='';const cards=new Map();
   return (id,nextOwner,nextContext,build)=>{
@@ -10,19 +10,19 @@ function publicReaderCardCache(limit=1536){
   };
 }
 
-import {bookTitle,selectedVariant} from './saved-translations.mjs?v=9ab1ff2b99a836d5';
+import {bookTitle,selectedVariant} from './saved-translations.mjs?v=422247b59815b60a';
 import {readingStorageKey} from './auth.mjs';
 import {chooseBookOpening,bindBookOpeningPreference} from './book-opening.mjs';
 import {loadText} from './resource-loader.mjs?v=20261018';
-import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=9ab1ff2b99a836d5';
+import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=422247b59815b60a';
 import {bookPane,publishedCorpusRoute} from './public-corpus-route.mjs';
-import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=9ab1ff2b99a836d5';
-import {observeInterface} from './native/reader-interface.mjs?v=9ab1ff2b99a836d5';
-import {readerInterfaceLocales,loadInterfaceLabels} from './native/reader-interface-locales.mjs?v=9ab1ff2b99a836d5';
-import mountReader from './native/study-desk.mjs?v=9ab1ff2b99a836d5';
+import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=422247b59815b60a';
+import {observeInterface} from './native/reader-interface.mjs?v=422247b59815b60a';
+import {readerInterfaceLocales,loadInterfaceLabels} from './native/reader-interface-locales.mjs?v=422247b59815b60a';
+import mountReader from './native/study-desk.mjs?v=422247b59815b60a';
 
-import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=9ab1ff2b99a836d5';
-import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=9ab1ff2b99a836d5';
+import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=422247b59815b60a';
+import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=422247b59815b60a';
 import {reconcileReadings,closeReading,standaloneBookState,READING_STYLES} from './reading-workspace.mjs';
 import {createTabMenus,createWorkspaceHistory,createBookAddressing,cleanSourceHref,paneSourceEdition,manuscriptHash,updateLibraryMenu,installFixedWorkbenchPreferences,installPhoneWorkbench,NUMOGRAM_READING_STYLE,numogramDemonTarget,readSearchPageRoute,searchPageRouteParams,bookRouteUnitState,createSearchPageReady} from './web-workspace.mjs?v=20261121-source-reader';
 import {copyStudioLibraryReference,copyStudioSource,createStudioWorkspace} from './studio-workspace.mjs';
@@ -37,8 +37,8 @@ import {openFeaturePreview} from './native/feature-previews.mjs';
 installFixedWorkbenchPreferences(window,document);
 
 const $ = selector => document.querySelector(selector);
-const desktopRooms = new Set(['preparation','lineage','compare','run-room']);
-const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=9ab1ff2b99a836d5');
+const desktopRooms = new Set(['preparation','compare','run-room']);
+const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=422247b59815b60a');
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Public mode uses the original browser collection; accounts have separate saves.
 const storageKey = key => readingStorageKey(key,document.documentElement.dataset);
@@ -178,14 +178,23 @@ export async function start(loader, css, scope){
  const viewerHost=document.createElement('div');viewerHost.hidden=true;document.body.append(viewerHost);const viewerShadow=viewerHost;
  let mountViewer,mountField,viewerPromise,fieldPromise,fieldStyle;
  async function ensureViewer(){
-  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=9ab1ff2b99a836d5'),loadText('./native/reference-viewer.css?v=9ab1ff2b99a836d5'),loadText('./native/reference-viewer.html?v=9ab1ff2b99a836d5')]).then(([module,viewerCSS,viewerHTML])=>{
+  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=422247b59815b60a'),loadText('./native/reference-viewer.css?v=422247b59815b60a'),loadText('./native/reference-viewer.html?v=422247b59815b60a')]).then(([module,viewerCSS,viewerHTML])=>{
    mountViewer=module.default;
    viewerHost.innerHTML=`<style>.care-reference-component{--st-text-color:#ece8df;--st-background-color:#0e1117;--st-secondary-background-color:#171c23;--st-font:system-ui,sans-serif;--st-code-font:ui-monospace,monospace}${viewerCSS}\n.crv-tool-rate,.crv-tool-quality,.crv-tool-collect,.crv-tool-sheet,.crv-tool-reveal-sheet{display:none!important}.crv-text p:first-child{margin-top:0}.crv-text p:last-child{margin-bottom:0}</style>${viewerHTML}`;
   }).catch(error=>{viewerPromise=null;throw error;});
   return viewerPromise;
  }
+ // The active room owns the viewer. Keep one panel ID and the same workbench styling.
+ function attachCompareViewer(room){
+  const viewer=viewerHost.querySelector('[data-care-reference-viewer-root]');
+  room.append(viewer);
+  return {
+   render:(data,setTriggerValue)=>mountViewer({parentElement:room,data,setTriggerValue}),
+   restore:()=>viewerHost.append(viewer),
+  };
+ }
  async function ensureField(){
-  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=9ab1ff2b99a836d5'),loadText('./native/study-field.css?v=9ab1ff2b99a836d5')]).then(([module,fieldCSS])=>{
+  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=422247b59815b60a'),loadText('./native/study-field.css?v=422247b59815b60a')]).then(([module,fieldCSS])=>{
    mountField=module.default;fieldStyle=document.createElement('style');fieldStyle.media='not all';
    // Keep the bottom save control still when pointer entry reveals trace links.
    fieldStyle.textContent=fieldCSS+`\n.field-desk .field-item[data-open-item] .item-links{display:flex;visibility:hidden}.field-desk .field-item[data-open-item]:hover .item-links,.field-desk .field-item[data-open-item]:focus-within .item-links{visibility:visible}`;
@@ -310,10 +319,22 @@ export async function start(loader, css, scope){
  const fieldFor=id=>fields.find(field=>field.id===id&&(field.bundle||field.bundle_url));
  const lateralBooks=data.works.filter(work=>adapter.savedConnection.members.some(member=>member.id===work.id));
  const tabStorageKey='care-web-open-readings-v1',numoTabId='room:numogram';
+ let compareKey='';
+ const comparedSheets=new Map();
+ function compareTabKey(book,models){
+  const params=new URLSearchParams({view:'compare',book:book.slug});
+  if(models)params.set('readings','models');
+  return '#'+params;
+ }
+ function comparedBook(key){
+  if(!key?.startsWith('#view=compare&book='))return;
+  const params=new URLSearchParams(key.slice(1)),book=adapter.workFor(params.get('book'));
+  if(book&&key===compareTabKey(book,params.get('readings')==='models'))return book;
+ }
  if(!libraryCompanion&&!documentSplitCompanion)try{
   const stored=JSON.parse(sessionStorage.getItem(storageKey(tabStorageKey))||'[]');
   if(Array.isArray(stored))opened=stored.slice(-30).filter(key=>typeof key==='string'
-    &&(key===SAVED_READING_ID||key===numoTabId||key===data.lateral.id||fieldFor(key)||adapter.workFor(key)));
+    &&(key===SAVED_READING_ID||key===numoTabId||key===data.lateral.id||comparedBook(key)||fieldFor(key)||adapter.workFor(key)));
  }catch{}
  const studySets=mountStudySets(setsHost,{onOpenBook(id){
   const work=adapter.workFor(id);
@@ -333,9 +354,14 @@ export async function start(loader, css, scope){
    return [result,{...result,scope:`public:${row.unit_id}`},...(row.work_id?[{...result,scope:`work:${row.work_id}`}]:[])];
   });
  }
- const hasActiveTab=()=>view==='workspace'||view==='saved'||view==='numogram'||isManuscript();
- function currentKey(){return isManuscript()?draftKey(draftId):view==='saved'?SAVED_READING_ID:view==='numogram'?numoTabId:state.mapDocument||state.connectionId||state.workId;}
+ const hasActiveTab=()=>view==='workspace'||view==='compare'&&Boolean(compareKey)||view==='saved'||view==='numogram'||isManuscript();
+ function currentKey(){return view==='compare'?compareKey:isManuscript()?draftKey(draftId):view==='saved'?SAVED_READING_ID:view==='numogram'?numoTabId:state.mapDocument||state.connectionId||state.workId;}
  function tabDetails(key){
+  const comparison=comparedBook(key);
+  if(comparison){
+   const unit=comparedSheets.get(key),href=unit?key+'&unit='+encodeURIComponent(unit):key;
+   return {title:bookTitle(comparison,state),kind:'compare',style:{label:'Compare',color:'#c18fdf',icon:''},isCompare:true,href};
+  }
   const document=manuscriptTabs.get(key),work=adapter.workFor(key),field=fieldFor(key),isSaved=key===SAVED_READING_ID,isNumo=key===numoTabId;
   const kind=document?document.mode:isSaved?'saved':isNumo?'numogram':work?(work.content_kind||'work'):(field?.field||'lateral');
   const style=document?{label:document.mode==='reader'?'Reader':'Studio',color:'#84bda6',icon:'<path d="M6 3h8l4 4v14H6zm8 0v5h4M9 12h6m-6 4h6"/>'}:isSaved?SAVED_READING_STYLE:(isNumo||kind==='numo')?NUMOGRAM_READING_STYLE:READING_STYLES[kind]||READING_STYLES.work;
@@ -345,6 +371,9 @@ export async function start(loader, css, scope){
  }
  const tabStrip=$('#reading-tabbar'),tabRail=$('#open-books'),tabScroll=$('#reading-tab-scroll'),splitWorkspace=$('#main');
  const openReadings=$('[data-open-readings]'),separateTabsButton=$('[data-separate-tabs]');
+ const compareList=$('[data-compare-tab-list]'),compareExit=$('[data-compare-exit]');
+ compareList.onclick=()=>openTabList(compareList);
+ compareExit.onclick=()=>{const book=comparedBook(compareKey);if(book)openReadingRoute('#book='+encodeURIComponent(book.slug));};
  const isShelf=()=>['library','laterals','corpuses'].includes(view);
  let libraryMenuView;
  const splitTools=document.createElement('div');
@@ -356,7 +385,7 @@ export async function start(loader, css, scope){
   if(tabSplit?.kind==='numo'&&$('#numo-companion').hidden)closeTabSplit(false);
  }).observe($('#numo-companion'),{attributeFilter:['hidden']});
  const writeBeside=$('[data-write-beside]');
- const roomTitles={laterals:'Laterals',corpuses:'Corpora',dialogues:'Dialogues',numogram:'Numogram',studio:'Studio',reader:'Reader',preparation:'Import',lineage:'Lineage',compare:'Compare','run-room':'Run Room',saved:'Saved','study-sets':'Study sets'};
+ const roomTitles={laterals:'Laterals',corpuses:'Corpora',dialogues:'Dialogues',numogram:'Numogram',studio:'Studio',reader:'Reader',preparation:'Import',compare:'Compare','run-room':'Run Room',saved:'Saved','study-sets':'Study sets'};
  const shelfRooms={lateral:'laterals',corpus:'corpuses',dialogue:'dialogues'};
  function paintRoomChrome(){
   const room=view==='library'?shelfRooms[host.dataset.careShelfTheme]:
@@ -402,6 +431,7 @@ export async function start(loader, css, scope){
   if(!libraryCompanion&&!documentSplitCompanion)try{sessionStorage.setItem(storageKey(tabStorageKey),JSON.stringify(opened.filter(key=>!manuscriptTabs.has(key)).slice(-30)));}catch{}
   tabStrip.hidden=libraryCompanion||documentSplitCompanion||!opened.length;
   openReadings.hidden=!opened.length;
+  compareList.hidden=compareExit.hidden=view!=='compare';
   if(libraryMenuView!==view){
    libraryMenuView=view;
    libraryMenu.open=false;
@@ -422,8 +452,8 @@ export async function start(loader, css, scope){
   $('.workbench-search').hidden=view==='numogram';
   $('[data-numo-tools]').hidden=view!=='numogram';
   const markup=opened.map(key=>{
-   const {document,work,isSaved,isNumo,kind,style,title,href}=tabDetails(key),active=inTab&&keyNow===key;
-   return `<span class="open-tab ${active?'active':''}" data-tab-key="${esc(key)}" data-kind="${esc(kind)}" style="--workspace-accent:${style.color}"><a href="${esc(readingAddress(href))}" draggable="false" aria-keyshortcuts="Shift+F10"${active?' aria-current="page"':''} title="${esc(style.label+' · '+title)}">${style.icon?`<svg class="reading-kind" viewBox="0 0 24 24" aria-hidden="true">${style.icon}</svg>`:''}<span>${esc(title)}</span>${document?`<small data-tab-role>${style.label}</small>`:''}</a>${!work&&!document&&!isSaved&&!isNumo?`<button data-reading-menu="${esc(key)}" aria-label="Options for ${esc(title)}" aria-haspopup="menu" aria-expanded="false">⌄</button>`:''}<button data-close-book="${esc(key)}" aria-label="Close ${esc(title)}">×</button></span>`;
+   const {document,work,isSaved,isNumo,isCompare,kind,style,title,href}=tabDetails(key),active=inTab&&keyNow===key;
+   return `<span class="open-tab ${active?'active':''}" data-tab-key="${esc(key)}" data-kind="${esc(kind)}" style="--workspace-accent:${style.color}"><a href="${esc(readingAddress(href))}" draggable="false" aria-keyshortcuts="Shift+F10"${active?' aria-current="page"':''} title="${esc(style.label+' · '+title)}">${style.icon?`<svg class="reading-kind" viewBox="0 0 24 24" aria-hidden="true">${style.icon}</svg>`:''}<span>${esc(title)}</span>${document||isCompare?`<small data-tab-role>${style.label}</small>`:''}</a>${!work&&!document&&!isSaved&&!isNumo&&!isCompare?`<button data-reading-menu="${esc(key)}" aria-label="Options for ${esc(title)}" aria-haspopup="menu" aria-expanded="false">⌄</button>`:''}<button data-close-book="${esc(key)}" aria-label="Close ${esc(title)}">×</button></span>`;
   }).join('');
   if(tabRail.dataset.tabMarkup!==markup){
    tabRail.innerHTML=markup;
@@ -440,7 +470,7 @@ export async function start(loader, css, scope){
   updatePhoneEdge();
   paintRoomChrome();
   const searchLabel=readerInterfaceLocales[state.interfaceLanguage]?.Search||'Search';
-  $('#workbench-search-title').textContent=isManuscript()?(manuscriptTabs.get(keyNow)?.title||'Untitled'):view==='workspace'?tabDetails(keyNow).title||searchLabel:searchLabel;
+  $('#workbench-search-title').textContent=isManuscript()?(manuscriptTabs.get(keyNow)?.title||'Untitled'):(view==='workspace'||view==='compare')?tabDetails(keyNow).title||searchLabel:searchLabel;
   $('#workbench-search-title').toggleAttribute('data-reading-title',$('#workbench-search-title').textContent!==searchLabel);
   const openDraft=isManuscript()?draftId:lastDraftId;
   $('.beta-workbench [data-page=studio]').href=manuscriptHash('studio',openDraft);
@@ -468,6 +498,7 @@ export async function start(loader, css, scope){
   if(isManuscript())studio.hide();
   if(key===SAVED_READING_ID){if(location.hash==='#view=saved')routeFromURL();else location.hash='view=saved';return;}
   if(key===numoTabId){location.hash='view=numogram';return;}
+  if(comparedBook(key)){openReadingRoute(tabDetails(key).href);return;}
   if(!key){openReadingRoute(embedded?'#view=library':'/library.html');return;}
   const work=adapter.workFor(key);
   if(work)state=standaloneBookState(work.id,bookStates.get(work.id));
@@ -493,6 +524,7 @@ export async function start(loader, css, scope){
   if(fallback&&!bookStates.has(fallback))bookStates.set(fallback,standaloneBookState(fallback,state));
   const next=closeReading(opened,key,active,fallback);opened=next.opened;
   manuscriptTabs.delete(key);
+  comparedSheets.delete(key);
   if(key===active){
    const promotion=tabSplit?.primary===key?tabSplit.key:promoteDraft;
    showReading(opened.includes(promotion)?promotion:next.destination);
@@ -568,6 +600,7 @@ export async function start(loader, css, scope){
  function canPairTabs(first,second){
   if(embedded||first===second||!opened.includes(first)||!opened.includes(second))return false;
   const a=tabDetails(first),b=tabDetails(second);
+  if(b.isCompare)return false;
   if((a.document&&!a.document.id)||(b.document&&!b.document.id))return false;
   return !a.document||!b.document||a.document.id!==b.document.id;
  }
@@ -886,7 +919,7 @@ export async function start(loader, css, scope){
   const payload=view==='workspace'?adapter.workspace(state):{mode:'library',books,fields,explore_surface:view==='library'&&!embedded?'browser':'',kant_compare:view==='library'&&!embedded?data.kant_compare:null,library_scope:view==='laterals'?'lateral':view==='corpuses'?'corpus':'',shelf_request:view,workspace_managed:true,book_opening_modes:!embedded,web_study_sets:!libraryCompanion,web_study_set_actions:!libraryCompanion&&Boolean(account)};
   payload.interface_language=state.interfaceLanguage;
   if(payload.explore_surface)payload.mac_download_url=data.mac_download_url || '';
-  if(view==='workspace')Object.assign(payload,{cleanSourceDocument,cleanSourceReturn,lineage_available:!embedded&&!state.connectionId});
+  if(view==='workspace')Object.assign(payload,{cleanSourceDocument,cleanSourceReturn,lineage_available:false});
   if (view==='workspace' && servesLibraryPanes && !state.connectionId && payload.stack) {
    const model=state.mapModel||loader.bookMap(state.workId), work=adapter.workFor(state.workId);
    if(model && work && (!embedded || companionCorpusWork===work.id)) {
@@ -1154,8 +1187,7 @@ export async function start(loader, css, scope){
      paint();return;
     }
     if(!embedded && w?.id===state.workId && value.action==='reading_mode') {
-     if(value.mode==='lineage')openReadingRoute('#'+new URLSearchParams({view:'lineage',book:w.slug,unit:value.id||''}));
-     else if(['library','laterals'].includes(value.mode))openReadingRoute('#view='+value.mode);
+     if(['library','laterals'].includes(value.mode))openReadingRoute('#view='+value.mode);
      return;
     }
     const model=state.mapModel||loader.bookMap(state.workId);
@@ -1187,7 +1219,6 @@ export async function start(loader, css, scope){
      }
     }
     if(value.action==='book_info'&&w)showBookInfo(w);
-    if(value.action==='open_lineage'&&w&&!embedded)openReadingRoute('#'+new URLSearchParams({view:'lineage',book:w.slug,unit:value.unit_id||''}));
     if(value.action==='write_beside_section'&&w&&!libraryCompanion&&studio.canWriteBeside)await studio.showBeside(lastDraftId);
     return;
    }
@@ -1262,6 +1293,11 @@ export async function start(loader, css, scope){
   workspaceHistory.observe();
   const request=++routeRequest;exploreInspector=null;saveState();setLoadStatus();
   const p=searchPageRouteParams(location.hash,currentSearchRoute()),lateral=p.get('lateral');
+  if(p.get('view')==='lineage'){
+   // Older shared Lineage links still land on their book and sheet.
+   if(p.has('book'))p.delete('view');else p.set('view','library');
+   replaceWorkspaceAddress(readingAddress('#'+p));
+  }
   let field=fieldFor(p.get('field'));
   let work=adapter.workFor(p.get('book'));
   if(pendingBookReader?.workId!==work?.id)pendingBookReader=null;
@@ -1298,18 +1334,30 @@ export async function start(loader, css, scope){
    }
    if(isManuscript())studio.hide();
    if(desktopRooms.has(nextView)&&!embedded){
-    view=nextView;paint();setLoadStatus('Opening '+roomTitles[view]+'…');
     const defaultBook=nextView==='compare'
      ? data.works.find(row=>row.units.some(unit=>unit.translations?.length))
      : adapter.workFor(state.workId);
     const book=nextView==='run-room'?null:work||defaultBook||data.works[0];
+    if(nextView==='compare'&&book){
+     compareKey=compareTabKey(book,book.slug==='kant'&&p.get('readings')==='models');
+     if(p.has('unit'))comparedSheets.set(compareKey,p.get('unit'));
+     else comparedSheets.delete(compareKey);
+    }
+    view=nextView;paint();setLoadStatus('Opening '+roomTitles[view]+'…');
     const [{prepareDesktopRoom},,modelReadings]=await Promise.all([
      import('./native/public-desktop-rooms.mjs'),book&&loader.ensureWork(book.id),
      nextView==='compare' && book?.slug==='kant' && p.get('readings')==='models' ? loader.modelReadings(book) : null,
+     nextView==='compare' && ensureViewer(),
     ]);
     if(request!==routeRequest)return;
     refreshAdapter();
-    const roomOptions={modelReadings,reportError:message=>notice(message),fullModel:async slug=>{
+    const roomOptions={modelReadings,attachCompareViewer,onCompareSheet(unit){
+     if(request!==routeRequest||view!=='compare')return;
+     comparedSheets.set(compareKey,unit);
+     replaceWorkspaceAddress(readingAddress(tabDetails(compareKey).href));
+     paintedAddress=addressKey();
+     tabs();
+    },reportError:message=>notice(message),fullModel:async slug=>{
      await loader.ensureModelBook(slug);
      if(request!==routeRequest)return null;
      refreshAdapter();
@@ -1320,7 +1368,7 @@ export async function start(loader, css, scope){
     const room=await prepareDesktopRoom(desktopRoomHost,view,roomOptions);
     if(request!==routeRequest)return;
     desktopRoomCleanup?.();
-    desktopRoomHost.replaceChildren(room.nav,room.stage);
+    desktopRoomHost.replaceChildren(...(room.nav?[room.nav,room.stage]:[room.stage]));
     desktopRoomCleanup=room.start();
     setLoadStatus();
     searchPageReady({view});

@@ -73,6 +73,8 @@ def room_styles(rooms, palettes, source):
 def room_rows(rooms):
     rows = []
     for name, label, icon, description in rooms:
+        if name == "lineage":
+            continue
         picture = ('<svg data-material-symbol viewBox="0 0 960 960" aria-hidden="true">'
                    f'<use href="/assets/ui-icons/workbench.svg#{escape(icon)}"/></svg>')
         room = f' data-care-room="{escape(name)}"'

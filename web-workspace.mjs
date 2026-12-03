@@ -78,6 +78,7 @@ export function installPhoneWorkbench(doc, desk) {
     const filters = toolbar.querySelector('.library-filters');
     const sort = toolbar.querySelector('.library-sort');
     const panel = more.querySelector('.library-more-panel');
+    const category = toolbar.querySelector('.library-controls > .library-category');
     more.open = false;
     if (phone.matches) {
       const fields = doc.createElement('div');
@@ -87,12 +88,23 @@ export function installPhoneWorkbench(doc, desk) {
       sort.prepend(caption);
       fields.append(sort, ...filters.children);
       panel.prepend(fields);
+      if (category) {
+        category.open = false;
+        const choices = category.querySelector('[role="group"]');
+        choices.classList.replace('library-more-panel', 'phone-shelf-categories');
+        panel.prepend(choices);
+      }
     } else {
       const fields = panel.querySelector('.phone-shelf-fields');
       sort.querySelector('span').remove();
       more.parentElement.prepend(sort);
       filters.append(...fields.children);
       fields.remove();
+      const choices = panel.querySelector('.phone-shelf-categories');
+      if (category && choices) {
+        choices.classList.replace('phone-shelf-categories', 'library-more-panel');
+        category.append(choices);
+      }
     }
     toolbar.toggleAttribute('data-phone-shelf', phone.matches);
   }

@@ -1,5 +1,5 @@
 /* Discover uses the shipped field reader for published comparisons. */
-import {fieldPayload,fieldReference,loadPublicField} from './public-fields.mjs?v=9ab1ff2b99a836d5';
+import {fieldPayload,fieldReference,loadPublicField} from './public-fields.mjs?v=422247b59815b60a';
 
 const copy = value => structuredClone(value);
 
@@ -103,9 +103,9 @@ export async function mountDiscoverField({host,field,adapter,fetcher,onStatus,on
     };
     const [loaded,{default:mountField},css,scope]=await Promise.all([
       loadPublicField(field,(path,options)=>fetchFile(new URL(path,import.meta.url),options)),
-      import('./native/study-field.mjs?v=9ab1ff2b99a836d5'),
-      readText('./native/study-field.css?v=9ab1ff2b99a836d5'),
-      readText('./native/public-scope.css?v=9ab1ff2b99a836d5'),
+      import('./native/study-field.mjs?v=422247b59815b60a'),
+      readText('./native/study-field.css?v=422247b59815b60a'),
+      readText('./native/public-scope.css?v=422247b59815b60a'),
     ]);
     const controller=createDiscoverFieldController(loaded,adapter);
     const shadow=host.shadowRoot||host.attachShadow({mode:'open'});

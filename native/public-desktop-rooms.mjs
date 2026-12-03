@@ -63,23 +63,20 @@ export function translatedSheets(work) {
   return orderedSheets(work, unit => savedVariants(unit).length);
 }
 
+function languageMark(language, isOriginal) {
+  const primary = String(language || '').split('-')[0].toUpperCase();
+  const code = /^[A-Z]{2,3}$/.test(primary) ? primary : '文';
+  const paper = isOriginal ? '#303b49' : '#25413e';
+  const ink = isOriginal ? '#e0e9f5' : '#d8efdf';
+  return `<svg width="100%" height="100%" viewBox="0 0 24 24" aria-hidden="true">
+    <rect x=".6" y=".6" width="22.8" height="22.8" rx="4" fill="${paper}" stroke="${ink}" stroke-opacity=".32"/>
+    <text x="12" y="16" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="650" font-size="${code.length === 3 ? 9 : 12}" fill="${ink}">${code}</text>
+  </svg>`;
+}
+
 function relatedSource(work, sheet) {
   const branch = ancestors(work, sheet.id);
   return work.sources.find(row => branch.has(row.chapter_id) || branch.has(row.id));
-}
-
-async function compareViewer(host) {
-  const doc = host.ownerDocument;
-  const [{default: mount}, {stage, root}, markup] = await Promise.all([
-    import('./reference-viewer.mjs'),
-    surface(host, './reference-viewer.css', doc => element(doc, 'div')),
-    fetch(new URL('./reference-viewer.html', import.meta.url)).then(response => {
-      if (!response.ok) throw Error('The Axiom Viewer could not be loaded.');
-      return response.text();
-    }),
-  ]);
-  root.querySelector('div').innerHTML = markup;
-  return {stage, root, mount, doc};
 }
 
 function lineageSurface(doc) {
@@ -135,20 +132,20 @@ async function mountCompare(host, work, adapter, go, initial, options) {
   const sheets = models ? orderedSheets(work, unit => models.readings[0].positions[unit.id]) : translatedSheets(work);
   const active = new Set(models?.shelf_models.map(row => row.id));
   const modelById = new Map(models?.readings.map(row => [row.id, row]));
-  const [{default: mount}, {stage, root}, viewer] = await Promise.all([
+  const [{default: mount}, {stage, root}] = await Promise.all([
     import('./study-desk.mjs'), surface(host, './study-desk.css', doc => {
       const desk = element(doc, 'section');
       desk.setAttribute('data-study-desk', '');
       desk.className = 'study-desk';
       return desk;
-    }), compareViewer(host),
+    }),
   ]);
   const doc = host.ownerDocument;
   if (!sheets.length) {
     return {stage: element(doc, 'p', 'This book has one published reading. Choose a book with a saved translation to compare it side by side.'), start: () => {}};
   }
-  const sheetPicker = selector(doc, 'Reading', sheets.map(row => [row.id, `${row.layer} · ${row.title}`]), initial || models?.shelf_sheet || models?.opening || sheets[0].id);
-  let sheet = sheets.find(row => row.id === sheetPicker.input.value) || sheets[0];
+  const opening = initial || models?.shelf_sheet || models?.opening;
+  let sheet = sheets.find(row => row.id === opening) || sheets[0];
   let modelAdapter = models ? createPublicReaderAdapter({works:await models.sheet(sheet.id)}, {partial:true}) : null;
   let moveId = 0;
   async function move(next) {
@@ -158,13 +155,12 @@ async function mountCompare(host, work, adapter, go, initial, options) {
       if (request !== moveId) return;
       if (peers) modelAdapter = createPublicReaderAdapter({works:peers}, {partial:true});
       sheet = next;
-      sheetPicker.input.value = sheet.id;
+      options.onCompareSheet?.(sheet.id);
       rendition = savedVariants(sheet)[0]?.id;
       if (sheet.layer !== 'WB') source = relatedSource(work, sheet) || source;
       paint();
     } catch (error) {
       if (request === moveId) {
-        sheetPicker.input.value = sheet.id;
         options.reportError(error.message);
       }
     }
@@ -175,10 +171,11 @@ async function mountCompare(host, work, adapter, go, initial, options) {
   }
   let source = relatedSource(work, sheet) || work.sources[0];
   let rendition = savedVariants(sheet)[0]?.id;
-  let finish, closeViewer;
+  let finish, viewer, closeViewer;
+  let selectionRequest = 0;
   const wrap = element(doc, 'div');
   stage.style.height = '100%';
-  wrap.append(stage, viewer.stage);
+  wrap.append(stage);
   const track = sheets.map(row => ({id: row.id, layer: row.layer, title: row.title, order: row.order}));
   function paint() {
     const variants = adapter.paneLanguages(sheet.id, original(work));
@@ -196,9 +193,9 @@ async function mountCompare(host, work, adapter, go, initial, options) {
       const [id, model] = position || [];
       const appearance = row.models[model] || Object.values(row.models)[0];
       return {reading:row.id, owner, id, track:positions, ...appearance, projected:id ? (row.file ? modelAdapter : adapter).unit(id) : null};
-    }) : [[ORIGINAL, variants.options.find(option => option.id === ORIGINAL)?.label || 'Original'],
-      [version.id, version.label]].map(([id, label]) => ({
-        reading:id === ORIGINAL ? 'original' : 'translation', label, owner:work.id, id:sheet.id, track,
+    }) : [variants.options.find(option => option.id === ORIGINAL), version].map(({id, label, language_code}) => ({
+        reading:id === ORIGINAL ? 'original' : 'translation', label, brand_html:languageMark(language_code, id === ORIGINAL),
+        owner:work.id, id:sheet.id, track,
         projected:adapter.unit(sheet.id, {paneVersions:{[sheet.id]:id}}),
       }));
     const panes = readings.map(({reading, owner, id, projected, ...header}) => {
@@ -260,24 +257,24 @@ async function mountCompare(host, work, adapter, go, initial, options) {
         } catch (error) { options.reportError(error.message); }
       }});
   }
-  sheetPicker.input.onchange = () => void move(sheets.find(row => row.id === sheetPicker.input.value) || sheets[0]);
   async function showAxiom(event) {
     const {id, scope, kind} = event.detail || {};
     if (!scope?.startsWith('compare:')) return;
+    const request = ++selectionRequest;
     let viewerAdapter;
     try { viewerAdapter = await completeAdapter(id); }
     catch (error) { options.reportError(error.message); return; }
-    if (!viewerAdapter) return;
+    if (!viewerAdapter || request !== selectionRequest) return;
     const owner = viewerAdapter.index.nodes.get(id)?.work?.id;
     if (!owner || (owner !== work.id && !active.has(owner))) return;
     const state = scope === 'compare:translation' ? {paneVersions: {[sheet.id]: rendition}} : original(work);
     const card = {...viewerAdapter.card(id, {state}), scope, favourite:options.saved().favourites.includes(id),
       writing_available:Boolean(options.writeBeside)};
     closeViewer?.();
-    closeViewer = viewer.mount({parentElement: viewer.root, data: {
+    closeViewer = viewer.render({
       studio_mode: true, comparison: {}, references: [card], default_id: id, default_kind: kind, default_scope: scope,
       follow_default: true, ephemeral_workspace: true,
-    }, setTriggerValue(kind,value) {
+    }, (kind,value) => {
       const node = viewerAdapter.index.nodes.get(value.id);
       if (kind !== 'action' || !node || (node.work?.id !== work.id && !active.has(node.work?.id))) return;
       if (value.type === 'favourite') {
@@ -286,17 +283,21 @@ async function mountCompare(host, work, adapter, go, initial, options) {
       } else if (value.type === 'studio_open_reference' || value.type === 'studio_open_sheet') {
         options.openReference(node,value.type === 'studio_open_reference');
       } else if (value.type === 'write_beside_axiom') options.writeBeside?.(value.nonce);
-    }});
+    });
   }
-  return {stage: wrap, controls: sheetPicker.label, start: () => {
-    const win = viewer.doc.defaultView;
+  return {stage: wrap, start: () => {
+    const win = doc.defaultView;
+    viewer = options.attachCompareViewer(wrap);
+    closeViewer = viewer.render({studio_mode:true, ephemeral_workspace:true, references:[]}, () => {});
     win.addEventListener('care-reference-select', showAxiom);
     paint();
     return () => {
       ++moveId;
+      ++selectionRequest;
       win.removeEventListener('care-reference-select', showAxiom);
       finish?.();
       closeViewer?.();
+      viewer.restore();
     };
   }};
 }
@@ -341,7 +342,10 @@ export async function prepareDesktopRoom(host, view, options) {
   const {work, books, adapter, go, initial} = options;
   const render = {lineage: mountLineage, compare: mountCompare, preparation: mountPreparation, 'run-room': mountRunRoom}[view];
   const doc = host.ownerDocument;
-  const name = {lineage: 'Lineage', compare: 'CARE Compare', preparation: 'Import', 'run-room': 'Run Room'}[view];
+  const result = await render(host, work, adapter, go, initial, options);
+  result.stage.classList.add('desktop-room-stage');
+  if (view === 'compare') return result;
+  const name = {lineage: 'Lineage', preparation: 'Import', 'run-room': 'Run Room'}[view];
   const nav = element(doc, 'header');
   nav.className = 'desktop-room-controls';
   nav.append(element(doc, 'h1', name));
@@ -350,10 +354,5 @@ export async function prepareDesktopRoom(host, view, options) {
     bookPicker.input.onchange = () => go('#' + new URLSearchParams({view, book: bookPicker.input.value}));
     nav.append(bookPicker.label);
   }
-  const result = await render(host, work, adapter, go, initial, options);
-  if (result.controls) nav.append(result.controls);
-  const notes = {compare: 'Compare the published reading and its saved translation.'};
-  if (notes[view] && !options.modelReadings) nav.append(element(doc, 'p', notes[view]));
-  result.stage.classList.add('desktop-room-stage');
   return {nav, ...result};
 }
