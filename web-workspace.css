@@ -648,5 +648,41 @@ main > :is(#studio-workspace, #study-sets-view) { flex: 1; min-height: 0; min-wi
     border: 0; border-left: 1px solid var(--workbench-line); margin-left: .6rem; box-shadow: none;
   }
   body[data-workbench-view="numogram"] .beta-workbench .workbench-switch { display: none; }
-  body[data-workbench-view="numogram"] .reading-tabbar { background-color: #000; }
+}
+@media (max-width: 740px) {
+  html:has(body.care-library-shell[data-workbench-view="numogram"]),
+  body.care-library-shell[data-workbench-view="numogram"],
+  body.care-library-shell[data-workbench-view="numogram"] :is(.reading-tabbar, .open-books, main) { background: #000; }
+}
+
+/* Let Safari scroll the shelf as page content behind its floating controls. */
+html[data-page-shelf] { background: #121313; }
+html[data-page-shelf] body.care-library-shell {
+  --shelf-header-bottom: calc(var(--care-safe-top) + var(--shelf-header-height, 48px));
+  height: auto;
+  min-height: 100dvh;
+}
+html[data-page-shelf] .app-header.beta-workbench {
+  position: sticky; top: var(--care-safe-top);
+}
+html[data-page-shelf] .reading-tabbar {
+  position: sticky; top: var(--shelf-header-bottom);
+}
+html[data-page-shelf] main { --shelf-tools-top: var(--shelf-header-bottom); display: block; }
+html[data-page-shelf] .reading-tabbar:not([hidden]) ~ main { --shelf-tools-top: calc(var(--shelf-header-bottom) + var(--shelf-tabs-height, 2rem)); }
+html[data-page-shelf] #reader { height: auto; }
+@media (max-width: 480px) {
+  body[data-workbench-view="library"][data-workbench-shelf] main::after {
+    content: "";
+    position: fixed;
+    z-index: 4;
+    pointer-events: none;
+    inset: auto 0 0;
+    height: calc(1.75rem + env(safe-area-inset-bottom, 0px));
+    background: linear-gradient(transparent, #121313d9);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+    -webkit-mask-image: linear-gradient(transparent, black);
+    mask-image: linear-gradient(transparent, black);
+  }
 }

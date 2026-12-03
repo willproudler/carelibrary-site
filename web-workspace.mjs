@@ -36,6 +36,8 @@ export function installFixedWorkbenchPreferences(window, document) {
 // Both the interactive Library and public NUMO links use the same phone header.
 export function installPhoneWorkbench(doc, desk) {
   const phone = doc.defaultView.matchMedia('(max-width: 480px)');
+  const browserShelf = doc.defaultView.matchMedia('(max-width: 480px) and (display-mode: browser)');
+  const narrowNumo = doc.defaultView.matchMedia('(max-width: 740px)');
   const menu = doc.querySelector('#workbench-library-menu');
   const settings = doc.querySelector('#workbench-settings');
   const tools = settings.parentElement;
@@ -44,11 +46,27 @@ export function installPhoneWorkbench(doc, desk) {
   const theme = doc.querySelector('meta[name="theme-color"]');
   const defaultColor = theme?.content || '#0d1015';
 
+  if (desk) {
+    const header = doc.querySelector('.app-header');
+    const tabs = doc.querySelector('.reading-tabbar');
+    const measure = new ResizeObserver(entries => {
+      for (const {target} of entries) {
+        const name = target === header ? '--shelf-header-height' : '--shelf-tabs-height';
+        doc.body.style.setProperty(name, target.getBoundingClientRect().height + 'px');
+      }
+    });
+    measure.observe(header);
+    measure.observe(tabs);
+  }
+
   function updateEdge() {
     const body = doc.body;
     const numo = body.dataset.workbenchView === 'numogram';
     const shelf = body.hasAttribute('data-workbench-shelf') && body.dataset.workbenchView === 'library';
-    const color = phone.matches && (numo || shelf) ? (numo ? '#000000' : '#121313') : defaultColor;
+    const color = numo && narrowNumo.matches ? '#000000' : shelf && phone.matches ? '#121313' : defaultColor;
+    const pageShelf = Boolean(desk && shelf && browserShelf.matches && doc.defaultView === doc.defaultView.top);
+    doc.documentElement.toggleAttribute('data-page-shelf', pageShelf);
+    desk?.toggleAttribute('data-document-scroll', pageShelf);
     if (theme && theme.content !== color) theme.content = color;
     doc.documentElement.style.setProperty('--care-phone-edge', color);
   }
@@ -91,6 +109,8 @@ export function installPhoneWorkbench(doc, desk) {
   }
   if (desk) new MutationObserver(arrangeShelf).observe(desk, {childList: true});
   phone.addEventListener('change', arrange);
+  narrowNumo.addEventListener('change', updateEdge);
+  browserShelf.addEventListener('change', updateEdge);
   arrange();
   return updateEdge;
 }

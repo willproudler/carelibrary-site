@@ -68,7 +68,10 @@ def embed_library(source: Path, reference_html: str, route: dict) -> str:
     # styling, but let seo-shell select its authenticated/public boot path.
     shared_head = re.sub(r"<script\b.*?</script>","",library_head[1],flags=re.S|re.I)
     shared_head = re.sub(r"<title\b.*?</title>","",shared_head,flags=re.S|re.I)
-    shared_head = re.sub(r"<meta\b[^>]*>","",shared_head,flags=re.I)
+    # Use the reader's safe-area and browser colour on direct book and NUMO links too.
+    chrome_meta = re.compile(r"""<meta\b[^>]*\bname=["'](?:viewport|theme-color)["'][^>]*>""", re.I)
+    reference_meta = chrome_meta.sub("", reference_head[1]) if chrome_meta.search(shared_head) else reference_head[1]
+    shared_head = re.sub(r"<meta\b[^>]*>", lambda match: match[0] if chrome_meta.fullmatch(match[0]) else "", shared_head, flags=re.I)
     shared_head = re.sub(r'<link\b[^>]*\brel=["\']canonical["\'][^>]*>',"",shared_head,flags=re.I)
     body = reference_body[1].replace('id="main"','id="care-reference-main"')
     body = body.replace('href="#main"','href="#care-reference-main"')
@@ -88,7 +91,7 @@ def embed_library(source: Path, reference_html: str, route: dict) -> str:
     encoded = json.dumps(route,ensure_ascii=False,separators=(",",":"),allow_nan=False).replace("<","\\u003c")
     return f'''<!doctype html>
 <html lang="en" data-care-search-page="true" data-care-toolbar-labels="false" data-care-slider-arrows="true">
-<head>{reference_head[1]}{shared_head}
+<head>{reference_meta}{shared_head}
 <link rel="stylesheet" href="/seo-shell.css">
 <script id="care-search-route" type="application/json">{encoded}</script>
 <script type="module" src="/seo-shell.mjs"></script>

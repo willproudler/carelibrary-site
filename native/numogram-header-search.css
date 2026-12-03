@@ -66,7 +66,7 @@
   font: 500 .67rem/1 var(--numo-aq-mono);
   white-space: nowrap;
 }
-.numo-header-search .numo-header-care, .numo-header-search .numo-header-compact {
+.numo-header-search .numo-header-care {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -81,8 +81,8 @@
   font-size: .72rem;
   white-space: nowrap;
 }
-.numo-header-search .numo-header-care:hover, .numo-header-search .numo-header-compact:hover { border-color: var(--numo-aq-accent); color: var(--numo-aq-accent); }
-.numo-header-search .numo-header-compact, .numo-header-search .numo-header-close { display: none; }
+.numo-header-search .numo-header-care:hover { border-color: var(--numo-aq-accent); color: var(--numo-aq-accent); }
+.numo-header-search .numo-header-close { display: none; }
 .numo-header-panel {
   position: absolute;
   z-index: 950;
@@ -157,32 +157,7 @@
 @media (max-width: 980px) {
   .numo-header-search .numo-header-care span { display: none; }
 }
-@media (min-width: 481px) and (max-width: 740px) {
-  .numo-header-search { justify-content: center; width: fit-content; }
-  .numo-header-search .numo-header-compact { display: flex; min-width: 44px; min-height: 44px; color: var(--numo-aq-accent); font-family: var(--numo-aq-mono); }
-  .numo-header-search .numo-header-care { min-width: 44px; min-height: 44px; }
-  .numo-header-surface { display: none; }
-  .numo-header-search[data-aq-expanded] .numo-header-surface {
-    position: fixed;
-    z-index: 950;
-    top: var(--numo-aq-tray-top, 3rem);
-    inset-inline: .55rem;
-    display: flex;
-    flex-direction: column;
-    max-height: calc(100dvh - var(--numo-aq-tray-top, 3rem) - max(.55rem, env(safe-area-inset-bottom)));
-    overflow: hidden;
-    border: 1px solid var(--numo-aq-line);
-    border-radius: .75rem;
-    background: var(--numo-aq-panel);
-    box-shadow: 0 .75rem 2rem #0009;
-  }
-  .numo-header-field { flex: none; min-height: 44px; border: 0; border-bottom: 1px solid var(--numo-aq-line); border-radius: 0; }
-  .numo-header-field input { font-size: 16px; }
-  .numo-header-search .numo-header-close { display: block; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--numo-aq-accent); font-size: 1.25rem; }
-  .numo-header-panel { position: static; flex: 1 1 auto; width: 100%; min-height: 0; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
-  .numo-header-search .numo-header-open, .numo-header-results button, .numo-header-results-foot button { min-height: 44px; }
-}
-@media (max-width: 480px) {
+@media (max-width: 740px) {
   .numo-header-search { width: min(20rem, calc(100% - 1rem)); }
   .numo-header-search .numo-header-care { display: none; }
   .numo-header-field { min-height: 44px; }

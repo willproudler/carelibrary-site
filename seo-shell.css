@@ -12,3 +12,5 @@ html[data-care-search-ready=true] #care-search-app{visibility:visible;pointer-ev
 .care-search-access a{text-decoration:underline;text-underline-offset:4px}
 html[data-care-search-anonymous=true] #care-search-app [data-studio-picker],html[data-care-search-anonymous=true] #care-search-app .workbench-desktop-tool,html[data-care-search-anonymous=true] #care-search-app [data-file-group=documents],html[data-care-search-anonymous=true] #care-search-app [data-full-feature],html[data-care-search-anonymous=true] #care-search-app [data-document-picker]{display:none!important}
 html[data-care-search-anonymous=true] #care-search-app #reader{overflow:hidden;display:flex}
+
+html[data-page-shelf][data-care-search-ready="true"] #care-search-app { position: static; flex: 1; }

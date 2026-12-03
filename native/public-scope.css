@@ -41,7 +41,16 @@ option[value="unprocessed"]{display:none}
 @media (max-width: 480px) {
   .library-window .book-card .book-menu-toggle { display: none; }
 
-  .library-toolbar[data-phone-shelf] { padding-block: .2rem; }
+  .library-toolbar[data-phone-shelf] {
+    --shelf-control-height: 44px;
+    padding: .15rem 10px .2rem 6px;
+  }
+  .study-desk[data-document-scroll]:has(> .library-window) {
+    /* The pane renderer sets both dimensions inline for the reading workspace. */
+    display: block; height: auto !important; max-height: none !important; overflow: visible;
+  }
+  .study-desk[data-document-scroll] > .library-window { height: auto; min-height: calc(100dvh - var(--shelf-tools-top)); overflow: visible; }
+  .study-desk[data-document-scroll] .library-toolbar { top: var(--shelf-tools-top); }
   :host(#reader) .library-toolbar[data-phone-shelf] .library-controls > .library-category {
     width: var(--shelf-control-height);
     flex: 0 0 var(--shelf-control-height);
@@ -53,8 +62,12 @@ option[value="unprocessed"]{display:none}
   .library-toolbar[data-phone-shelf] :is(.library-filter-toggle, .library-filters),
   .library-toolbar[data-phone-shelf] .library-sort svg { display: none; }
   .library-toolbar[data-phone-shelf] .library-search input::placeholder { opacity: 0; }
-  .library-toolbar[data-phone-shelf] .library-tools { flex-wrap: nowrap; }
-  .library-toolbar[data-phone-shelf] .library-search { flex: 1 1 auto; max-width: 15rem; }
+  .library-toolbar[data-phone-shelf] .library-tools { flex-wrap: nowrap; justify-content: flex-end; gap: .35rem; }
+  .library-toolbar[data-phone-shelf] .library-search {
+    flex: 0 1 clamp(7rem, 33vw, 9rem); min-width: 0; margin-inline: 0;
+  }
+  .library-toolbar[data-phone-shelf] .library-search input { background: #ffffff04; box-shadow: none; font-size: 16px; }
+  .library-toolbar[data-phone-shelf] .library-more > summary { width: var(--shelf-control-height); }
   .library-toolbar[data-phone-shelf] .library-more-panel:has(.phone-shelf-fields) {
     width: min(19rem, calc(100vw - 2rem));
     max-width: none;
@@ -74,7 +87,7 @@ option[value="unprocessed"]{display:none}
   .library-toolbar .phone-shelf-fields select {
     width: 100%; appearance: auto; padding-inline: .35rem; color: #d6d8ce; font-size: 1rem;
   }
-  .library-window .library-grid { padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px)); }
+  .study-desk .library-window .library-grid { padding-bottom: calc(3rem + env(safe-area-inset-bottom, 0px)); }
 
   /* Leave a sliver of the next route pane visible for horizontal swiping. */
   [data-route-drawer]:not([data-layer="SOURCE"]) {

@@ -52,7 +52,6 @@ export function mountNumogramHeaderSearch({host, onOpenNumogram, onOpenReference
   host.classList.add('numo-header-search');
   host.hidden = true;
   host.innerHTML = `
-    <button type="button" class="numo-header-compact" data-aq-compact aria-label="Open AQ search" title="AQ search" aria-controls="${searchId}-surface" aria-expanded="false">${NUMOGRAM_MARK}<span>AQ</span></button>
     <div class="numo-header-surface" id="${searchId}-surface">
       <form class="numo-header-field" role="search" aria-label="Search Numogram references and AQ" id="${searchId}-form">
         <span class="numo-header-field-mark">${NUMOGRAM_MARK}</span>
@@ -83,10 +82,8 @@ export function mountNumogramHeaderSearch({host, onOpenNumogram, onOpenReference
   const referenceSection = $('[data-aq-reference]');
   const referenceList = $('[data-aq-reference-results]');
   const totalLabel = $('[data-aq-total]');
-  const compact = $('[data-aq-compact]');
   const openButton = $('[data-aq-open]');
   const cache = new Map();
-  const compactLayout = frame.matchMedia('(min-width: 481px) and (max-width: 740px)');
   let active = false;
   let expanded = false;
   let calculation = null;
@@ -119,13 +116,12 @@ export function mountNumogramHeaderSearch({host, onOpenNumogram, onOpenReference
     expanded = value;
     if (value) placeMobileTray();
     host.toggleAttribute('data-aq-expanded', value);
-    compact.setAttribute('aria-expanded', String(value));
     panel.hidden = !value;
   }
 
   function close({restoreFocus = false} = {}) {
     if (!expanded) return;
-    if (restoreFocus) (compactLayout.matches ? compact : input).focus({preventScroll:true});
+    if (restoreFocus) input.focus({preventScroll:true});
     clearRequest();
     setExpanded(false);
   }
@@ -282,8 +278,7 @@ export function mountNumogramHeaderSearch({host, onOpenNumogram, onOpenReference
     }
     const button = event.target.closest?.('button');
     if (!button || !host.contains(button)) return;
-    if (button.hasAttribute('data-aq-compact')) open();
-    else if (button.hasAttribute('data-aq-close')) close({restoreFocus:true});
+    if (button.hasAttribute('data-aq-close')) close({restoreFocus:true});
     else if (button.hasAttribute('data-aq-care')) {
       const query = input.value.trim();
       close();

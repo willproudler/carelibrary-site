@@ -6926,11 +6926,15 @@ function shelfHistoryValidate(data,value){
  const top=typeof value.scrollTop==='number'&&Number.isFinite(value.scrollTop)?Math.max(0,Math.min(10000000,value.scrollTop)):0;
  return {shelf:state,scrollTop:top};
 }
+function shelfScrollport(root){
+ const shelf=root.querySelector('.library-window');
+ return shelf&&root.hasAttribute?.('data-document-scroll')?root.ownerDocument.scrollingElement:shelf;
+}
 function shelfHistorySnapshot(runtime){
  const data=runtime.data;if(!shelfHistoryAllowed(data))return null;const shelf=shelfHistoryClean(runtime.shelf);if(!shelf)return null;
  const collection=data.source_library?arr(data.books).find(book=>String(book.source_collection?.id)===shelf.sourceCollection)?.source_collection:arr(data.books).find(book=>String(book.id)===shelf.collection&&isCollection(book));
  const source=Boolean(data.source_library),collectionId=source?shelf.sourceCollection:shelf.collection,identity=collectionId?'collection:'+collectionId:source?'scope:'+(shelf.sourceScope||'all'):'kind:'+(shelf.kind||'book');
- const raw=runtime.root.querySelector('.library-window')?.scrollTop||0,scrollTop=Number.isFinite(raw)?Math.max(0,Math.min(10000000,raw)):0;
+ const raw=shelfScrollport(runtime.root)?.scrollTop||0,scrollTop=Number.isFinite(raw)?Math.max(0,Math.min(10000000,raw)):0;
  return {version:1,kind:source?'source_shelf':'library_shelf',scope:shelfHistoryScope(data),identity:String(identity).slice(0,240),title:String(collection?.title||(source?'CARE Import':'CARE Library')).slice(0,300),shelf,scrollTop};
 }
 function publishShelfHistory(runtime){
@@ -6945,7 +6949,7 @@ function readShelfHistoryVisit(runtime,data){
 }
 function restoreShelfHistoryVisit(runtime,value){
  const restored=shelfHistoryValidate(runtime.data,value);if(!restored)return false;runtime.shelfHistoryRestoring=true;
- try{runtime.shelf=restored.shelf;if(SHELF_SORTS.some(([id])=>id===restored.shelf.sort))runtime.mainShelfSort=restored.shelf.sort;runtime.paintShelf(true);const viewport=runtime.root.querySelector('.library-window');if(viewport)viewport.scrollTop=restored.scrollTop;}finally{runtime.shelfHistoryRestoring=false}return true;
+ try{runtime.shelf=restored.shelf;if(SHELF_SORTS.some(([id])=>id===restored.shelf.sort))runtime.mainShelfSort=restored.shelf.sort;runtime.paintShelf(true);const viewport=shelfScrollport(runtime.root);if(viewport)viewport.scrollTop=restored.scrollTop;}finally{runtime.shelfHistoryRestoring=false}return true;
 }
 function watchShelfHistory(runtime){
  if(!shelfHistoryAllowed(runtime.data))return ()=>{};const root=runtime.root,doc=root.ownerDocument,view=doc.defaultView;if(!view?.addEventListener||!doc?.addEventListener)return ()=>{};let frame=null;
@@ -6953,14 +6957,15 @@ function watchShelfHistory(runtime){
  const queue=event=>{if(event?.target&&!event.target.closest?.('.library-window'))return;if(frame!==null)return;frame=view.requestAnimationFrame(()=>{frame=null;publishShelfHistory(runtime)})};
  const restore=event=>{if(restoreShelfHistoryVisit(runtime,event.detail?.view))event.preventDefault?.()};
  const departing=event=>{if(frame!==null&&!root.contains?.(event.target))flush()};
+ const pageScroll=()=>{if(root.hasAttribute?.('data-document-scroll'))queue()};
  const embedded=Boolean(runtime.data.studio_embed);
  const readyEvent=embedded?'care-pane-shelf-ready':'care-history-ready',restoreEvent=embedded?'care-pane-shelf-restore':'care-history-restore';
- doc.addEventListener('pointerdown',departing,true);doc.addEventListener(readyEvent,flush);doc.addEventListener(restoreEvent,restore);root.addEventListener('scroll',queue,true);
+ doc.addEventListener('pointerdown',departing,true);doc.addEventListener(readyEvent,flush);doc.addEventListener(restoreEvent,restore);root.addEventListener('scroll',queue,true);doc.addEventListener('scroll',pageScroll);
  if(embedded)flush();
  else view.addEventListener('care-workspace-checkpoint',flush);
  return ()=>{
    if(root.isConnected)flush();else if(frame!==null)view.cancelAnimationFrame?.(frame);
-   doc.removeEventListener('pointerdown',departing,true);doc.removeEventListener(readyEvent,flush);doc.removeEventListener(restoreEvent,restore);root.removeEventListener('scroll',queue,true);
+   doc.removeEventListener('pointerdown',departing,true);doc.removeEventListener(readyEvent,flush);doc.removeEventListener(restoreEvent,restore);root.removeEventListener('scroll',queue,true);doc.removeEventListener('scroll',pageScroll);
    if(!embedded)view.removeEventListener('care-workspace-checkpoint',flush);
  };
 }
@@ -14715,7 +14720,7 @@ function renderStudyDesk(component,localNavigation=false){
     const directionFocused=Boolean(root.querySelector("[data-route-direction]:focus"))
     const historyButton=root.querySelector("[data-route-history]:focus,[data-connection-route-history]:focus")
     const historyAttribute=historyButton?.hasAttribute("data-connection-route-history")?"data-connection-route-history":"data-route-history",historyFocused=historyButton?.getAttribute(historyAttribute)
-    const previousShelfTop=root.querySelector(".library-window")?.scrollTop||0
+    const previousShelfTop=shelfScrollport(root)?.scrollTop||0
     // Selection-only state acknowledgements keep the actual focused DOM node.
     // Routes always follows its original render/restore/centring path below.
     const reuseReading=mode==="workspace"&&runtime.renderSignature===renderSignature
@@ -14741,7 +14746,7 @@ function renderStudyDesk(component,localNavigation=false){
     runtime.renderSignature=renderSignature
     startStudioPaneReading(runtime)
     if(mode==="library"){
-      root.querySelector(".library-window").scrollTop=runtime.shelfHistoryRestoreTop??(shelfReset?0:previousShelfTop);runtime.shelfHistoryRestoreTop=undefined;runtime.paintLibrarySelection()
+      shelfScrollport(root).scrollTop=runtime.shelfHistoryRestoreTop??(shelfReset?0:previousShelfTop);runtime.shelfHistoryRestoreTop=undefined;runtime.paintLibrarySelection()
       runtime.paintShelfTheme()
       if(!data.studio_embed)publishShelfHistory(runtime)
       if(runtime.studySetPickerFocus&&!reuseShelf){

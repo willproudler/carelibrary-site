@@ -1,6 +1,6 @@
 /* Read-only selection of translations already included in the public release.
  * This module never generates text, fetches records, or changes reference IDs. */
-import japaneseBookTitles from './native/catalogue-titles-ja.mjs?v=455143df7f279ae2';
+import japaneseBookTitles from './native/catalogue-titles-ja.mjs?v=9ab1ff2b99a836d5';
 const array = value => Array.isArray(value) ? value : [];
 export const ORIGINAL = 'original';
 const names = {en:'English',fr:'French',de:'German'};
