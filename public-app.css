@@ -43,37 +43,15 @@ body[data-workbench-view="compare"] .desktop-room-stage { height: calc(100dvh - 
 .rooms-menu [data-care-room="lineage"] { --room-accent: #a593f0; --room-surface: #35333d; --room-active: #5b47b8; }
 .rooms-menu [data-care-room="compare"] { --room-accent: #c186df; --room-surface: #30243b; --room-active: #382647; }
 
-/* Rooms opens inside the File menu. The parent provides the single scroll area. */
-#workbench-rooms > summary {
-  display:flex; align-items:center; gap:.45rem; padding:.35rem .56rem; min-height:2rem;
-  cursor:pointer; list-style:none; border-radius:4px; color:#dce5df;
-  font:600 .88rem/1.25 var(--care-web-sans);
-}
-#workbench-rooms > summary::-webkit-details-marker {display:none}
-#workbench-rooms > summary::after {
-  content:""; margin-inline-start:auto; width:.36rem; height:.36rem;
-  border:solid #a8c7bd; border-width:0 1px 1px 0; transform:rotate(-45deg);
-}
-#workbench-rooms[open] > summary::after {transform:rotate(45deg)}
-#workbench-rooms > summary:is(:hover,:focus-visible) {background:#263139}
+/* Room cards lead the logo menu. Its outer panel owns scrolling. */
+#library-command-menu {width:min(22rem,calc(100vw - 1rem));max-height:min(75dvh,36rem);overflow-y:auto}
 #workbench-rooms .rooms-menu {
-  display:grid; grid-template-columns:minmax(0,1fr); gap:2px!important;
-  width:auto; max-width:none; max-height:none; margin:.12rem 0 .35rem; padding:0;
-  overflow:visible; border:0; background:none; box-shadow:none;
+  position:static;display:grid;grid-template-columns:minmax(0,1fr);gap:.42rem!important;
+  width:auto;max-height:none;overflow:visible;margin:0 0 .5rem;padding:0;
+  border:0;background:none;box-shadow:none;
 }
-#workbench-rooms .rooms-menu > :is(a,button) {
-  min-height:2.35rem!important; padding:.2rem .5rem!important; border-radius:4px!important; text-decoration:none;
-}
-#workbench-rooms .room-card-content {grid-template-columns:1.3rem minmax(0,1fr);gap:.46rem}
-#workbench-rooms .room-card-icon {inline-size:1.3rem;block-size:1.3rem;border:0;background:none;box-shadow:none}
-#workbench-rooms .room-card-icon svg {inline-size:1rem;block-size:1rem;fill:currentColor}
-#workbench-rooms .room-card-label {line-height:1.15}
-#workbench-rooms .room-card-label strong {margin:0;font:600 .85rem/1.2 var(--care-web-sans)}
-#workbench-rooms .room-unavailable {display:inline;font-size:.64rem}
-#workbench-rooms .room-unavailable::before {content:" · "}
+#workbench-rooms .room-card-label {display:block}
+#workbench-rooms .room-card-label strong {display:block}
 #workbench-rooms .rooms-menu [hidden] {display:none!important}
-@media (pointer:coarse) {
-  #workbench-rooms > summary, #workbench-rooms .rooms-menu > :is(a,button) {min-height:44px!important}
-}
 body[data-workbench-view="preparation"] .desktop-room-stage {flex:1 1 0;min-height:0}
 body[data-workbench-view="preparation"] .desktop-room-stage::part(source-desk) {height:100%;min-height:0}

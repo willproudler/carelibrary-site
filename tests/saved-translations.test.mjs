@@ -145,3 +145,16 @@ test('every published saved English source and CARE pane opens in English',()=>{
   else assert.deepEqual(projected.passages.map(p=>p.text),english.paragraphs.map(p=>p.text));
  }
 });
+
+test('a saved pane selection applies to every book and retains the exact chosen edition',()=>{
+ const adapter=createPublicReaderAdapter(data), unit=translated[0], variant=unit.translations[0];
+ const next=adapter.reduce({workId:bergson.id},'version_action',
+   {kind:'sheet',work_id:bergson.id,unit_id:unit.id,variant_id:variant.id,apply_to_all:true});
+ assert.equal(next.readingLanguage,variant.language_code);
+ assert.equal(next.paneVersions[unit.id],variant.id);
+ assert.deepEqual(next.readingLanguages,{});
+ const canonical=adapter.reduce(next,'version_action',
+   {kind:'sheet',work_id:bergson.id,unit_id:unit.id,variant_id:'original',apply_to_all:true});
+ assert.equal(canonical.readingLanguage,'original');
+ assert.deepEqual(canonical.paneVersions,{[unit.id]:'original'});
+});

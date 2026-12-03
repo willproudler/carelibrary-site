@@ -98,11 +98,11 @@ test('returning to an initial semantic book or chapter restores its exact title 
  const start=source.indexOf('  if(!embedded){',source.indexOf(' function paint(){'));
  const end=source.indexOf('\n  closeReadingMenu();',start);
  assert.ok(start>=0&&end>start);
- const paint=new Function('context','const {embedded,view,state,adapter,initialPathname,initialTitle,initialCanonical,initialSearchRoute,document,location,bookAddressing,roomTitles}=context;'+source.slice(start,end));
+ const paint=new Function('context','const {embedded,view,state,adapter,initialPathname,initialTitle,initialCanonical,initialSearchRoute,document,location,bookAddressing,roomTitles,readerInterfaceLocales,bookTitle}=context;'+source.slice(start,end));
  const works={PLATO_TIMAEUS:{id:'PLATO_TIMAEUS',slug:'plato-timaeus',title:'Timaeus',author:'Plato'},HUME:{id:'HUME',slug:'hume',title:'Treatise',author:'David Hume'}};
  for(const initialPathname of ['/platotimaeus','/platotimaeus/003-introduction/','/platotimaeus/readings/wb/whole-book/']){
   const canonical={href:'https://carelibrary.org'+initialPathname};
-  const context={embedded:false,view:'workspace',state:{workId:'PLATO_TIMAEUS'},adapter:{workFor:id=>works[id]},
+  const context={embedded:false,view:'workspace',state:{workId:'PLATO_TIMAEUS',interfaceLanguage:'en'},readerInterfaceLocales:{en:{Library:'Library'}},bookTitle:work=>work.title,adapter:{workFor:id=>works[id]},
    initialPathname,initialTitle:'Initial exact chapter or book title',initialCanonical:canonical.href,
    initialSearchRoute:{view:'workspace',book:'plato-timaeus'},document:{title:'',querySelector:()=>canonical},
    location:{pathname:initialPathname,origin:'https://carelibrary.org'},bookAddressing:addresses(),roomTitles:{studio:'Studio'}};

@@ -407,13 +407,14 @@ const a4Mount = Symbol.for("care.writing.a4.mount");
 function installWritingA4(runtime) {
   const well = runtime.paper.closest(".page-well");
   const source = runtime.paper.closest(".page");
+  const frame = source.closest(".manuscript-frame") || well;
   const parent = source.parentElement;
-  const existing = parent.parentElement === well && parent.classList.contains("writing-a4-stage");
+  const existing = parent.parentElement === frame && parent.classList.contains("writing-a4-stage");
   const stage = existing ? parent : element("div", undefined, "writing-a4-stage");
   if (!existing) {
     let anchor = source;
-    while (anchor.parentElement !== well) anchor = anchor.parentElement;
-    well.insertBefore(stage, anchor);
+    while (anchor.parentElement !== frame) anchor = anchor.parentElement;
+    frame.insertBefore(stage, anchor);
     stage.append(source);
   } else {
     // A component remount can keep the previously wrapped editor DOM.
@@ -4167,8 +4168,9 @@ function installWritingBinder(runtime) {
   const readingText = element("article", undefined, "binder-reading-text");
   readingHead.append(readingTitle, closeReading);
   reading.append(readingHead, bookNotice, readingText);
-  runtime.a4.well.insertBefore(backToBook, runtime.a4.stage);
-  runtime.a4.well.append(reading);
+  const frame = runtime.a4.stage.parentElement;
+  frame.insertBefore(backToBook, runtime.a4.stage);
+  frame.append(reading);
   const binder = runtime.binder = {
     panel, create, files, newFolder, newBook, search, tree, rootDrop, menu, folderForm, folderName, folderSubmit, folderLocation,
     trash, trashSummary, trashCount, trashList, archive, archiveSummary, archiveCount, archiveList,
@@ -7687,7 +7689,7 @@ function applyWritingZoom(runtime, percent, preserveScroll) {
   const relativeTop = scrollTop && (viewport.top - source.getBoundingClientRect().top) / previousScale;
 
   a4.scale = scale;
-  stage.style.setProperty("--writing-page-zoom", String(scale));
+  well.style.setProperty("--writing-page-zoom", String(scale));
   stage.classList.toggle("writing-zoomed", scale !== 1);
   if (!preserveScroll) return;
 
@@ -13023,9 +13025,16 @@ function restoreWritingDraftModePosition(runtime, settled = false) {
   else settleWritingStudioHandoff(runtime, pending, restoreWritingDraftModePosition);
 }
 
+function refreshWritingMarginOverlays(runtime) {
+  if (runtime.find?.mode) paintWritingFindMatch(runtime);
+  runtime.peerReview?.refresh();
+}
+
 function setLibraryExpanded(runtime, expanded) {
   runtime.libraryExpanded = Boolean(expanded && runtime.libraryRequest);
   runtime.root.classList.toggle("library-expanded", runtime.libraryExpanded);
+  runtime.root.getRootNode?.().host?.toggleAttribute("data-care-expanded-library", runtime.libraryExpanded && !runtime.libraryMinimized);
+  refreshWritingMarginOverlays(runtime);
   const button = runtime.root.querySelector('[data-action="library-width"]');
   if (button) {
     button.setAttribute("aria-pressed", String(runtime.libraryExpanded));
@@ -13042,9 +13051,11 @@ function updateLibraryDockVisibility(runtime) {
   runtime.libraryDock.inert = minimized;
   runtime.root.classList.toggle("library-open", open);
   runtime.root.classList.toggle("library-minimized", minimized);
+  runtime.root.getRootNode?.().host?.toggleAttribute("data-care-expanded-library", open && runtime.libraryExpanded);
   if (runtime.libraryResume) runtime.libraryResume.hidden = !minimized;
   if (!runtime.compact && runtime.libraryDockOpen !== open) {
     runtime.libraryDockOpen = open;
+    refreshWritingMarginOverlays(runtime);
     const doc = runtime.root.ownerDocument;
     doc.dispatchEvent(new doc.defaultView.CustomEvent("care:library-companion-visibility", {detail:{open}}));
   }
@@ -13637,6 +13648,7 @@ function paintWritingNavigator(runtime) {
   const binderOpen = runtime.binder && !runtime.binder.panel.hidden;
   const views = runtime.navigator.querySelector(".studio-navigator-views");
   views.hidden = runtime.navigatorClosed || (!binderOpen && runtime.outline.hidden);
+  if (runtime.libraryDockOpen) refreshWritingMarginOverlays(runtime);
   for (const button of views.querySelectorAll("[data-navigator-view]")) {
     const isBinder = button.dataset.navigatorView === "binder";
     const bookOpen = Boolean(runtime.binder?.bookOverviewId && !runtime.binder.reading.hidden);
@@ -17823,7 +17835,8 @@ function setup(root, api) {
     if (action === "minimize-library") setLibraryMinimized(runtime, true);
     if (action === "resume-library") setLibraryMinimized(runtime, false);
     if (action === "close-library") send(runtime, "library-close");
-    if (action === "library-shelf" || action === "library-full") send(runtime, "library-full", {route: libraryLocation(runtime)});
+    if (action === "library-shelf") send(runtime, "history-open", {kind: "library", beside: true});
+    if (action === "library-full") send(runtime, "library-full", {route: libraryLocation(runtime)});
     if (action === "compact-axiom") {
       if (!resumeCompareAxiom(runtime)) send(runtime, "compact-axiom");
     }

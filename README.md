@@ -41,6 +41,18 @@ node --test tests/*.test.mjs
 
 Materialization changes `data/library.json` from its committed split-file manifest to the exact verified export. Do not commit that generated file. The production build materializes its own copy inside ignored `dist/`.
 
+## Book downloads and the Mac app
+
+Every website build writes one portable `.care` file per published book and a small
+`/downloads/books/catalogue.json` index. Access to a book follows the site's beta
+setting. Readers can download the file or use **Open in Mac app** on its book page.
+
+The Mac download page and app updater use `/downloads/mac/`. To release a reviewed
+Mac build, place its application ZIP and matching source ZIP in `CARE_MAC_RELEASE_DIR`
+on the persistent disk, then atomically replace `release.json` with the signed feed
+for those files. The signing key stays on the release Mac. Until a feed is present,
+the download page shows that the Mac release is being prepared.
+
 ## Production hosting
 
 The beta runs on the existing Render service `carelibrary-beta` in Frankfurt with a 1 GB persistent disk. The approved base hosting cost is $7.25 per month. `render.yaml` targets `main`. A change to `data/library.json` deploys after the GitHub checks pass. Preserve this service and its disk through future releases. No account or email password is committed. GitHub Pages cannot run the login server.
@@ -122,4 +134,4 @@ The refresh reads the website’s published editions. It uses their recorded che
 
 The shelf opens first. File → Rooms expands the compact room list inside the menu. Compare opens saved renditions of a published sheet. Import shows the published source and Run Room provides a preview. Local file intake and paid runs use the Mac app.
 
-After building, open `Open-Web-Beta-Preview.command` to try this hosted candidate on port 8881. The separate single-reader Mac-code preview uses port 8879. For release sign-off, open the candidate on a desktop and a phone. Check a chapter, axiom, source passage, map, bookmark, saved translation and private Studio draft before deploying.
+After building, open `Open-Web-Beta-Preview.command` to review the beta from the Library shelf on port 8881. The launcher verifies the running shared CARE workspace against the prepared revision. The AQ preview uses the same launcher. Published pages and downloads are served by the website. For release sign-off, open the candidate on a desktop and a phone. Check a chapter, axiom, source passage, map, bookmark, saved translation and private Studio draft before deploying.

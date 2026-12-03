@@ -49,7 +49,7 @@ test('pointer scrubbing holds the rail still and commits once for both native re
         node.value = String(position);
         paints.push(settings);
       },
-      root:{setAttribute() {}},
+      root:{ownerDocument:{defaultView:{performance}},setAttribute() {}},
     };
     new Function(...Object.keys(dependencies), handlers)(...Object.values(dependencies));
     const event = (type, pointerId = 3, pointerType = 'mouse') => ({type, pointerId, pointerType, target:input});

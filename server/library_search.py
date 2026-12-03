@@ -27,12 +27,11 @@ _CHUNK = re.compile(r"(work|lateral)-([0-9a-f]{24})\.json")
 _EXACT_ID = re.compile(r"(?:RAW|CH|CL|MC|WB|XR|XS|SC|XA|NUMO)_[\w.:-]+:[\w.:-]+", re.IGNORECASE)
 _PHRASE_WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
-AQ_PAGE_SIZE = 24
-AQ_MAX_OFFSET = 4_800
+AQ_PAGE_SIZE = 100
 _AQ_KINDS = {"all", "text", "word", "phrase", "sentence", "title", "research"}
-_AQ_SORTS = {"variety", "alphabetical", "source", "shortest", "longest"}
+_AQ_SORTS = {"variety", "alphabetical", "source", "shortest", "longest", "occurrences"}
 _AQ_FIELDS = {"total", "match_kind", "sort", "offset", "id"}
-_AQ_ID = re.compile(r"AQPUB_[0-9a-f]{24}")
+_AQ_ID = re.compile(r"(?:AQPUB_[0-9a-f]{24}|(?:AQNGRAM|AQAX)_[0-9a-f]{28}|(?:AQREC|AQRAWDOC)_[A-Za-z0-9_]{1,95})")
 _AQ_SYMBOLS = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _AQ_VALUES = bytes.maketrans(_AQ_SYMBOLS, bytes(range(len(_AQ_SYMBOLS))))
 _AQ_NON_SYMBOL = re.compile(r"[^A-Z0-9]+")
@@ -67,7 +66,7 @@ class AQRequest:
     identity: str
 
 
-def aq_options(parameters):
+def aq_options(parameters, *, full_index=False):
     values = dict(parameters)
     total = values.get("total", "")
     match_kind, sort = values.get("match_kind", "text"), values.get("sort", "variety")
@@ -75,7 +74,7 @@ def aq_options(parameters):
     if (len(values) != len(parameters) or values.keys() - _AQ_FIELDS
             or not re.fullmatch(r"[0-9]{1,12}", total)
             or match_kind not in _AQ_KINDS or sort not in _AQ_SORTS
-            or not re.fullmatch(r"[0-9]{1,4}", offset) or int(offset) > AQ_MAX_OFFSET
+            or not re.fullmatch(r"[0-9]{1,12}", offset) or (not full_index and int(offset) > _AQ_MAX_RECORDS)
             or "id" in values and (not _AQ_ID.fullmatch(identity) or "offset" in values)):
         raise LibrarySearchError("Invalid AQ lookup.")
     return AQRequest(int(total), match_kind, sort, int(offset), identity)
@@ -326,7 +325,7 @@ def _aq_factors(total):
     return factors
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _AQMatch:
     source_id: str
     document: _Document
@@ -335,6 +334,7 @@ class _AQMatch:
     start: int
     end: int
     readable: bool
+    occurrence_count: int = 1
 
     @property
     def id(self):
@@ -366,7 +366,7 @@ class _AQMatch:
             provenance.update(character_start=self.start, character_end=self.end)
         reduction = (total - 1) % 9 + 1 if total else 0
         result = {
-            "id": self.id, "source_type": source_type, "source_label": source_label,
+            "id": self.id, "occurrence_count": self.occurrence_count, "source_type": source_type, "source_label": source_label,
             "source_id": self.source_id, "source_field": source_field, "match_kind": self.match_kind,
             "text": text if full else text[:480], "text_truncated": not full and len(text) > 480,
             "aq_total": total, "digital_reduction": reduction, "zone": reduction % 9,
@@ -400,7 +400,7 @@ class _PublishedAQIndex:
         self.totals = defaultdict(list)
         self.size = 0
         titles = set()
-        seen_words = {"word": set(), "axiom_word": set()}
+        seen_words = {"word": {}, "axiom_word": {}}
         normalize_word = lru_cache(maxsize=32_768)(_aq_normalized)
         for document_kind, documents in records.items():
             is_passage = document_kind == "passage"
@@ -421,10 +421,14 @@ class _PublishedAQIndex:
                 for token in _AQ_WORD.finditer(text):
                     surface = token.group()
                     normalized = normalize_word(surface)
-                    if not normalized or normalized in seen:
+                    if not normalized:
                         continue
-                    seen.add(normalized)
-                    self._add(document, source_id, word_origin, "word", surface, token.start(), normalized=normalized)
+                    if normalized in seen:
+                        seen[normalized].occurrence_count += 1
+                    else:
+                        entry = self._add(document, source_id, word_origin, "word", surface, token.start(), normalized=normalized)
+                        if entry is not None:
+                            seen[normalized] = entry
 
     def _add(self, document, source_id, origin, kind, text, start=0, *, normalized=None):
         if len(text) > _AQ_MAX_MATCH_CHARS:
@@ -440,8 +444,10 @@ class _PublishedAQIndex:
         readable = (bool(_AQ_HAS_LETTERS.search(normalized))
                     and not (origin == "raw_title" and text == source_id and source_id.startswith("RAW_"))
                     and not text.lstrip().lower().removeprefix("<!--").lstrip().startswith("care_pdf_page:"))
-        self.totals[total].append(_AQMatch(source_id, document, origin, kind, start, end, readable))
+        entry = _AQMatch(source_id, document, origin, kind, start, end, readable)
+        self.totals[total].append(entry)
         self.size += 1
+        return entry
 
     def lookup(self, request):
         entries = self.totals.get(request.total, ())
@@ -455,6 +461,8 @@ class _PublishedAQIndex:
             matched.sort(key=lambda entry: entry.text.casefold())
         elif request.sort in {"shortest", "longest"}:
             matched.sort(key=lambda entry: entry.end - entry.start, reverse=request.sort == "longest")
+        elif request.sort == "occurrences":
+            matched.sort(key=lambda entry: (-entry.occurrence_count, entry.id))
         elif request.sort == "variety":
             groups = defaultdict(deque)
             for entry in matched:
@@ -472,7 +480,7 @@ class _PublishedAQIndex:
                                         "sort": request.sort, "offset": request.offset},
             "records": [entry.card(request.total) for entry in matched[request.offset:end]],
             "total_count": len(matched), "index_count": len(entries), "limit": AQ_PAGE_SIZE,
-            "has_more": end < len(matched) and end <= AQ_MAX_OFFSET,
+            "has_more": end < len(matched),
         }
 
 
@@ -506,6 +514,26 @@ class PublishedLibrarySearch:
         return {**record.target(identity, {}), "unit_title": record.unit_title}
 
     def aq(self, options):
+        folder = self.root.parent / "numo-reference"
+        if (folder/"index.json").is_file() and not options.identity.startswith("AQPUB_"):
+            from .numo_shared_index import lookup
+            result = lookup(folder, options.total, match_kind=options.match_kind, sort=options.sort,
+                            offset=options.offset, identity=options.identity)
+            record = result.get("record")
+            if record and record.get("work_id"):
+                shelf = json.loads((self.root / "downloads/books/catalogue.json").read_bytes())
+                book = next((book for book in shelf["works"]
+                             if record["work_id"] in (book["id"], book.get("version_work_id"))), None)
+                if book:
+                    route = {"book": book["slug"]}
+                    provenance = record["provenance"]
+                    ref = provenance.get("care_item_id") or provenance.get("passage_id")
+                    if record["source_type"] == "care_item":
+                        ref = record["source_id"]
+                    if ref:
+                        route["ref"] = ref
+                    record.update(can_open_source=True, source_href="/library.html#" + urlencode(route))
+            return result
         with self.lock:
             if self.catalogue is None:
                 self.catalogue = _read_records(self.root)

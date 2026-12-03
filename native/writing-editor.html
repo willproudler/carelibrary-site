@@ -323,12 +323,14 @@
         </aside>
       </div>
       <div class="page-well">
-        <article class="page">
-          <div class="paper" data-paper contenteditable="true" role="textbox" aria-multiline="true" aria-label="Document body" spellcheck="true"></div>
-          <section class="draft-footnotes" data-footnotes data-mode="citation" aria-label="Reference footnotes" hidden>
-            <ol data-footnote-list></ol>
-          </section>
-        </article>
+        <div class="manuscript-frame">
+          <article class="page">
+            <div class="paper" data-paper contenteditable="true" role="textbox" aria-multiline="true" aria-label="Document body" spellcheck="true"></div>
+            <section class="draft-footnotes" data-footnotes data-mode="citation" aria-label="Reference footnotes" hidden>
+              <ol data-footnote-list></ol>
+            </section>
+          </article>
+        </div>
       </div>
       <div class="peer-review-overlay" aria-hidden="true" hidden data-peer-review-overlay>
         <div class="peer-review-marks" data-peer-review-marks></div>
@@ -393,7 +395,7 @@
           <h2 id="care-writing-library-title" data-library-title>CARE Library</h2>
         </div>
         <div class="library-dock-controls" role="group" aria-label="Library pane controls">
-          <button type="button" data-action="library-shelf" title="Open CARE Library" aria-label="Open CARE Library">
+          <button type="button" data-action="library-shelf" title="Open bookshelf in this pane" aria-label="Open bookshelf in this pane">
             <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="4.5" r="2.3"/><path d="M10 17.5v-7m0 0C8 8.7 5.5 7.8 2.5 7.8v7.3c3 0 5.5.9 7.5 2.4m0-7c2-1.8 4.5-2.7 7.5-2.7v7.3c-3 0-5.5.9-7.5 2.4"/></svg>
           </button>
           <button type="button" data-action="library-width" title="Expand Library to fill Studio" aria-label="Full Studio reading view" aria-pressed="false">

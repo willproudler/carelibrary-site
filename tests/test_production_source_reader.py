@@ -173,7 +173,9 @@ class SourceReaderTests(unittest.TestCase):
         self.assertTrue(any(tag == "span" and "passage-marker" in attrs.get("class", "").split()
                             and "data-passage-number" in attrs for tag, attrs in page.elements))
         self.assertEqual(book["downloads"], [])
-        self.assertFalse(any("download" in link for link in page.links))
+        # The published reading package is available even with incomplete source text.
+        download_urls = [link.get("href") for link in page.links if "download" in link]
+        self.assertEqual(download_urls, [f"/downloads/books/{work['slug']}.care"])
         self.assertIn("has not been published", html)
 
     def test_source_provenance_and_saved_links_are_safe_html(self):

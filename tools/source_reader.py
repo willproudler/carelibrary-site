@@ -189,6 +189,9 @@ def _reading_tools(work: dict, reader_url: str, downloads: list[dict], editions:
     from source_download_menu import file_links, language_downloads
     selected = next((row for row in editions if row.get('url') == canonical_path), {})
     download_links = file_links(downloads)
+    object_link = ('<div class="download-links"><a download href="/downloads/books/' + escape(work['slug'], quote=True)
+                   + '.care">Download .care book with readings</a><a href="/open-in-app/' + escape(work['slug'], quote=True)
+                   + '">Open in CARE Library for Mac</a></div>') if work.get('slug') else ''
     download_label = 'Download ' + str(work.get('language_name') or language) + ' edition'
     other_files = language_downloads(row for row in editions if row.get('language_code') != language)
     other_languages = ('<details class="download-languages"><summary>Other languages</summary>'
@@ -205,7 +208,7 @@ def _reading_tools(work: dict, reader_url: str, downloads: list[dict], editions:
             '<div class="control-row text-size-row js-control"><label class="control-label" for="text-size">Text size</label><div class="text-size-control"><span aria-hidden="true">A</span><input id="text-size" type="range" min="18" max="27" value="19" step="1"><span aria-hidden="true">A</span><output id="text-size-value" for="text-size">19</output></div></div>'
             '<div class="mark-controls"><label class="control-row js-control" for="passage-toggle"><span class="control-label">Passage marks</span><input class="switch-control" id="passage-toggle" type="checkbox"></label>'
             '<label class="control-row js-control" for="aq-toggle" title="AQ per line. Letters A–Z score 10–35. Digits keep their value."><span class="control-label">AQ per line</span><input class="switch-control" id="aq-toggle" type="checkbox"></label></div>'
-            '<div class="panel-divider"></div><div class="download-section" data-download-scope="book" tabindex="-1"><noscript><span id="download"></span></noscript><p class="control-label">' + escape(download_label) + '</p><div class="download-links">' + download_links + '</div>' + ('<p class="control-note">Whole book · Clean source edition</p>' if downloads else '<p class="control-note">A complete source download is not available for this edition.</p>') + axiom_links + other_languages + '</div>'
+            '<div class="panel-divider"></div><div class="download-section" data-download-scope="book" tabindex="-1"><noscript><span id="download"></span></noscript><p class="control-label">' + escape(download_label) + '</p><div class="download-links">' + download_links + '</div>' + ('<p class="control-note">Whole book · Clean source edition</p>' if downloads else '<p class="control-note">A complete source download is not available for this edition.</p>') + object_link + axiom_links + other_languages + '</div>'
             '<div class="panel-actions"><a class="open-care-action" href="' + escape(reader_url, quote=True) + '">' + BOOK_ICON + '<span>Open in CARE</span><span aria-hidden="true">↗</span></a><a href="/library.html">Library home <span aria-hidden="true">↗</span></a></div>'
             + _provenance(work) + '</section>')
 

@@ -1452,6 +1452,7 @@ export default function(component) {
       .some(panel => panel.isConnected && !panel.hidden && panel.getAttribute("data-care-write-beside-ready") === nonce)
   if (readyDrawer) runtime.onWriteBesideReady({detail:{nonce}})
   else runtime.render()
+  if (data?.open_default && inspectRef && data.open_surface === "challenges") runtime.conversation?.showChallenges()
   const draftHandoff = data?.draft_handoff
   if (data?.studio_embed && draftHandoff?.nonce && draftHandoff.nonce !== lastDraftHandoff && window.parent !== window) {
     const {document, block, reference, nonce} = draftHandoff

@@ -1,5 +1,5 @@
 // Browser-local collections use the same Saved library surface as the Mac app.
-import mountNativeSaved, {css, html} from './native/saved-library.mjs?v=6801ca872b377cd8';
+import mountNativeSaved, {css, html} from './native/saved-library.mjs?v=ffb180214952bca9';
 
 export const SAVED_READING_ID = 'saved:library';
 export const SAVED_READING_STYLE = {label:'Saved library',color:'#b75260',icon:'<path d="M6 3h12v18l-6-4-6 4z"/>'};

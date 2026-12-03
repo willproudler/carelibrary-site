@@ -66,6 +66,10 @@ export default function({parentElement, data, setTriggerValue, setStateValue, on
   trigger.toggleAttribute('data-active', Boolean(data.active))
   readerTrigger?.toggleAttribute('data-active', Boolean(data.reader_active))
   if (switcher) {
+    for(const [button,key] of [[trigger,'Studio'],[readerTrigger,'Reader']]){
+      const text=button?.querySelector('.studio-picker-label')
+      if(text && data.toolbar_labels?.[key]){text.textContent=data.toolbar_labels[key];button.setAttribute('aria-label','CARE '+text.textContent)}
+    }
     const mode = data.active ? 'studio' : data.reader_active ? 'reader' : ''
     if (mode) switcher.dataset.mode = mode
     else switcher.removeAttribute('data-mode')

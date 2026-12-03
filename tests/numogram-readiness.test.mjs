@@ -20,7 +20,7 @@ function fixture(){
   data.bindReferenceOpen(value=>{selected=value.id;});rendered=true;
   return ()=>{disposals++;};
  };
- const mount=new Function('mountInstrument','reference','arithmetic','css','html',source)(mountInstrument,
+ const mount=new Function('savedWorld','mountInstrument','reference','arithmetic','css','html',source)(null,mountInstrument,
   {demons:[{id:'MESH-00',poles:[1,0]}]}, {zones:[{id:0},{id:1}]}, '', '<section class="nl"></section>');
  return {mount,host,frames,events,get disposals(){return disposals;},paint(){for(const [id,fn] of [...frames]){frames.delete(id);fn();}}};
 }

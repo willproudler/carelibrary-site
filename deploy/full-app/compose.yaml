@@ -1,0 +1,30 @@
+services:
+  gateway:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls:/data
+      - caddy_config:/config
+    environment:
+      CARE_READER_HOST: ${CARE_READER_HOST:?Dedicated reader hostname required}
+      CARE_READER_LOGIN: ${CARE_READER_LOGIN:?Reader login required}
+      CARE_READER_PASSWORD_HASH: ${CARE_READER_PASSWORD_HASH:?Reader bcrypt hash required}
+      CARE_GATEWAY_TOKEN: ${CARE_GATEWAY_TOKEN:?Private gateway token required}
+  worker:
+    build: .
+    network_mode: service:gateway
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - reader:/reader
+    environment:
+      CARE_READER_HOST: ${CARE_READER_HOST:?}
+      CARE_GATEWAY_TOKEN: ${CARE_GATEWAY_TOKEN:?}
+volumes:
+  reader:
+  tls:
+  caddy_config:

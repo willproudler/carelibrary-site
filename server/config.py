@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
@@ -63,6 +64,8 @@ class Settings:
     trusted_proxies: tuple
     site_admin_emails: frozenset[str] = frozenset()
 
+    reader_workspaces: tuple[tuple[str, str], ...] = ()
+
     @classmethod
     def from_env(cls, env=None):
         values = os.environ if env is None else env
@@ -102,4 +105,11 @@ class Settings:
             raise ValueError("CARE_SITE_ADMIN_EMAILS must contain explicit email addresses.") from None
         if len(admin_emails) > 32 or any("*" in email for email in admin_emails):
             raise ValueError("CARE_SITE_ADMIN_EMAILS must contain at most 32 explicit email addresses.")
-        return cls(web_root, database, public_origin, origins, tuple(proxies), admin_emails)
+        assignments = json.loads(values.get("CARE_READER_WORKSPACES", "{}"))
+        if not isinstance(assignments, dict):
+            raise ValueError("CARE_READER_WORKSPACES must map reader email addresses to dedicated origins.")
+        readers = tuple((_email(email), origin(url)) for email, url in assignments.items())
+        if (len(set(email for email, _ in readers)) != len(readers) or
+                len(set(url for _, url in readers)) != len(readers) or any(url in origins for _, url in readers)):
+            raise ValueError("Each reader must have a distinct workspace origin outside the website.")
+        return cls(web_root, database, public_origin, origins, tuple(proxies), admin_emails, readers)

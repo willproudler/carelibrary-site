@@ -90,7 +90,7 @@ def _shell(title: str, description: str, route: str, body: str, *, origin: str, 
 <script type="application/ld+json">{_json({'@context':'https://schema.org','@graph':schemas})}</script>
 </head><body><a class="skip" href="#main">Skip to content</a>
 <header class="masthead"><a class="brand" href="/numogram/">NUMO<span>the decimal labyrinth</span></a>
-<nav aria-label="Main">{_a('/numogram/', 'Numogram')}{_a('/books/', 'Books')}{_a(_instrument(), 'Open instrument')}</nav></header>
+<nav aria-label="Main">{_a('/numogram/', 'Numogram')}{_a('/books/', 'Books')}{_a('/numogram/aq/', 'AQ index')}{_a(_instrument(), 'Open instrument')}</nav></header>
 <main id="main">{body}</main>
 <footer><p>NUMO · A reference and reading instrument from {_a('/', 'CARE Library')}.</p>
 <p>Names and Matrix attributes are attributed to CCRU. Arithmetic is shown separately from interpretation.</p>
@@ -186,6 +186,12 @@ def _demon_page(demon: dict, demons: list[dict], origin: str) -> str:
     relations = "".join(f'<li><strong>{escape(str(row.get("relation", "")))}</strong> · {escape(str(row.get("target", "")))}</li>' for row in demon.get("relations", []))
     related = [item for item in demons if item["id"] != identity and set(item["poles"]) & set(demon["poles"])]
     neighbours = "".join(f'<li>{_a(_url(item),item["name"])} <span>{escape(item["net_span"])}</span></li>' for item in related)
+    book_rows = []
+    for book in demon.get("books", []):
+        entries = "".join("<li>"+_a("/numogram/aq/?reading="+quote(item["run_id"],safe=""), item["host_title"] or item["host_id"])
+                          + (" · earlier version" if not item["is_latest"] else "") + "</li>" for item in book["readings"])
+        book_rows.append("<details><summary>"+escape(book["title"])+" · "+escape(book["author"])+"</summary><ul>"+entries+"</ul></details>")
+    appearances = ("<section><h2>Book appearances</h2>" + ("".join(book_rows) or "<p>No recorded book appearances.</p>") + "</section>") if "books" in demon else ""
     high, low = demon["poles"]
     body = f'''<nav class="breadcrumbs" aria-label="Breadcrumb">{_a('/numogram/','Numogram')}<span>/</span>{escape(name)}</nav>
 <article><section class="hero"><div><p class="eyebrow">{escape(identity)} · {escape(span)}</p><h1>{escape(name)}</h1>
@@ -197,7 +203,7 @@ def _demon_page(demon: dict, demons: list[dict], origin: str) -> str:
 <aside class="note"><h2>Reading the record</h2><p>The Mesh address identifies {escape(name)} within the 45-entry Matrix. The net-span identifies its two zones; it does not itself add a directed current to the map.</p>
 <p>Names, epithets, domains and other attributes here come from the published NUMO reference adapted from CCRU’s Matrix. They are presented as source records. The zone table below is arithmetic calculated from the Numogram’s rules.</p>
 <p>{_a(MATRIX_URL, 'Read CCRU’s Pandemonium Matrix')} · {_a(f'https://www.ccru.net/zones/Zn{high}.htm', f'CCRU: Zone {high}')} · {_a(f'https://www.ccru.net/zones/Zn{low}.htm', f'CCRU: Zone {low}')}</p></aside></section>
-<section><h2>Zones {high} and {low}</h2><p>These are the two endpoints of {escape(name)}’s net-span. Each endpoint retains its own twin, gate and channel destination.</p>
+{appearances}<section><h2>Zones {high} and {low}</h2><p>These are the two endpoints of {escape(name)}’s net-span. Each endpoint retains its own twin, gate and channel destination.</p>
 <div class="table-scroll"><table><caption>Arithmetic context for net-span {escape(span)}</caption><thead><tr><th>Zone</th><th>Region</th><th>Twin</th><th>Gate</th><th>Channel to</th></tr></thead><tbody>{pole_rows}</tbody></table></div></section>
 <section><h2>Rites</h2><p>Rite codes retain the order published in the reference. The arrow notation expands each recorded sequence into its successive zone numbers.</p>{rites}</section>
 {f'<section><h2>Recorded relations</h2><ul class="relations">{relations}</ul><p class="source">Labels such as CLICKS, CIPHERS, PROWLS and SHADOWS belong to CCRU’s Matrix and glossary. They are distinct from the map’s computed currents.</p></section>' if relations else ''}
@@ -224,6 +230,11 @@ def build(source: Path, destination: Path | None = None, *, origin: str = "https
     destination = Path(destination or source)
     origin = _origin(origin)
     demons = load_reference(source)
+    shelf=source/"numo-reference/appearances.json"
+    if shelf.is_file():
+        by_demon=json.loads(shelf.read_bytes())
+        for row in demons:
+            row["books"]=by_demon[row["id"]]
     directory = destination / "numogram"
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "numogram.css").write_text(scope_stylesheet(CSS),encoding="utf-8")

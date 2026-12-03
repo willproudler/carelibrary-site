@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {createPublicAssetPlan} from '../tools/build-public-assets.mjs';
+import {loadPublicLibrary} from '../public-library.mjs';
 import {createLibraryLoader,fetchPublicJSON,loadLibrary,projectPublicCovers} from '../library-loader.mjs';
 import {indexLibrary} from '../library-core.mjs';
 
@@ -68,11 +69,12 @@ test('asset generation rejects incomplete and cross-book references instead of s
   data.works[0].units[0].sections[0].items[0].refs=['B-claim'];assert.throws(()=>createPublicAssetPlan(data),/crosses a book boundary/);
 });
 
-test('release delivery files preserve every canonical book and remain under the catalogue size budget',()=>{
-  const raw=readFileSync(new URL('../data/library.json',import.meta.url),'utf8'),data=JSON.parse(raw),before=JSON.stringify(data);
+test('release delivery files preserve every canonical book and remain under the catalogue size budget',async()=>{
+  const data=await loadPublicLibrary(new URL('../data/library.json',import.meta.url).href, async address=>new Response(readFileSync(new URL(address))));
+  const before=JSON.stringify(data);
   const {catalog,files}=createPublicAssetPlan(data);
   assert.equal(JSON.stringify(data),before);
-  assert.ok(Buffer.byteLength(JSON.stringify(catalog))<Buffer.byteLength(raw)*0.03,'Catalogue must be under 3% of the full export');
+  assert.ok(Buffer.byteLength(JSON.stringify(catalog))<Buffer.byteLength(before)*0.03,'Catalogue must be under 3% of the full export');
   for(const work of data.works){
     const descriptor=catalog.public_assets.works[work.id],content=files.get(descriptor.url);
     assert.deepEqual(JSON.parse(content),work);

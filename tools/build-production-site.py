@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -143,6 +144,8 @@ def copy_browser_files(source: Path, destination: Path) -> None:
             raise ValueError(f"Invalid browser asset directory: {name}")
         for path in directory.rglob("*"):
             relative = path.relative_to(source)
+            if path.name == ".DS_Store" and not path.is_symlink():
+                continue
             if path.is_symlink() or any(part.startswith(".") for part in relative.parts):
                 raise ValueError(f"Unsafe browser asset: {relative}")
             if path.is_file():
@@ -156,7 +159,8 @@ def copy_browser_files(source: Path, destination: Path) -> None:
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"Missing or unsafe browser file: {path.relative_to(source)}")
     if destination.exists():
-        shutil.rmtree(destination)
+        with tempfile.TemporaryDirectory(prefix=".care-old-preview-",dir=destination.parent) as old:
+            destination.rename(Path(old)/"previous")
     destination.mkdir()
     for path in paths:
         target = destination / path.relative_to(source)
@@ -253,6 +257,8 @@ def build(source: Path) -> Path:
     # These builders verify the existing public export, not the private library.
     subprocess.run([sys.executable, str(source / "tools/optimise-covers.py"), str(destination)], check=True)
     subprocess.run(["node", str(source / "tools/build-public-assets.mjs"), str(destination)], check=True)
+    from book_objects import build as build_book_objects
+    build_book_objects(destination)
     build_about_page(destination)
     stamp_browser_modules(destination)
     for path in destination.rglob("*"):

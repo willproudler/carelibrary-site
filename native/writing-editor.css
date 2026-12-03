@@ -1490,8 +1490,7 @@ a { color: var(--accent); }
   inset-block-start: calc(var(--studio-inset, var(--drawer-inner-gutter)) + 2.25rem);
 }
 .studio.bare:not(.compact) .page-well {
-  /* The manuscript has one resting place. Companions float over its spare
-     margins without changing the page's position or available measure. */
+  /* Keep the scrollport and manuscript measure independent of the Library. */
   --draft-left-rail: 0rem;
   --draft-right-rail: calc(2 * var(--studio-page-bias));
   padding-block-start: calc(clamp(.6rem, 1vw, 1rem) + var(--studio-navigator-inset, 0px));
@@ -1808,6 +1807,27 @@ a { color: var(--accent); }
 
 /* The editable draft sits above its measured A4 sheets. */
 .writing-a4-stage { display: contents; }
+.studio.compact .manuscript-frame { display: contents; }
+
+/* Move the unscaled frame around the whole manuscript. Its width is also
+   used by Fit and pagination, so keep that width constant as the pane opens. */
+@media screen {
+  .studio.bare.library-open:not(.compact, .library-expanded) .manuscript-frame,
+  .reader-studio-layout[data-library="open"]:not([data-library-expanded="true"]) #folio {
+    --sheet-width: calc(var(--studio-manuscript-width, var(--reader-manuscript-width)) * var(--writing-page-zoom, var(--reader-studio-zoom, 1)));
+    --side-margin: calc((100% - var(--sheet-width)) / 2);
+    --dock-width: var(--studio-dock-width, var(--reader-library-width));
+    position: relative;
+    /* Keep the first 6rem of margin, then give half the rest to the Library
+       until the manuscript is centred in the space on its left. */
+    inset-inline-end: clamp(0px, (var(--side-margin) - 6rem) / 2,
+      min(var(--dock-width) / 2 - var(--studio-page-bias), var(--side-margin) - var(--binder-clearance, 0px)));
+  }
+  .studio.binder-open .manuscript-frame,
+  .reader-studio-layout[data-reader-binder="open"] #folio {
+    --binder-clearance: calc(var(--studio-nav-width) + 1rem);
+  }
+}
 
 .writing-a4-pages {
   --paper-width: 210mm;

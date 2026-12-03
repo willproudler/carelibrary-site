@@ -71,7 +71,9 @@ export function fieldPayload(field, adapter, state = {}) {
     if (!work) {member_load_errors[id]='This source book has not been published to the beta yet. Its saved reading remains available below.';continue;}
     if (field.bundle.preview_depth === 'WB' && !(state.fieldLoadedMembers || []).includes(id)) continue;
     const selected = state.fieldBookStates?.[id] || {};
-    const stack = adapter.stack(work.id, selected);
+    const stack = adapter.stack(work.id, {...selected,
+      ...(state.readingLanguage ? {readingLanguage:state.readingLanguage} : {}),
+      ...(state.interfaceLanguage ? {interfaceLanguage:state.interfaceLanguage} : {})});
     stacks[id] = {...stack, work:{...stack.work,id}, work_id:id};
   }
   const saved=state.fieldSaved||{},bookmarks=(state.bookmarks||[]).flatMap(row=>{

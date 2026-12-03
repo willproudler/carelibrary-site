@@ -19,6 +19,8 @@ from starlette.requests import Request, ClientDisconnect
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from .mac_downloads import mac_download
+from .book_handoff import open_book, redeem
 from .access_requests import AccessRequestService
 from .auth import AuthStore, SESSION_SECONDS, client_key
 from .config import Settings, inside
@@ -46,7 +48,7 @@ PUBLIC_FILES = frozenset({
     "studio-workspace.css", "study-sets.css", "numo-header-skin.css",
 })
 PUBLIC_NUMOGRAM = frozenset({
-    "native/numogram-atlas.mjs", "native/numogram-instrument.mjs", "native/numogram-reference.mjs",
+    "native/numogram-saved-world.mjs", "native/numogram-atlas.mjs", "native/numogram-instrument.mjs", "native/numogram-reference.mjs",
     "native/numogram-header-search.mjs", "native/numogram-header-search.css", "native/numogram-companion.css",
     "native/feature-previews.css", "native/desktop-chrome.css", "native/writing-studio-picker.css",
     "native/rooms.css", "native/preparation-desk.css", "native/preparation-preview.css",
@@ -241,6 +243,8 @@ async def session(request):
     user = await run_in_threadpool(request.app.state.auth.session, token(request))
     configuration = await run_in_threadpool(request.app.state.site_settings.get)
     payload = {"authenticated": True, "user": user} if user else {"authenticated": False}
+    if user and (workspace := dict(request.app.state.settings.reader_workspaces).get(user["email"])):
+        payload["full_app_origin"] = workspace
     return json_response({**payload, "beta_enabled": configuration["beta_enabled"],
                           "can_manage_site": is_owner(request, user)})
 
@@ -297,6 +301,15 @@ async def library_search(request):
         return json_response({"error": "Library search is temporarily unavailable."}, 503)
 
 
+async def numo_reference_access(request):
+    state = request.app.state
+    configuration = await run_in_threadpool(state.site_settings.get)
+    if configuration["beta_enabled"] and not await run_in_threadpool(state.auth.session, token(request)):
+        if request.url.path == "/numogram/aq/":
+            return Response(status_code=303, headers={"Location": "/login.html?next=" + quote(request.url.path+("?" + request.url.query if request.url.query else ""), safe="")})
+        return json_response({"error":"Log in to browse the saved NUMO library."}, 401)
+
+
 async def numo_aq(request):
     state = request.app.state
     configuration = await run_in_threadpool(state.site_settings.get)
@@ -305,7 +318,7 @@ async def numo_aq(request):
     if len(request.scope["query_string"]) > 1024:
         raise HTTPException(400, "Invalid AQ lookup.")
     try:
-        options = aq_options(request.query_params.multi_items())
+        options = aq_options(request.query_params.multi_items(), full_index=(state.settings.web_root.parent/"numo-reference/index.json").is_file())
         if request.method == "HEAD":
             return Response(media_type="application/json", headers=SECURITY_HEADERS)
         with anyio.fail_after(2):
@@ -458,7 +471,9 @@ async def static_file(request):
     requested = request.url.path.lstrip("/") or "index.html"
     # These exact files were already public in both modes. They never contain
     # manuscripts or full readings and need neither a session nor a DB lookup.
-    unconditional_asset = requested in PUBLIC_STATIC_ASSETS
+    book_index = requested == "downloads/books/catalogue.json"
+    book_file = bool(re.fullmatch(r"downloads/books/[a-z0-9][a-z0-9-]{0,95}\.care", requested))
+    unconditional_asset = requested in PUBLIC_STATIC_ASSETS or book_index
     if unconditional_asset:
         configuration, search = None, None
     else:
@@ -478,7 +493,7 @@ async def static_file(request):
     public = (unconditional_asset or search is not None or relative in PUBLIC_FILES or relative in PUBLIC_BRANDING
               or relative in PUBLIC_ABOUT_RENDERER or relative in PUBLIC_NUMOGRAM or relative in NUMO_FONTS)
     owner_only = relative in OWNER_FILES
-    permitted = (public or owner_only or relative == "library.html"
+    permitted = (book_file or public or owner_only or relative == "library.html"
                  or (len(parts) == 1 and suffix in {".mjs", ".js", ".css"})
                  or (parts[0] == "native" and suffix in {".mjs", ".js", ".css", ".html", ".json"})
                  or relative in NUMO_FONTS
@@ -508,11 +523,13 @@ async def static_file(request):
     if not beta_enabled and relative == "index.html":
         destination = "/library.html" + ("?" + request.url.query if request.url.query else "")
         return json_response({"location": destination}, 303, {"Location": destination})
-    if owner_only or (not public and beta_enabled):
+    app_ticket = request.headers.get("X-CARE-Book-Ticket", "")
+    book_grant = book_file and bool(app_ticket) and await run_in_threadpool(redeem, request.app.state.auth, app_ticket, parts[-1][:-5])
+    if owner_only or (not public and beta_enabled and not book_grant):
         user = await run_in_threadpool(request.app.state.auth.session, token(request))
         if not user:
             message = "Log in to manage the website." if owner_only else "Log in to open the library."
-            if relative in {"library.html", "site-settings.html"}:
+            if relative in {"library.html", "site-settings.html"} or (book_file and "text/html" in request.headers.get("accept", "")):
                 destination = "/" + relative + ("?" + request.url.query if request.url.query else "")
                 return json_response({"error": message}, 303,
                                      {"Location": "/login.html?next=" + quote(destination, safe="")})
@@ -528,6 +545,8 @@ async def static_file(request):
     if search and search.media_type:
         media_type = search.media_type
     headers = {"Vary": "Accept-Encoding" if unconditional_asset else "Cookie, Accept-Encoding"}
+    if book_file:
+        headers["Content-Disposition"] = 'attachment; filename="' + parts[-1] + '"'
     if search and search.download_filename:
         headers["Content-Disposition"] = 'attachment; filename="' + search.download_filename + '"'
     if crawlable and suffix == ".html":
@@ -552,7 +571,7 @@ async def static_file(request):
             and Path(str(path) + ".gz").exists()):
         path = resource_path(root, resource + ".gz")
         headers["Content-Encoding"] = "gzip"
-    policy = (PUBLIC_ASSET if unconditional_asset else REVALIDATE_READING
+    policy = (REVALIDATE_READING if book_index else PUBLIC_ASSET if unconditional_asset else REVALIDATE_READING
               if not beta_enabled and not owner_only and not companion
               and relative not in {"index.html", "discover.html", "about.html", "welcome.html", "login.html", "request-access.html"}
               else NO_STORE)
@@ -582,7 +601,9 @@ def create_app(*, env=None, settings=None, access_service=None):
     auth = AuthStore(settings.database_path, settings.web_root)
     site_configuration = SiteSettingsStore(auth)
     access = access_service or AccessRequestService(settings.database_path, env=values)
+    from .numo_shared_index import routes as numo_reference_routes
     routes = [
+        *numo_reference_routes(settings.web_root.parent/"numo-reference", numo_reference_access),
         Route("/healthz", health, methods=["GET", "HEAD"]),
         Route("/readyz", ready, methods=["GET", "HEAD"]),
         Route("/api/session", session, methods=["GET", "HEAD"]),
@@ -596,12 +617,17 @@ def create_app(*, env=None, settings=None, access_service=None):
         Route("/api/studio/binder", studio_binder, methods=["GET", "HEAD", "POST"]),
         Route("/api/access-requests/config", access_config, methods=["GET", "HEAD"]),
         Route("/api/access-requests", access_request, methods=["POST"]),
+        Route("/downloads/mac/", mac_download, methods=["GET", "HEAD"]),
+        Route("/downloads/mac/{name}", mac_download, methods=["GET", "HEAD"]),
+        Route("/open-in-app/{slug}", open_book, methods=["GET"]),
         Route("/{path:path}", static_file, methods=["GET", "HEAD"]),
     ]
     app = Starlette(debug=False, routes=routes,
                     middleware=[Middleware(SecurityBoundary, settings=settings)],
                     exception_handlers={HTTPException: http_error, Exception: unexpected_error})
     app.state.settings, app.state.auth, app.state.access_requests = settings, auth, access
+    mac_folder = values.get("CARE_MAC_RELEASE_DIR")
+    app.state.mac_release = Path(mac_folder).resolve() if mac_folder else None
     app.state.site_settings = site_configuration
     app.state.library_search = PublishedLibrarySearch(settings.web_root)
     app.state.studio_drafts = StudioDraftStore(auth, resolve_source=app.state.library_search.reference)

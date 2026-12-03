@@ -44,3 +44,79 @@ test('Compare keeps metacluster depths in the same order as the Mac reader', () 
   assert.deepEqual(translatedSheets({...work,units:rows}).map(row => row.id),
     ['WB_1','MC_X_L2_01','MC_X_L1_01','MC_X_L1_02','CL_1','CH_1']);
 });
+
+test('the Kant shelf entry opens the latest reading per provider and offers earlier readings on demand', async () => {
+  const {createLibraryLoader} = await import('../library-loader.mjs');
+  const {createPublicReaderAdapter} = await import('../public-reader-adapter.mjs');
+  const folder = new URL('../data/kant-readings/', import.meta.url);
+  const index = JSON.parse(readFileSync(new URL('index.json', folder)));
+  const kant = {...work, id:'WORK_KANT_PURE_REASON', slug:'kant', version_work_id:index.edition};
+  const requests = [];
+  const loader = createLibraryLoader({public_assets:{version:1},works:[kant]}, {
+    fetch:async url => {
+      requests.push(url.pathname.split('/').at(-1));
+      return new Response(readFileSync(new URL(requests.at(-1), folder)));
+    },
+  });
+  assert.deepEqual(requests, []);
+  const models = await loader.modelReadings(kant);
+  const source = models.opening;
+  const peers = await models.sheet(source);
+  assert.deepEqual(models.shelf_models.map(row => row.label),
+    ['GPT-6.2 Astra', 'Claude Haiku 5.5', 'Gemini 3.5 Flash Lite', 'DeepSeek Flash', 'Grok 4.6']);
+  const selected = new Set(models.shelf_models.map(row => row.id));
+  const optional = models.readings.filter(row => !selected.has(row.id));
+  assert.deepEqual(optional.map(row => row.positions[source][1]), ['gpt-5.6-luna']);
+  assert.equal(models.readings.length, 6);
+  assert.equal(new Set(models.readings.map(row => row.positions[source][0])).size, 6);
+  assert.equal(peers.length, 5);
+  const adapter = createPublicReaderAdapter({works:peers}, {partial:true});
+  for (const row of models.readings.slice(1)) {
+    const [id, model] = row.positions[source];
+    assert.ok(row.models[model].label);
+    assert.ok(adapter.unit(id).item_count > 0);
+  }
+  await models.sheet(source);
+  assert.deepEqual(requests, ['index.json',index.sheets[source]]);
+  assert.equal(loader.data.works.length, 1);
+  const peer = await loader.ensureModelBook(models.readings[1].slug);
+  const full = createPublicReaderAdapter({works:[peer]});
+  const item = adapter.unit(models.readings[1].positions[source][0]).sections[0].items[0];
+  assert.equal(full.card(item.id).id, item.id);
+  assert.equal(requests.length, 3);
+  assert.match(readFileSync(new URL('../index.html',import.meta.url),'utf8'), /href="\/library\.html#view=compare&amp;book=kant&amp;readings=models">Compare Kant across models/);
+});
+
+test('named Explore sheets keep the books in order and link to their readings', () => {
+  const js = readFileSync(new URL('../native/study-desk.mjs', import.meta.url), 'utf8');
+  const {library, shelfResults, shelfDefaults, exploreShelf, exploreContent, exploreTip, exploreList, dailyExploreAxiom} = new Function(
+    js.replace('export default function(component)', 'function mount(component)') +
+    '\nreturn {library,shelfResults,shelfDefaults,exploreShelf,exploreContent,exploreTip,exploreList,dailyExploreAxiom}')();
+  const index = JSON.parse(readFileSync(new URL('../data/kant-readings/index.json', import.meta.url)));
+  const comparison = {url:'#view=compare&book=kant&readings=models', models:index.shelf_models};
+  const books = [{id:'a',title:'A book',author:'A writer',beta_available:true}];
+  for (const scope of ['', 'beta']) {
+    const data = {books, library_scope:scope, explore_surface:'browser', kant_compare:comparison, interface_language:'de'};
+    const state = shelfDefaults();
+    assert.deepEqual(shelfResults(data,state).selection.items.map(row=>row.id), ['a']);
+    assert.match(library(data,state), /data-shelf-grid><section data-explore-shelf/);
+    assert.equal(exploreList.filter(kind=>kind==='sources').length,1);
+    const sheet = kind => exploreContent(data,exploreTip(data,kind,{}),kind,false);
+    for (const kind of exploreList) {
+      assert.deepEqual([...sheet(kind).matchAll(/data-explore-step="(-?1)"/g)].map(match=>match[1]),['-1','1']);
+      assert.doesNotMatch(sheet(kind),/data-explore-dot/);
+    }
+    assert.match(sheet('language'),/data-explore-locale/);
+    assert.match(sheet('language'),/lang="de" translate="no" selected>Deutsch/);
+    assert.match(sheet('compare'),/view=compare&amp;book=kant/);
+    assert.match(sheet('corpus'),/corpus_ref=CB_PUBLISHED_BETA_LIBRARY%3AGA-01/);
+    assert.match(sheet('contest'),/inspect=axiom/);
+    assert.match(sheet('sources'),/Project Gutenberg/);
+    assert.match(sheet('mac'),/data:image\/png/);
+    assert.match(sheet('numo'),/data-numogram-zone=/);
+    assert.equal(exploreShelf({...data,studio_embed:true},state),'');
+  }
+  const today = new Date(2026,11,2);
+  assert.deepEqual(dailyExploreAxiom([],today),dailyExploreAxiom([],today));
+  assert.notEqual(dailyExploreAxiom([],today).ref,dailyExploreAxiom([],new Date(2026,11,3)).ref);
+});

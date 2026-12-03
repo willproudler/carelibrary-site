@@ -5,6 +5,8 @@ try {
   document.documentElement.dataset.careSourcePublic = String(current.beta_enabled === false);
   if (!current.authenticated && current.beta_enabled !== false) {
     location.replace(loginURL(location.pathname + location.search + location.hash));
+  } else if ((current.full_app_origin || current.local_preview) && await openFullApplication(current)) {
+    // The assigned full CARE workspace handles this reading.
   } else {
     if(current.local_preview)document.documentElement.dataset.careLocalPreview='true';
     if (current.authenticated) {
@@ -20,7 +22,7 @@ try {
     bindLogout();
     watchSession(current, {library:true});
     try {
-      await import('./boot.mjs?v=6801ca872b377cd8');
+      await import('./boot.mjs?v=ffb180214952bca9');
     } catch (error) {
       if (!window.CARELibraryBoot) throw error;
       window.CARELibraryBoot.retryStartup(error);
@@ -38,4 +40,13 @@ try {
   message.append(link);
   host.replaceChildren(message);
   }
+}
+
+
+async function openFullApplication(current) {
+  const {fullAppAddress, fullAppOrigin} = await import('./native/full-app-entry.mjs');
+  if (!fullAppAddress(location.origin, location)) return false;
+  const target = fullAppAddress(await fullAppOrigin(current, location.origin), location);
+  if (target) location.replace(target);
+  return Boolean(target);
 }

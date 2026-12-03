@@ -1,0 +1,14 @@
+{
+    admin off
+}
+{$CARE_READER_HOST} {
+    basic_auth {
+        {$CARE_READER_LOGIN} {$CARE_READER_PASSWORD_HASH}
+    }
+    header X-Robots-Tag "noindex, nofollow"
+    header Referrer-Policy "same-origin"
+    reverse_proxy 127.0.0.1:8879 {
+        header_up -Authorization
+        header_up X-Care-Reader-Gateway {$CARE_GATEWAY_TOKEN}
+    }
+}

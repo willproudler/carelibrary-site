@@ -107,16 +107,16 @@ class SearchTests(unittest.TestCase):
     def test_aq_pages_keep_normalized_matches_in_published_source_order(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            write_projection(root, [(f"RAW_FIRST:EXTRA{index}", "ÀQ!") for index in range(30)])
+            write_projection(root, [(f"RAW_FIRST:EXTRA{index}", "ÀQ!") for index in range(106)])
             service = PublishedLibrarySearch(root)
             request = [("total", "36"), ("match_kind", "phrase"), ("sort", "source")]
             first = service.aq(aq_options(request))
-            second = service.aq(aq_options([*request, ("offset", "24")]))
-            self.assertEqual((first["total_count"], first["has_more"], second["has_more"]), (30, True, False))
+            second = service.aq(aq_options([*request, ("offset", str(first["limit"]))]))
+            self.assertEqual((first["total_count"], first["has_more"], second["has_more"]), (106, True, False))
             self.assertEqual(first["request"], {"instrument": True, "query": "36", "match_kind": "phrase", "sort": "source", "offset": 0})
             all_rows = first["records"] + second["records"]
-            self.assertEqual([row["source_id"] for row in all_rows], [f"RAW_FIRST:EXTRA{index}" for index in range(30)])
-            self.assertEqual(len({row["id"] for row in all_rows}), 30)
+            self.assertEqual([row["source_id"] for row in all_rows], [f"RAW_FIRST:EXTRA{index}" for index in range(106)])
+            self.assertEqual(len({row["id"] for row in all_rows}), 106)
             self.assertTrue(all(row["text"] == "ÀQ!" for row in all_rows))
 
     def test_exact_ids_phrases_scopes_and_recorded_connections(self):
@@ -202,7 +202,7 @@ class SearchRouteTests(unittest.IsolatedAsyncioTestCase):
                 browser.cookies.clear()
                 app.state.site_settings.update(False, 0)
                 self.assertEqual((await browser.get(aq_route, params=aq_params)).status_code, 200)
-                for params in ({"total": "143", "offset": "4801"}, {"total": "143", "id": "../local"},
+                for params in ({"total": "143", "offset": "600001"}, {"total": "143", "id": "../local"},
                                {"total": "-1"}, [("total", "143"), ("total", "570")]):
                     self.assertEqual((await browser.get(aq_route, params=params)).status_code, 400)
                 self.assertEqual((await browser.post(route, json=value, headers={"Origin": "https://elsewhere.test"})).status_code, 403)

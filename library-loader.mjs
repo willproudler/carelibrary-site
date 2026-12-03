@@ -49,7 +49,42 @@ export function createLibraryLoader(catalog,{fetch:fetcher=globalThis.fetch.bind
   const aliases=new Map(data.works.filter(work=>work.version_work_id).map(work=>[work.version_work_id,work.id]));
   const ownerHeaders=new Map(data.works.flatMap(work=>[...work.sources,...work.units].map(unit=>[unit.id,work.id])));
   if(data.lateral.id)ownerHeaders.set(data.lateral.id,data.lateral.id);
+  const comparisonWorks = new Map();
   let referenceOwners;
+  function comparisonIndex() {
+    return once('kant-readings', () => fetchPublicJSON('./data/kant-readings/index.json', {fetch:fetcher, baseURL, cache:'no-cache'}));
+  }
+  function comparisonWork(row) {
+    return once(row.file, async () => {
+      if (!/^kant-model-[a-z0-9]+-[0-9a-f]{24}\.json$/.test(row.file)) throw Error(message);
+      const work = await fetchPublicJSON('./data/kant-readings/' + row.file, {fetch:fetcher, baseURL, cache:'force-cache'});
+      if (work.id !== row.id || work.slug !== row.slug) throw Error(message);
+      comparisonWorks.set(work.id, work);
+      loaded.add(work.id);
+      return work;
+    });
+  }
+  async function ensureModelBook(slug) {
+    const index = await comparisonIndex();
+    const row = index.readings.find(row => row.slug === slug);
+    if (!row) throw Error(message);
+    return comparisonWork(row);
+  }
+  async function modelReadings(work) {
+    const index = await comparisonIndex();
+    if (work.version_work_id !== index.edition) throw Error('This comparison belongs to another edition.');
+    return {...index, async sheet(id) {
+      const name = index.sheets[id];
+      if (!/^sheet-[0-9a-f]{24}\.json$/.test(name || '')) throw Error(message);
+      const units = await once(name, () => fetchPublicJSON('./data/kant-readings/' + name, {fetch:fetcher, baseURL, cache:'force-cache'}));
+      return index.readings.filter(row => row.file && row.positions[id]).map(row => {
+        const unit = units[row.id];
+        if (unit?.id !== row.positions[id][0]) throw Error(message);
+        return {id:row.id, slug:row.slug, title:work.title, author:work.author, language_code:work.language_code,
+          sources:[], units:[unit]};
+      });
+    }};
+  }
   const resolveId=value=>byId.has(value)?value:bySlug.get(value)||aliases.get(value);
   function once(key,load){
     if(!pending.has(key)){
@@ -63,6 +98,7 @@ export function createLibraryLoader(catalog,{fetch:fetcher=globalThis.fetch.bind
     return fetchPublicJSON(new URL(descriptor.url,baseURL),{fetch:fetcher,cache:'force-cache'});
   }
   function ensureWork(value){
+    if (comparisonWorks.has(value)) return Promise.resolve(comparisonWorks.get(value));
     const id=resolveId(value);
     if(!id)return Promise.reject(Error('This book is not in the public collection.'));
     return once('work:'+id,async()=>{
@@ -94,10 +130,17 @@ export function createLibraryLoader(catalog,{fetch:fetcher=globalThis.fetch.bind
   async function ownerFor(id){
     if(ownerHeaders.has(id))return ownerHeaders.get(id);
     referenceOwners ||= await once('references',()=>chunk(assets.reference_owners));
-    return Object.hasOwn(referenceOwners,id)?referenceOwners[id]:null;
+    if (Object.hasOwn(referenceOwners,id)) return referenceOwners[id];
+    const code = /^(?:CH|CL|MC|WB|RAW)_([A-Z0-9]+)(?:_|:|$)/.exec(id)?.[1];
+    if (code && bySlug.has('kant')) {
+      const models = await comparisonIndex();
+      const row = models.readings.find(entry => entry.slug === 'kant-model-' + code.toLowerCase());
+      if (row) return (await comparisonWork(row)).id;
+    }
+    return null;
   }
   async function ensureReference(id){const owner=await ownerFor(id);if(!owner)throw Error('This saved reference is no longer in the public collection.');return owner===data.lateral.id?ensureLateral():ensureWork(owner);}
-  return {data,ensureBookMap,bookMap:id=>maps.get(id),ensureWork,ensureWorks,ensureLateral,ensureAll,ownerFor,ensureReference,isWorkLoaded:value=>loaded.has(resolveId(value))};
+  return {data,comparisonWorks,modelReadings,ensureModelBook,ensureBookMap,bookMap:id=>maps.get(id),ensureWork,ensureWorks,ensureLateral,ensureAll,ownerFor,ensureReference,isWorkLoaded:value=>loaded.has(resolveId(value))};
 }
 
 let sharedLibrary;

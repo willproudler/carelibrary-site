@@ -34,11 +34,11 @@ BOOT_SCRIPT = r"""(() => {
   canRestart=false;
   location.reload();
  }
- function fail(){
+ function fail(error){
   clearTimeout(timer);
   restartPending=false;
   root.dataset.careLibraryBoot='error';
-  message('CARE Library could not load. Check your connection and try again.');
+  message(error?.name==='CarePreviewUnavailable' ? error.message : 'CARE Library could not load. Check your connection and try again.');
  }
  function retryStartup(){
   fail();
@@ -124,6 +124,10 @@ def catalogue_fragment(books: list[dict], reading_pages: list[dict], *, heading=
     layer_names = {'CH':'Chapter', 'CL':'Cluster', 'MC':'Macro / metacluster', 'WB':'Whole-book', 'NUMO':'NUMO'}
     for book in sorted(books, key=lambda entry:(entry['title'].casefold(),entry['author'].casefold(),entry['work_id'])):
         links = ['<a href="' + _href(book['url']) + '">Open book and source</a>']
+        if re.fullmatch(r'[a-z0-9][a-z0-9-]{0,95}', book.get('reader_slug', '')):
+            slug = book['reader_slug']
+            links.extend(['<a download href="/downloads/books/' + slug + '.care">Download .care book</a>',
+                          '<a href="/open-in-app/' + slug + '">Open in Mac app</a>'])
         if book.get('care_overview_url'):
             links.append('<a href="' + _href(book['care_overview_url']) + '">All saved CARE readings</a>')
         for layer, url in (book.get('care_layer_urls') or {}).items():
@@ -146,7 +150,7 @@ def catalogue_fragment(books: list[dict], reading_pages: list[dict], *, heading=
             f'<h{level} id="care-published-catalogue-title">' + escape(heading) + f'</h{level}>'
             '<p>Open a book’s original source or its saved CARE analysis. Whole-book summaries, chapter, cluster and macro readings have direct HTML and plain-text links; Markdown and structured CARE packets retain the full reading record. The interactive panes remain available.</p>'
             '<ul class="care-catalogue-grid">' + ''.join(cards) + '</ul>'
-            '<p><a href="/research-index.json">Machine-readable research index</a> · <a href="/llms.txt">Reading and citation guide</a> · <a href="/numogram/">NUMO reference</a></p></section>' + END)
+            '<p><a href="/downloads/mac/">Download CARE Library for Mac</a> · <a href="/research-index.json">Machine-readable research index</a> · <a href="/llms.txt">Reading and citation guide</a> · <a href="/numogram/">NUMO reference</a></p></section>' + END)
 
 
 def strip_catalogue(document: str) -> str:

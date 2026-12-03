@@ -214,6 +214,28 @@ function installToolbarFind(runtime, toolbarVisible) {
   }
 }
 
+// While the full query is in flight, only show books that match the current
+// input. Each row already carries its stable destination.
+function matchingBooks(books, query) {
+  const fold = value => String(value || "").normalize("NFKD").toLowerCase()
+    .replace(/\p{M}/gu,"").replace(/[^\p{L}\p{N}]+/gu," ").trim()
+  const needle = fold(query)
+  if (!needle || !books?.length) return []
+  const matches = []
+  for (const [id,title,author,year] of books) {
+    const name = fold(title), writer = fold(author)
+    if (name.includes(needle) || writer.includes(needle)) {
+      const rank = name === needle ? 0 : name.startsWith(needle) ? 1 : name.includes(needle) ? 2 : 3
+      matches.push({id,title,author,year,rank})
+    }
+  }
+  return matches.sort((a,b) => a.rank-b.rank || a.title.localeCompare(b.title) || a.id.localeCompare(b.id))
+    .slice(0,9).map(({id,title,author,year}) => ({
+      identity:"book:"+id, kind:"Book", work_id:id, title, page:"app_pages/library.py",
+      presentation:{badge:"Book",tone:"books",title,meta:[author,year].filter(Boolean).join(" · ")},
+    }))
+}
+
 function cardField(parent, name, value) {
   if (!value || (Array.isArray(value) && !value.length)) return
   const field = document.createElement("span")
@@ -387,16 +409,15 @@ function setup(parentElement, root, api, host) {
     const value=runtime.input.value
     if(value===runtime.lastEmittedQuery)return
     runtime.lastEmittedQuery=value;runtime.root.classList.add("searching")
-    runtime.showPending()
     runtime.api?.setStateValue("query",value)
   }
   runtime.scheduleQuery = () => {
     const length=runtime.normaliseQuery(runtime.input.value).length
-    const pause=length===0?70:runtime.data.aq_mode?330:length===1?350:170
+    const pause=length===0?70:runtime.data.aq_mode?330:length===1?220:100
     if(runtime.timer!==null)window.clearTimeout(runtime.timer)
     runtime.timer=window.setTimeout(runtime.emitQuery,pause)
   }
-  runtime.rows = () => Array.isArray(runtime.data?.results) ? runtime.data.results : []
+  runtime.visibleRows = []
   runtime.isSettled = () => runtime.normaliseQuery(runtime.input.value)===runtime.normaliseQuery(runtime.data?.query)
   runtime.syncIndexRefresh = () => {
     if(!runtime.open||runtime.find.active||!runtime.isSettled()||!runtime.data?.indexing){
@@ -443,7 +464,7 @@ function setup(parentElement, root, api, host) {
     runtime.syncIndexRefresh()
   }
   runtime.choose = index => {
-    const rows=runtime.rows();runtime.selectedIndex=Math.max(0,Math.min(rows.length-1,index))
+    const rows=runtime.visibleRows;runtime.selectedIndex=Math.max(0,Math.min(rows.length-1,index))
     runtime.results.querySelectorAll(".csp-result").forEach((row,rowIndex)=>{
       const selected=rowIndex===runtime.selectedIndex
       row.classList.toggle("selected",selected);row.setAttribute("aria-selected",String(selected))
@@ -452,9 +473,15 @@ function setup(parentElement, root, api, host) {
     if(active){runtime.input.setAttribute("aria-activedescendant",active.id);active.scrollIntoView({block:"nearest"})}else runtime.input.removeAttribute("aria-activedescendant")
   }
   runtime.activate = index => {
-    if(!runtime.isSettled())return
-    const item=runtime.rows()[index];if(!item)return
-    runtime.setOpen(false);runtime.api?.setTriggerValue("selection",item)
+    if(runtime.displayedQuery!==runtime.normaliseQuery(runtime.input.value))return
+    const item=runtime.visibleRows[index];if(!item)return
+    runtime.setOpen(false)
+    if(runtime.data.main_reading && item.kind==="Book" && item.work_id){
+      // Replace the in-flight query with the destination in one state update.
+      // This also survives a Run Room refresh while the book is opening.
+      const nonce=globalThis.crypto?.randomUUID?.() || [Date.now(),Math.random()].join("-");
+      runtime.api?.setStateValue("query",{open_book:item.work_id,nonce})
+    }else runtime.api?.setTriggerValue("selection",item)
   }
   runtime.openFull = () => {
     const query=runtime.normaliseQuery(runtime.input.value)
@@ -462,7 +489,6 @@ function setup(parentElement, root, api, host) {
   }
   runtime.showPending = () => {
     const strong=runtime.empty.querySelector("strong"),note=runtime.empty.querySelector(".csp-empty-note")
-    runtime.results.replaceChildren()
     runtime.correction.hidden=true;runtime.empty.hidden=false;runtime.examples.hidden=true
     runtime.input.setAttribute("aria-expanded","false");runtime.input.removeAttribute("aria-activedescendant")
     strong.textContent="Searching…"
@@ -476,7 +502,7 @@ function setup(parentElement, root, api, host) {
     runtime.input.placeholder=aq?"NUMO or AQ search":"Title, author, phrase or axiom ID"
     runtime.input.setAttribute("aria-label",aq?"Search AQ":"Search CARE books, passages, axioms, NUMO and AQ")
     const query=String(runtime.data?.query||"")
-    if(!runtime.open&&runtime.input.value!==query)runtime.input.value=query
+    if(!runtime.open){runtime.input.value=query;return}
     const settled=runtime.isSettled()
     runtime.root.classList.toggle("searching",runtime.open&&!settled)
     if(!settled&&runtime.open&&runtime.timer===null)runtime.scheduleQuery()
@@ -487,12 +513,19 @@ function setup(parentElement, root, api, host) {
     if(runtime.data?.indexing)notes.push("Preparing the full text index…")
     runtime.correction.hidden=!notes.length
     runtime.correction.textContent=notes.join("  ·  ")
-    const previous=runtime.results.querySelector(`[data-index="${runtime.selectedIndex}"]`)?.dataset.identity
+    const inputQuery=runtime.normaliseQuery(runtime.input.value)
+    const previous=runtime.displayedQuery===inputQuery && runtime.results.querySelector(`[data-index="${runtime.selectedIndex}"]`)?.dataset.identity
     runtime.results.replaceChildren()
-    const rows=runtime.rows()
+    const rows=settled ? (runtime.data.results||[]) : matchingBooks(runtime.data.books,inputQuery)
+    runtime.visibleRows=rows
+    runtime.displayedQuery=inputQuery
     rows.forEach((item,index)=>{
       const button=document.createElement("button");button.type="button";button.className="csp-result";button.role="option";button.tabIndex=-1;button.dataset.index=String(index);button.id=`care-spotlight-result-${index}`
       button.dataset.identity=item.identity
+      if(runtime.data.main_reading && item.work_id && (item.kind==="Book" || ["RAW","CH","CL","MC","WB"].includes(item.layer))){
+        button.dataset.openWork=item.work_id
+        button.dataset.readingTitle=item.work_title||item.title
+      }
       const card=item.presentation
       const content=document.createElement("span");content.className="care-search-card";content.dataset.tone=card.tone
       const head=document.createElement("span");head.className="care-search-card-head"
@@ -502,7 +535,7 @@ function setup(parentElement, root, api, host) {
       cardField(content,"snippet",card.snippet);cardField(content,"ref",card.reference)
       button.append(content);runtime.results.append(button)
     })
-    const hasQuery=Boolean(query.trim());runtime.empty.hidden=hasQuery&&rows.length>0
+    const hasQuery=Boolean(inputQuery);runtime.empty.hidden=hasQuery&&rows.length>0
     runtime.examples.hidden=hasQuery||aq
     runtime.input.setAttribute("aria-expanded",String(Boolean(rows.length)))
     const strong=runtime.empty.querySelector("strong"),note=runtime.empty.querySelector(".csp-empty-note")
@@ -515,7 +548,13 @@ function setup(parentElement, root, api, host) {
       strong.textContent=hasQuery?"No AQ address":"AQ Search"
       note.textContent=hasQuery?"Enter an AQ number, word, or sentence.":"Find demons, net-spans, tarot and skills, or enter an AQ number or phrase."
     }
-    if(runtime.open&&!settled)runtime.showPending()
+    if(!settled){
+      runtime.correction.hidden=true
+      if(hasQuery&&!rows.length)runtime.showPending()
+    }else if(runtime.data.indexing&&!rows.length&&!error){
+      strong.textContent="Searching the full text…"
+      note.textContent=runtime.toolbar?strong.textContent:""
+    }
     const previousIndex=previous?rows.findIndex(item=>item.identity===previous):-1
     runtime.choose(previousIndex>=0?previousIndex:runtime.selectedIndex)
     runtime.syncIndexRefresh()
@@ -525,10 +564,8 @@ function setup(parentElement, root, api, host) {
     if(runtime.find.active){runtime.find.query();return}
     runtime.selectedIndex=0
     if(runtime.persist)try{window.sessionStorage.setItem("care-spotlight-draft-v1",runtime.input.value)}catch(_){}
-    if(runtime.normaliseQuery(runtime.input.value)===runtime.normaliseQuery(runtime.data?.query)){
-      runtime.clearSearchTimers();runtime.root.classList.remove("searching");runtime.render();return
-    }
-    runtime.root.classList.add("searching");runtime.showPending();runtime.scheduleQuery();runtime.syncIndexRefresh()
+    runtime.clearSearchTimers()
+    runtime.render()
   }
   runtime.onResultsClick = event => {const button=event.target.closest("[data-index]");if(button)runtime.activate(Number(button.dataset.index))}
   runtime.onOverlayClick = event => {if(event.target===runtime.overlay)runtime.setOpen(false)}
@@ -577,9 +614,9 @@ function setup(parentElement, root, api, host) {
     if(key==="enter"){
       event.preventDefault()
       const pending=runtime.normaliseQuery(runtime.input.value)!==runtime.normaliseQuery(runtime.data?.query)
-      if(runtime.toolbar&&((!pending&&!runtime.rows().length)||event.metaKey||event.ctrlKey)){runtime.openFull();return}
-      if(pending||!runtime.rows().length){runtime.emitQuery();return}
-      runtime.activate(runtime.selectedIndex)
+      if(runtime.toolbar&&((!pending&&!runtime.visibleRows.length)||event.metaKey||event.ctrlKey)){runtime.openFull();return}
+      if(!runtime.visibleRows.length){runtime.emitQuery();return}
+      runtime.results.querySelector(`[data-index="${runtime.selectedIndex}"]`)?.click()
     }
   }
   runtime.onFindKeydown = event => {

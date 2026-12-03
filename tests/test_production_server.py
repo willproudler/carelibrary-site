@@ -1156,6 +1156,12 @@ class ProductionServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current.headers.get("x-care-local-preview"), "1")
         self.assertNotIn("set-cookie", current.headers)
         account = current.json()["user"]["email"]
+        tomorrow = time.time() + 24 * 60 * 60
+        with patch("time.time", return_value=tomorrow):
+            resumed = await asyncio.gather(local.get("/api/session"), local.get("/api/session"))
+            for response in resumed:
+                self.assertEqual(response.json()["user"]["email"], account)
+                self.assertNotIn("set-cookie", response.headers)
         path = "/api/studio/drafts"
         value = {"account": account, "title": "Local preview", "body": "Test preview draft"}
         same_origin = {"Origin": local_origin, "Sec-Fetch-Site": "same-origin"}

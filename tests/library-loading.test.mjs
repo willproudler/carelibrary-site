@@ -116,3 +116,17 @@ test('native mounting retains the crawler catalogue in the live document',()=>{
  assert.match(app,/host\.replaceChildren\(\.\.\.host\.querySelectorAll\(':scope > #care-published-catalogue'\)\)/);
  assert.match(app,/CARELibraryBoot\?\.openingRoute\?\.\(\);\s*await routeFromURL\(\);/);
 });
+
+test('a stopped local workspace gives the recovery action for the reviewed preview', async()=>{
+ const {fullAppOrigin}=await import('../native/full-app-entry.mjs');
+ const view=loading();
+ await assert.rejects(fullAppOrigin({local_preview:true},'http://127.0.0.1:8881',async url=>{
+  if(url.endsWith('.json'))return Response.json({port:8887,revision:'a'.repeat(64)});
+  throw new TypeError('Connection refused');
+ }),error=>{
+  view.window.CARELibraryBoot.fail(error);
+  return error.name==='CarePreviewUnavailable';
+ });
+ assert.match(view.status.textContent,/Open web preview/);
+ assert.equal(view.actions.hidden,false);
+});

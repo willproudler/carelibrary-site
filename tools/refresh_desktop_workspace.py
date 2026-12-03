@@ -41,9 +41,17 @@ def refresh(workspace: Path) -> None:
             shutil.copytree(parts, data / parts.name)
         subprocess.run(["node", str(SITE / "tools/materialize-public-library.mjs"), directory], check=True)
         library = json.loads((data / "library.json").read_bytes())
-        _write_reading_views(SITE, library, db_path=workspace / "care_library/care.db")
+        database = workspace / "care_library/care.db"
+        _write_reading_views(SITE, library, db_path=database)
+        from care_platform import published_kant_compare
+        kant = next(work for work in library["works"] if work["id"] == published_kant_compare.WORK)
+        published_kant_compare.export(SITE, kant, database)
 
     link_published_facsimiles()
+    refresh_components(workspace)
+
+
+def refresh_components(workspace: Path) -> None:
     for name in ("export_native_reader", "export_native_writing_editor", "export_native_draft_reader",
                  "export_native_studio_picker", "export_native_spotlight", "export_reader_material",
                  "export_desktop_rooms", "export_desktop_chrome"):

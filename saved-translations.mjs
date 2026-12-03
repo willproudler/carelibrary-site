@@ -1,5 +1,6 @@
 /* Read-only selection of translations already included in the public release.
  * This module never generates text, fetches records, or changes reference IDs. */
+import japaneseBookTitles from './native/catalogue-titles-ja.mjs?v=ffb180214952bca9';
 const array = value => Array.isArray(value) ? value : [];
 export const ORIGINAL = 'original';
 const names = {en:'English',fr:'French',de:'German'};
@@ -12,7 +13,7 @@ export function savedVariants(unit) {
   return array(unit?.translations).filter(row=>row?.id && row.language_code && (Array.isArray(row.sections) || Array.isArray(row.paragraphs)));
 }
 export function readingLanguage(work, state = {}) {
-  const chosen = state.readingLanguages?.[work?.id];
+  const chosen = state.readingLanguages?.[work?.id] ?? state.readingLanguage;
   if(chosen !== undefined)return chosen;
   return panes(work).some(unit=>savedVariants(unit).some(row=>row.language_code === 'en')) ? 'en' : ORIGINAL;
 }
@@ -24,7 +25,7 @@ export function selectedVariant(unit, work, state = {}) {
 }
 export function originalLabels(unit, work, state = {}) {
   const explicit = state.paneVersions?.[unit?.id];
-  return explicit === ORIGINAL || explicit === undefined && state.readingLanguages?.[work?.id] === ORIGINAL;
+  return explicit === ORIGINAL || explicit === undefined && (state.readingLanguages?.[work?.id] ?? state.readingLanguage) === ORIGINAL;
 }
 // Clean OCR spacing only when the original identifies this as a theorem.
 // The recorded numeral and saved translation remain unchanged.
@@ -174,6 +175,14 @@ export function paneTitle(unit, work, state = {}) {
   return paneReadingTitle(unit,work,state).title;
 }
 export function bookTitle(work, state = {}) {
+  const localized=work.book_titles?.[editorialLanguage(work,state)];
+  if(localized)return localized;
+  const locale = state.readingLanguages?.[work.id] || state.readingLanguage || state.interfaceLanguage;
+  if(locale === 'ja' && Object.hasOwn(japaneseBookTitles,work.title)){
+    const author = String(work.author || '').toLowerCase();
+    if((work.title !== 'Ethics' || author.includes('spinoza')) && (work.title !== 'Physica' || author.includes('aristot')))
+      return japaneseBookTitles[work.title];
+  }
   if(readingLanguage(work,state) === ORIGINAL)return work.original_title || work.title;
   // Some catalogue titles deliberately retain the original name. A saved
   // whole-book translation supplies its English reading label without renaming it.
@@ -183,6 +192,22 @@ export function bookTitle(work, state = {}) {
     if(variant?.title)return variant.title;
   }
   return work.title;
+}
+
+// The interface may localize labels while a pane still displays its original text.
+// An explicit reading or pane selection takes precedence over that preference.
+export function editorialLanguage(work,state={},pane){
+  if(!work?.editorial_titles && !work?.book_titles)return '';
+  if(pane && Object.hasOwn(state.paneVersions||{},pane.id))
+    return selectedVariant(pane,work,state)?.language_code || ORIGINAL;
+  return state.readingLanguages?.[work?.id] || state.readingLanguage || state.interfaceLanguage || readingLanguage(work,state);
+}
+
+export function editorialSourceTitle(source,work,state,pane=source){
+  const catalogue=work?.editorial_titles, entry=catalogue?.sources?.[source?.id];
+  if(!entry || entry.sha256!==source.sha256 || entry.title!==(source.original_title||source.title))return '';
+  const row=catalogue.languages[editorialLanguage(work,state,pane)];
+  return row?.topics[entry.topic] ? row.topics[entry.topic]+' · '+entry.reference : '';
 }
 export function paneIdentity(unit, work, state = {}) {
   const variant = selectedVariant(unit,work,state), identity = {...unit.identity,...variant?.identity};
@@ -219,6 +244,7 @@ export function paneLanguages(unit, work, state = {}) {
   const source = unit.layer === 'SOURCE' || Array.isArray(unit.paragraphs);
   const translatedMessage = source ? selected?.rendition_type === 'supplied' ? 'Supplied source translation. Recorded references still lead to the original source passages.' : 'Saved machine translation of the source text. The original remains available.' : 'Saved machine translation of CARE analysis. References lead to the original source passages.';
   return {unit_id:unit.id,work_id:work?.id || '',title:paneTitle(unit,work,state),
+    fallback_to_original:!selected && ![ORIGINAL,original.code].includes(readingLanguage(work,state)),
     selected_id:selected?.id || ORIGINAL,language_code:selected?.language_code || original.code,
     language_name:selected?.language_name || original.name,is_translation:Boolean(selected),rendition_type:selected?.rendition_type || (selected?'machine':'original'),
     options:[{id:ORIGINAL,language_code:original.code,label:`${original.name} · original`,available:true},
@@ -231,7 +257,8 @@ export function bookLanguages(work, state = {}) {
   for(const variant of all.flatMap(savedVariants))languages.set(variant.language_code,variant.language_name || names[variant.language_code] || variant.language_code);
   const selected = readingLanguage(work,state), selectedCount = all.filter(unit=>selectedVariant(unit,work,state)).length;
   const counts = [...languages].map(([code,name])=>({code,name,count:all.filter(unit=>savedVariants(unit).some(row=>row.language_code===code)).length}));
-  const hasOverrides = all.some(unit=>Object.hasOwn(state.paneVersions || {},unit.id));
+  const hasOverrides = all.some(unit=>Object.hasOwn(state.paneVersions || {},unit.id) &&
+    (state.paneVersions[unit.id]===ORIGINAL ? selected!==ORIGINAL : selectedVariant(unit,work,state)?.language_code!==selected));
   const summary = selectedCount ? `${selectedCount} of ${all.length} reading panes use saved translations. Other panes use their original text.` : counts.length ? `Saved translations are available for ${Math.max(...counts.map(row=>row.count))} of ${all.length} reading panes.` : '';
   return {work_id:work.id,title:work.title,selected:hasOverrides?'mixed':selected,original,
     options:[{code:ORIGINAL,label:'Original texts'},...counts.map(row=>({code:row.code,label:`${row.name} · ${row.count}/${all.length} panes saved`}))],

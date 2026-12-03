@@ -9,7 +9,7 @@ import re
 NAVIGATION = "care_platform/studio_navigation.py"
 SHELL = ".app-header.beta-workbench"
 PRIMARY = ':is([data-page="library"],[data-page="preparation"])'
-SECONDARY = ":is(.workbench-tools > button, .workbench-settings summary)"
+SECONDARY = ":is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)"
 CONTROLS = f":is({PRIMARY},.workbench-rooms summary,{SECONDARY})"
 ICONS = ("upload_file", "downloading", "forum", "scatter_plot", "storefront")
 ICON_START = "  <!-- Shared desktop toolbar symbols -->\n"
@@ -127,18 +127,13 @@ def export_css(workspace):
     studio_brand = declarations(desktop_shell, ".care-studio-brand")
     brand_font = next(part for part in studio_brand.split(";") if part.startswith("font:"))
     brand_font = brand_font.replace("var(--st-font,ui-sans-serif,system-ui,sans-serif)", "var(--care-web-sans)")
-    brand_gap = next(part for part in studio_brand.split(";") if part.startswith("gap:"))
+    brand_gap = next(part for part in declarations(desktop_shell, ".care-studio-brand-art").split(";") if part.startswith("gap:"))
     brand_opacity = next(
         part for part in declarations(desktop_shell, ".care-studio-brand img").split(";") if part.startswith("opacity:")
     )
-    native_brand = declarations(
-        desktop_shell, ":root:has(#care-native-window-inset) __STUDIO_SHELL__ .care-studio-brand",
-    )
-    brand_inset = re.search(r"padding-inline-start:[^;]+", native_brand)[0]
-    secondary_icon_size = re.search(
-        r"font-size:([^; ]+)",
-        declarations(desktop_shell, '__STUDIO_SHELL__ __STUDIO_SECONDARY_CONTROLS__ [data-testid="stIconMaterial"]'),
-    )[1]
+    toolbar_icon_size = re.search(r"font-size:([^; ]+)", declarations(
+        desktop_shell, '.st-key-care_study_home button [data-testid="stIconMaterial"]'
+    ))[1]
     shell_library = re.search(r"--care-library-active:([^;]+);\s*--care-library-border:([^;]+);", desktop_shell)
     library_active, library_border = shell_library.groups()
     saved_icon = declarations(
@@ -154,6 +149,13 @@ def export_css(workspace):
         line.strip() for line in search.splitlines()
         if line.strip().startswith(("gap:", "min-height:", "background:", "text-align:"))
     )
+    search_width = re.search(r"(?:^|;)\s*width:(min\([^;]+)", declarations(
+        desktop_shell, "__STUDIO_SHELL__ .st-key-care_study_home button"
+    ))[1].replace("!important", "").strip()
+    brand_width = re.search(r"--care-brand-button-width:([^;]+)", declarations(
+        desktop_shell, "__STUDIO_SHELL__ .st-key-care_study_brand"
+    ))[1]
+    brand_image = declarations(desktop_shell, "__STUDIO_SHELL__ .care-studio-brand img")
     primary = declarations(
         desktop_shell, '__STUDIO_SHELL__ .st-key-care_study_primary button:not([kind="primary"],:active)',
     )
@@ -171,17 +173,6 @@ def export_css(workspace):
 {SHELL} .brand {{ {brand_font}; {brand_gap}; }}
 {SHELL} .brand .brand-name {{ {wordmark} }}
 {SHELL} .brand .brand-mark {{ {brand_opacity}; }}
-@media (min-width: 1151px) and (pointer: fine) {{
-  :root:not([data-library-companion]) {SHELL} {{ {brand_inset}; }}
-  :root:not([data-library-companion]) {SHELL} .brand .brand-mark {{
-    scale: .96;
-    transform-origin: left center;
-  }}
-  {SHELL} {SECONDARY} > svg[data-material-symbol] {{
-    width: {secondary_icon_size};
-    height: {secondary_icon_size};
-  }}
-}}
 {SHELL} .workbench-tools {{
   {services};
 }}
@@ -261,6 +252,42 @@ html[data-care-toolbar-labels="true"] {SHELL} .workbench-switch {{
         + history + "\n" + switch + "\n" + chrome.strip() + "\n"
         + material
         + export_workspace_strip(workspace)
+        + f"""
+@media (min-width: 641px) and (pointer: fine) {{
+  {SHELL} {{ --care-brand-button-width: {brand_width}; }}
+  body.care-library-shell {SHELL} .workbench-library-menu > .brand {{
+    position: relative; isolation: isolate; padding: 0; height: var(--care-command-hit);
+    border: 0; background: transparent; box-shadow: none;
+  }}
+  {SHELL} .brand .brand-mark {{
+    {brand_image}
+    box-sizing: content-box; border: 0; background: transparent; scale: 1;
+  }}
+  {SHELL} .brand::before {{
+    content: ''; position: absolute; z-index: -1; inset-inline-start: 0; inset-block-start: 0;
+    box-sizing: border-box; width: var(--care-brand-button-width); height: var(--care-command-hit);
+    border: 1px solid var(--care-command-edge); border-radius: 9px; background: var(--care-command-fill);
+  }}
+  {SHELL} .brand:is(:hover,:focus-visible)::before,
+  {SHELL} .workbench-library-menu[open] .brand::before {{ border-color: #b4c4d268; background: #ffffff12; }}
+  {SHELL} .brand :is(small,.workbench-brand-chevron) {{ display: none; }}
+  {SHELL} .workbench-search {{ width: {search_width}; }}
+  {SHELL} > nav > {PRIMARY} {{
+    box-sizing: border-box; padding: 0; width: var(--care-command-hit); min-width: var(--care-command-hit);
+  }}
+  html[data-care-toolbar-labels="true"] {SHELL} > nav > {PRIMARY} {{ width: auto; padding-inline: .55rem; }}
+  {SHELL} > nav > {PRIMARY} svg, {SHELL} {SECONDARY} > svg[data-material-symbol], {SHELL} .workbench-search svg {{
+    flex: none; width: {toolbar_icon_size}; height: {toolbar_icon_size};
+  }}
+  {SHELL} #workbench-search-title {{ font-size: .875rem; font-weight: 400; color: #aab4b9; }}
+  {SHELL} #workbench-search-title[data-reading-title] {{font-size: .74rem; font-weight: 600; color: #d9e1df;}}
+  {SHELL} .workbench-tools > a {{ display: inline-grid; place-items: center; padding: 0; }}
+  body.care-library-shell:not([data-workbench-view="numogram"]) {SHELL} .workbench-tools [data-page="run-room"] svg {{ color: #c7a276; }}
+}}
+@media (min-width: 641px) and (max-width: 1060px) and (pointer: fine) {{
+  {SHELL} .brand-name, {SHELL} .workbench-search kbd {{ display: none; }}
+}}
+"""
     )
 
 

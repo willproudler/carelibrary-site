@@ -85,7 +85,7 @@ export function createPublicAssetPlan(data,{coverVariants={}}={}) {
     assets.lateral={...addFile('lateral',lateral),dependencies:[...dependencies]};
   }
   assets.reference_owners=addFile('references',owners);
-  const catalog={...data,works:data.works.map(work=>({...work,sources:rows(work.sources).map(paneHeader),units:rows(work.units).map(paneHeader)})),
+  const catalog={...data,works:data.works.map(({editorial_titles,...work})=>({...work,sources:rows(work.sources).map(paneHeader),units:rows(work.units).map(paneHeader)})),
     ...(lateral?{lateral:paneHeader(lateral)}:{}),public_assets:assets};
   return {catalog,files};
 }
@@ -125,16 +125,41 @@ async function buildSearchProjection(root,data,revision) {
 export async function buildPublicAssets(root=fileURLToPath(new URL('..',import.meta.url))) {
   await materializePublicLibrary(root);
   const data=JSON.parse(await readFile(resolve(root,'data/library.json'),'utf8'));
+  const timaeus=data.works.find(work=>work.id==='WORK_STORE_PERSEUS_GREEK_TLG0059_TLG031_PERSEUS_GRC2');
+  if(timaeus){
+    const titles=JSON.parse(await readFile(new URL('../data/timaeus_titles.json',import.meta.url),'utf8'));
+    if(titles.work_id===timaeus.id){
+      timaeus.editorial_titles=titles;
+      timaeus.book_titles=Object.fromEntries(Object.entries(titles.languages).map(([code,row])=>[code,row.book_title]));
+    }
+  }
+  // The completed beta corpus is delivered alongside the reviewed book export.
+  let betaCorpus;
+  try { betaCorpus = JSON.parse(await readFile(resolve(root,'data/beta-corpus.json'),'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (betaCorpus) {
+    if (betaCorpus.field !== 'corpus' || betaCorpus.entity_id !== 'CB_PUBLISHED_BETA_LIBRARY')
+      throw Error('Invalid beta corpus catalogue entry.');
+    data.fields = [...(data.fields || []).filter(field => field.id !== betaCorpus.id), betaCorpus];
+  }
   let coverManifest;
   try{coverManifest=JSON.parse(await readFile(resolve(root,'data/cover-variants.json'),'utf8'));}
   catch(error){if(error.code!=='ENOENT')throw error;}
   const coverVariants=coverManifest?await validateCoverVariants(root,coverManifest):{};
   const {catalog,files}=createPublicAssetPlan(data,{coverVariants});
+  const kant = catalog.works.find(work => work.slug === 'kant');
+  if (kant) {
+    const comparison = JSON.parse(await readFile(resolve(root,'data/kant-readings/index.json'),'utf8'));
+    if (comparison.edition !== kant.version_work_id) throw Error('The comparison belongs to another Kant edition.');
+    catalog.kant_compare = {url:'/library.html#view=compare&book=kant&readings=models',models:comparison.shelf_models};
+  }
   for (const field of (data.fields || []).filter(f => f.field === 'corpus' && f.bundle_url)) {
     if (!/^\.\/data\/fields\/[a-f0-9]+-[a-f0-9]+\.json$/.test(field.bundle_url)) throw Error('Invalid published corpus URL.');
     const bytes = await readFile(resolve(root,field.bundle_url));
     if (digest(bytes) !== field.bundle_sha256) throw Error('Published corpus checksum changed.');
     const map = projectCorpusMap(field,JSON.parse(bytes).bundle,data.works);
+    if (field === betaCorpus && map?.books.length !== data.works.length)
+      throw Error('The beta corpus must bind every released WholeBook edition.');
     if (!map) continue;
     const content = encode(map), hash = digest(content), url = './data/chunks/map-' + hash.slice(0,24) + '.json';
     files.set(url,content);

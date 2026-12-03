@@ -1,6 +1,6 @@
 export const LAYERS = ['SOURCE','CH','CL','MC','WB'];
 export const LABELS = {SOURCE:'Source',CH:'Chapter',CL:'Cluster',MC:'Metacluster',WB:'Whole book',XR:'Lateral'};
-export function indexLibrary(data) {
+export function indexLibrary(data, {partial = false} = {}) {
   const nodes = new Map(), units = new Map(), works = new Map(), outgoing = new Map();
   function registerUnit(u,w) {
     units.set(u.id,{...u,work:w}); nodes.set(u.id,{...u,work:w,unit:u,kind:'unit'});
@@ -17,6 +17,7 @@ export function indexLibrary(data) {
   }
   if(data.lateral?.id) registerUnit(data.lateral,null);
   for(const n of nodes.values()) for(const link of incoming(n)) {
+    if(partial && !nodes.has(link.id)) continue;
     if(!nodes.has(link.id)) throw new Error(`Missing public reference: ${link.id}`);
     if(!outgoing.has(link.id)) outgoing.set(link.id,[]);
     outgoing.get(link.id).push({id:n.id,type:link.type});

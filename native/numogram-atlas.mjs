@@ -1,7 +1,8 @@
-import mountInstrument, {arithmetic, css, html, instrumentAQInput, calculateInstrumentAQ} from './numogram-instrument.mjs?v=fb7b3ade35ece9b9';
+import mountInstrument, {arithmetic, css, html, instrumentAQInput, calculateInstrumentAQ} from './numogram-instrument.mjs?v=4cc8abbd9aed591a';
 import reference from './numogram-reference.mjs';
 
 const aqEndpoint = '/api/numo/aq';
+import savedWorld from './numogram-saved-world.mjs';
 
 export {instrumentAQInput, calculateInstrumentAQ};
 
@@ -21,6 +22,7 @@ export default function mountNumogramAtlas(host, {openSource, focusHeaderAQ, com
     ...arithmetic,
     ...referenceWorld,
     demons,
+    ...(savedWorld || {}), shared_reference:!!savedWorld,
     arithmetic_only: false,
     zones: arithmetic.zones.map(zone=>({
       ...zone, demon_ids: demons.filter(demon=>demon.poles.includes(zone.id)).map(demon=>demon.id),
@@ -29,6 +31,14 @@ export default function mountNumogramAtlas(host, {openSource, focusHeaderAQ, com
 
   let acceptAQ, openAQ, openReference, openTools, pending;
   async function receiveAction(_key, {kind, total, id, match_kind = 'all', sort = 'variety', offset = 0}) {
+    if (kind === 'open_work') {
+      const book = publishedBooks.get(id);
+      if (book) openSource?.('/library.html#book='+encodeURIComponent(book.slug));
+      else if (world.runs?.some(run => run.work_id === id)) {
+        openReference?.({kind:'readings',id});
+      }
+      return;
+    }
     if (kind === 'instrument_aq_source') {
       const href = world.instrument_aq_match?.record?.source_href;
       if (href && world.instrument_aq_match?.id === id && world.instrument_aq_match.total === total) {

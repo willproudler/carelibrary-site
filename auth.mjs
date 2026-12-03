@@ -16,7 +16,8 @@ function safeDestination(value, paths, fragment) {
     const reserved=new Set(['api','assets','books','data','fonts','native','numogram','tools','tests','login','logout','register','settings','admin','account','health','static']);
     const compactBook=cleanPath.length<=500&&!reserved.has(rootName)&&/^\/[a-z0-9]{2,224}(?:\/(?:[\p{L}\p{N}][\p{L}\p{N}-]*\/)?)?$/u.test(cleanPath);
     const readingPage=cleanPath.length<=500&&!reserved.has(rootName)&&/^\/[a-z0-9]{2,224}\/readings\/(?:(?:ch|cl|mc|wb)\/[\p{L}\p{N}][\p{L}\p{N}-]*\/)?$/u.test(cleanPath);
-    if (url.origin !== 'https://care.invalid' || (!paths.includes(url.pathname) && !searchPage && !compactBook && !readingPage) || url.username || url.password) return '/library.html';
+    const bookDownload = /^\/downloads\/books\/[a-z0-9][a-z0-9-]{0,95}\.care$/.test(url.pathname);
+    if (url.origin !== 'https://care.invalid' || (!paths.includes(url.pathname) && !searchPage && !compactBook && !readingPage && !bookDownload && !/^\/open-in-app\/[a-z0-9][a-z0-9-]{0,95}$/.test(url.pathname)) || url.username || url.password) return '/library.html';
     return url.pathname + url.search + (fragment || url.hash);
   } catch { return '/library.html'; }
 }

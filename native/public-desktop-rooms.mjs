@@ -1,5 +1,6 @@
 import {savedVariants, ORIGINAL} from '../saved-translations.mjs';
 import {ancestors} from '../library-core.mjs';
+import {createPublicReaderAdapter} from '../public-reader-adapter.mjs';
 
 const layers = ['WB', 'MC', 'CL', 'CH'];
 const original = work => ({readingLanguages: {[work.id]: ORIGINAL}});
@@ -50,12 +51,16 @@ export function lineageGraph(work) {
   return {book: {id: work.id, title: work.title, author: work.author, year: work.year}, nodes, edges: []};
 }
 
-export function translatedSheets(work) {
+function orderedSheets(work, include) {
   const depth = row => Number(row.id.match(/_L(\d+)_/)?.[1] || 1);
   return layers.flatMap(layer => {
-    const sheets = work.units.filter(unit => unit.layer === layer && savedVariants(unit).length);
+    const sheets = work.units.filter(unit => unit.layer === layer && include(unit));
     return layer === 'MC' ? sheets.sort((a,b) => depth(b) - depth(a)) : sheets;
   });
+}
+
+export function translatedSheets(work) {
+  return orderedSheets(work, unit => savedVariants(unit).length);
 }
 
 function relatedSource(work, sheet) {
@@ -126,7 +131,10 @@ async function mountLineage(host, work, adapter, go, initial) {
 }
 
 async function mountCompare(host, work, adapter, go, initial, options) {
-  const sheets = translatedSheets(work);
+  const models = options.modelReadings;
+  const sheets = models ? orderedSheets(work, unit => models.readings[0].positions[unit.id]) : translatedSheets(work);
+  const active = new Set(models?.shelf_models.map(row => row.id));
+  const modelById = new Map(models?.readings.map(row => [row.id, row]));
   const [{default: mount}, {stage, root}, viewer] = await Promise.all([
     import('./study-desk.mjs'), surface(host, './study-desk.css', doc => {
       const desk = element(doc, 'section');
@@ -139,8 +147,32 @@ async function mountCompare(host, work, adapter, go, initial, options) {
   if (!sheets.length) {
     return {stage: element(doc, 'p', 'This book has one published reading. Choose a book with a saved translation to compare it side by side.'), start: () => {}};
   }
-  const sheetPicker = selector(doc, 'Reading', sheets.map(row => [row.id, `${row.layer} · ${row.title}`]), initial || sheets[0].id);
+  const sheetPicker = selector(doc, 'Reading', sheets.map(row => [row.id, `${row.layer} · ${row.title}`]), initial || models?.shelf_sheet || models?.opening || sheets[0].id);
   let sheet = sheets.find(row => row.id === sheetPicker.input.value) || sheets[0];
+  let modelAdapter = models ? createPublicReaderAdapter({works:await models.sheet(sheet.id)}, {partial:true}) : null;
+  let moveId = 0;
+  async function move(next) {
+    const request = ++moveId;
+    try {
+      const peers = models ? await models.sheet(next.id) : null;
+      if (request !== moveId) return;
+      if (peers) modelAdapter = createPublicReaderAdapter({works:peers}, {partial:true});
+      sheet = next;
+      sheetPicker.input.value = sheet.id;
+      rendition = savedVariants(sheet)[0]?.id;
+      if (sheet.layer !== 'WB') source = relatedSource(work, sheet) || source;
+      paint();
+    } catch (error) {
+      if (request === moveId) {
+        sheetPicker.input.value = sheet.id;
+        options.reportError(error.message);
+      }
+    }
+  }
+  async function completeAdapter(id) {
+    const node = modelAdapter?.index.nodes.get(id);
+    return node ? options.fullModel(node.work.slug) : adapter;
+  }
   let source = relatedSource(work, sheet) || work.sources[0];
   let rendition = savedVariants(sheet)[0]?.id;
   let finish, closeViewer;
@@ -156,70 +188,98 @@ async function mountCompare(host, work, adapter, go, initial, options) {
     const saved = options.saved(), favourites = new Set(saved.favourites);
     if (chapter) chapter.bookmarks = saved.bookmarks.filter(mark => mark.work_id === work.id && mark.care_unit_id === source.id);
     const axiomMarks = {};
-    const panes = [[ORIGINAL, variants.options.find(option => option.id === ORIGINAL)?.label || 'Original'],
-      [version.id, version.label]].map(([id, label]) => {
-      const projected = adapter.unit(sheet.id, {paneVersions: {[sheet.id]: id}});
-      const reading = id === ORIGINAL ? 'original' : 'translation';
-      axiomMarks['compare:' + reading] = Object.fromEntries(projected.sections.flatMap(section =>
-        section.items.map(item => [item.id,favourites.has(item.id)])));
-      return {reading, label, track, work_title: work.title, selected: sheet.id,
-        bookmarked: saved.bookmarks.some(mark => mark.work_id === work.id && mark.care_unit_id === sheet.id && !mark.passage_id),
-        sheet: {...projected, work_id: work.id, work_title: work.title, author: work.author, compare_scope: 'compare:' + reading},
-        versions: projected.sheet_versions, sealed: false};
+    const readings = models ? Array.from(active, reading => {
+      const row = modelById.get(reading);
+      const owner = row.file ? row.id : work.id;
+      const position = row.positions[sheet.id];
+      const positions = track.flatMap(stop => row.positions[stop.id] ? [{...stop, id:row.positions[stop.id][0]}] : []);
+      const [id, model] = position || [];
+      const appearance = row.models[model] || Object.values(row.models)[0];
+      return {reading:row.id, owner, id, track:positions, ...appearance, projected:id ? (row.file ? modelAdapter : adapter).unit(id) : null};
+    }) : [[ORIGINAL, variants.options.find(option => option.id === ORIGINAL)?.label || 'Original'],
+      [version.id, version.label]].map(([id, label]) => ({
+        reading:id === ORIGINAL ? 'original' : 'translation', label, owner:work.id, id:sheet.id, track,
+        projected:adapter.unit(sheet.id, {paneVersions:{[sheet.id]:id}}),
+      }));
+    const panes = readings.map(({reading, owner, id, projected, ...header}) => {
+      const scope = 'compare:' + reading;
+      axiomMarks[scope] = Object.fromEntries((projected?.sections || []).flatMap(section =>
+        section.items.map(item => [item.id, favourites.has(item.id)])));
+      return {...header, reading, selected:id, work_title:work.title,
+        bookmarked:saved.bookmarks.some(mark => mark.work_id === owner && mark.care_unit_id === id && !mark.passage_id),
+        sheet:projected && {...projected, work_id:owner, work_title:work.title, author:work.author, compare_scope:scope},
+        versions:projected?.sheet_versions, sealed:false};
+    });
+    const choices = (models?.readings || []).filter(row => !active.has(row.id)).map(row => {
+      const model = row.models[(row.positions[sheet.id] || row.positions[models.opening])[1]];
+      return {work_id:row.id, model_label:model.label, provider_mark_html:model.brand_html, available:true};
     });
     finish?.();
-    finish = mount({parentElement: root, data: {mode: 'compare', layer: sheet.layer, compare_panes: panes, compare_source: chapter, compare_axiom_bookmarks: axiomMarks},
-      setTriggerValue(kind, action) {
-        if (kind === 'seek') {
-          const next = sheets.find(row => row.id === action.sheet);
-          if (next) {
-            sheet = next;
-            sheetPicker.input.value = sheet.id;
-            rendition = savedVariants(sheet)[0]?.id;
-            if (sheet.layer !== 'WB') source = relatedSource(work, sheet) || source;
+    finish = mount({parentElement: root, data: {mode: 'compare', compare_version_choices:choices, layer: sheet.layer, compare_panes: panes, compare_source: chapter, compare_axiom_bookmarks: axiomMarks},
+      async setTriggerValue(kind, action) {
+        try {
+          if (kind === 'seek') {
+            const reading = models?.readings.find(row => row.id === action.reading);
+            const base = reading && Object.keys(reading.positions).find(id => reading.positions[id][0] === action.sheet);
+            const next = sheets.find(row => row.id === (base || action.sheet));
+            if (next) void move(next);
+          } else if (action.action === 'bookmark' || action.action === 'source_bookmark') {
+            const owner = await completeAdapter(action.sheet);
+            if (!owner) return;
+            options.mark('bookmark_action',{action:'toggle',work_id:owner.index.nodes.get(action.sheet)?.work?.id || work.id,care_unit_id:action.sheet,passage_id:action.passage,active:action.active});
             paint();
+          } else if (action.action === 'axiom_bookmark') {
+            const owner = await completeAdapter(action.id);
+            if (!owner) return;
+            options.mark('axiom_favourite_action',{work_id:owner.index.nodes.get(action.id)?.work?.id || work.id,care_item_id:action.id,active:action.active});
+            paint();
+          } else if (action.action === 'add_readings' && models) {
+            for (const id of action.builds || []) if (choices.some(row => row.work_id === id)) active.add(id);
+            paint();
+          } else if (action.action === 'close_reading') {
+            if (models && active.size > 2) {
+              active.delete(action.reading);
+              paint();
+            } else {
+              const remaining = readings.find(row => row.reading !== action.reading && row.id);
+              go('#' + new URLSearchParams({book:models?.readings.find(row => row.id === remaining?.owner)?.slug || adapter.workFor(remaining?.owner)?.slug || work.slug, unit:remaining?.id || sheet.id}));
+            }
+          } else if (action.action === 'source') {
+            source = work.sources.find(row => row.id === action.sheet) || source;
+            paint();
+          } else if (action.action === 'version' && action.reading === 'translation' && action.version !== ORIGINAL) {
+            rendition = action.version;
+            paint();
+          } else if (['route', 'return_to_reading', 'open_reading'].includes(action.action)) {
+            const target = modelAdapter?.index.nodes.get(action.id || action.sheet) || adapter.index.nodes.get(action.id || action.sheet);
+            const params = new URLSearchParams({book: target?.work?.slug || work.slug});
+            if (action.sheet && !action.id) params.set(work.sources.some(row => row.id === action.sheet) ? 'source' : 'unit', action.sheet);
+            if (action.id) params.set('ref', action.id);
+            go('#' + params);
           }
-        } else if (action.action === 'bookmark' || action.action === 'source_bookmark') {
-          options.mark('bookmark_action',{action:'toggle',work_id:work.id,care_unit_id:action.sheet,passage_id:action.passage,active:action.active});
-          paint();
-        } else if (action.action === 'axiom_bookmark') {
-          options.mark('axiom_favourite_action',{work_id:work.id,care_item_id:action.id,active:action.active});
-          paint();
-        } else if (action.action === 'close_reading') {
-          go('#' + new URLSearchParams({book:work.slug,unit:sheet.id}));
-        } else if (action.action === 'source') {
-          source = work.sources.find(row => row.id === action.sheet) || source;
-          paint();
-        } else if (action.action === 'version' && action.reading === 'translation' && action.version !== ORIGINAL) {
-          rendition = action.version;
-          paint();
-        } else if (['route', 'return_to_reading', 'open_reading'].includes(action.action)) {
-          const params = new URLSearchParams({book: work.slug});
-          if (action.sheet && !action.id) params.set(work.sources.some(row => row.id === action.sheet) ? 'source' : 'unit', action.sheet);
-          if (action.id) params.set('ref', action.id);
-          go('#' + params);
-        }
+        } catch (error) { options.reportError(error.message); }
       }});
   }
-  sheetPicker.input.onchange = () => {
-    sheet = sheets.find(row => row.id === sheetPicker.input.value) || sheets[0];
-    rendition = savedVariants(sheet)[0]?.id;
-    if (sheet.layer !== 'WB') source = relatedSource(work, sheet) || source;
-    paint();
-  };
-  function showAxiom(event) {
+  sheetPicker.input.onchange = () => void move(sheets.find(row => row.id === sheetPicker.input.value) || sheets[0]);
+  async function showAxiom(event) {
     const {id, scope, kind} = event.detail || {};
-    if (!scope?.startsWith('compare:') || adapter.index.nodes.get(id)?.work?.id !== work.id) return;
+    if (!scope?.startsWith('compare:')) return;
+    let viewerAdapter;
+    try { viewerAdapter = await completeAdapter(id); }
+    catch (error) { options.reportError(error.message); return; }
+    if (!viewerAdapter) return;
+    const owner = viewerAdapter.index.nodes.get(id)?.work?.id;
+    if (!owner || (owner !== work.id && !active.has(owner))) return;
     const state = scope === 'compare:translation' ? {paneVersions: {[sheet.id]: rendition}} : original(work);
-    const card = {...adapter.card(id, {state}), scope, favourite:options.saved().favourites.includes(id),
+    const card = {...viewerAdapter.card(id, {state}), scope, favourite:options.saved().favourites.includes(id),
       writing_available:Boolean(options.writeBeside)};
     closeViewer?.();
     closeViewer = viewer.mount({parentElement: viewer.root, data: {
       studio_mode: true, comparison: {}, references: [card], default_id: id, default_kind: kind, default_scope: scope,
       follow_default: true, ephemeral_workspace: true,
     }, setTriggerValue(kind,value) {
-      const node = adapter.index.nodes.get(value.id);
-      if (kind !== 'action' || node?.work?.id !== work.id) return;
+      const node = viewerAdapter.index.nodes.get(value.id);
+      if (kind !== 'action' || !node || (node.work?.id !== work.id && !active.has(node.work?.id))) return;
       if (value.type === 'favourite') {
         options.mark('axiom_favourite_action',{care_item_id:node.id,active:value.active});
         paint();
@@ -233,6 +293,7 @@ async function mountCompare(host, work, adapter, go, initial, options) {
     win.addEventListener('care-reference-select', showAxiom);
     paint();
     return () => {
+      ++moveId;
       win.removeEventListener('care-reference-select', showAxiom);
       finish?.();
       closeViewer?.();
@@ -292,7 +353,7 @@ export async function prepareDesktopRoom(host, view, options) {
   const result = await render(host, work, adapter, go, initial, options);
   if (result.controls) nav.append(result.controls);
   const notes = {compare: 'Compare the published reading and its saved translation.'};
-  if (notes[view]) nav.append(element(doc, 'p', notes[view]));
+  if (notes[view] && !options.modelReadings) nav.append(element(doc, 'p', notes[view]));
   result.stage.classList.add('desktop-room-stage');
   return {nav, ...result};
 }

@@ -79,7 +79,8 @@ test('the Library dropdown hands reading commands off to the real File and Go me
 test('Library Home and workspace commands live in the CARE Library dropdown, leaving the tab rail clear', () => {
   const html=readFileSync(new URL('../library.html',import.meta.url),'utf8');
   const menu=html.slice(html.indexOf('id="workbench-library-menu"'),html.indexOf('class="workbench-history"'));
-  assert.match(menu,/<details class="file-rooms" id="workbench-rooms">[\s\S]*?<summary>[^\n]*Rooms<\/summary>/);
+  assert.match(menu,/<div id="workbench-rooms" aria-label="Rooms">/);
+  assert.ok(menu.indexOf('data-care-room="library"') < menu.indexOf('data-workspace-file-action="library"'));
   assert.match(menu,/data-care-room="compare"/);
   assert.doesNotMatch(html,/<dialog id="workbench-rooms"/);
   assert.match(menu,/<summary[^>]*aria-label="CARE Library menu"/);

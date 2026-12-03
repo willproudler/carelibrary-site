@@ -1407,6 +1407,7 @@
 
 /* Four quiet workflow steps. All run actions belong to the engine. */
 .source-run-flow-card{position:fixed;inset:auto 24px 22px auto;box-sizing:border-box;max-width:calc(100vw - 32px);margin:0;padding:11px 14px;border:1px solid #37302c;border-radius:14px;background:#1a1512;color:#a7a09a;box-shadow:0 14px 34px #0006;font:400 11.5px/1 'Source Sans 3',-apple-system,system-ui,sans-serif;z-index:36;pointer-events:none;overflow:visible}
+.source-run-flow-card{visibility:var(--care-import-steps-visibility,inherit)}
 .source-run-flow-card[hidden]{display:none!important}.source-run-flow-card::backdrop{background:transparent;pointer-events:none}
 .source-run-flow-steps{display:flex;align-items:center;gap:8px;margin:0;padding:0;list-style:none}
 .source-run-flow-steps li{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;white-space:nowrap;color:#908984}
@@ -1440,17 +1441,15 @@
 .source-desk .desk-index.writing-binder .binder-draft-open::before{background:var(--accent);opacity:.5}
 .source-desk .desk-index.writing-binder .binder-draft.navigation-selected .binder-draft-open::before{opacity:1}
 .source-desk .desk-index-note:empty{display:none}
-.source-desk .source-run-summary-slot{flex:none;min-width:0}
-.source-desk .source-run-binder-summary{margin:.45rem .2rem .3rem;padding:.6rem .65rem;border:1px solid #a7824e29;border-radius:.45rem;background:linear-gradient(125deg,#cfaa6910,#cfaa6904);box-shadow:inset 0 1px #e0c5990b;color:var(--ink);overflow-wrap:anywhere}
-.source-desk .source-run-binder-summary strong{display:block;font:550 .72rem/1.45 var(--st-font,ui-sans-serif,system-ui);color:var(--ink)}
-.source-desk .source-run-binder-summary span{display:block;margin-top:.25rem;font:450 .6rem/1.6 var(--st-font,ui-sans-serif,system-ui);color:var(--muted)}
-.source-desk .source-run-binder-summary[hidden],.source-desk .source-run-summary-slot .desk-search[hidden]{display:none!important}
 .source-inclusion-marker{display:inline-grid;place-items:center;flex:none;width:.7rem;height:.7rem;margin:.24rem;color:#edbc8c;background:#a9713c20;border-radius:.2rem;font:650 .68rem/1 ui-sans-serif,system-ui}
 .source-desk .desk-index.writing-binder .binder-draft[data-run-state=pending]:not(.navigation-selected):not([data-source-current]){background:transparent;border-inline-color:transparent;border-bottom-color:transparent}
 .source-desk .desk-index.writing-binder .binder-draft[data-run-state=saved]:not(.navigation-selected){background:linear-gradient(90deg,#dcac6719,#dcac6707 85%,transparent);border-color:transparent;box-shadow:inset 2px 0 #d5a5684d}
 .source-desk .desk-index.writing-binder .binder-draft[data-run-state=current]:not(.navigation-selected){background:linear-gradient(90deg,#e5aa6327,#e5aa630b 85%,transparent);border-color:transparent;box-shadow:inset 2px 0 var(--accent)}
 .source-desk .desk-index.writing-binder .binder-draft[data-run-state]:not(.excluded) .binder-draft-open{color:var(--ink);opacity:1;font-weight:550}
 .source-desk .desk-index.writing-binder .binder-draft[data-run-state=current] .binder-draft-open{color:var(--accent-text,var(--accent))}
+.source-desk[data-run-workspace=true] .writing-binder .binder-draft[data-run-state=saved]:not([data-source-current],.navigation-selected,:hover,:focus-within){opacity:.74}
+.source-desk[data-run-workspace=true] .writing-binder .binder-draft-open[aria-current=true]{padding-inline-end:4.3rem;box-shadow:none}
+.source-desk[data-run-workspace=true] .writing-binder .binder-draft-open[aria-current=true]::after{inset-inline-end:1.2rem}
 @media(prefers-reduced-motion:reduce){.source-desk .desk-index.writing-binder .binder-item-actions{transition:none}}
 
 .source-desk .desk-index.writing-binder .source-binder-entry{

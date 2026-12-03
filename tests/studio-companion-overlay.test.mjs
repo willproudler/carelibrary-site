@@ -213,7 +213,7 @@ test('the actual native Library action preserves fullscreen, draft and scroll wh
     draft: {html: '<p>Unsent text.</p>', caret: 14, scrollTop: 800}};
   const before = structuredClone(runtime.draft);
   const setup = new Function('libraryBase', 'stageLibraryFrame', 'paintLibraryDockHeading', 'finishLibraryFrame',
-    'setWritingFullscreen', nativeFunction(source, 'updateLibraryDockVisibility') + '\n' + nativeFunction(source, 'paintLibraryDock') + '\nreturn paintLibraryDock;');
+    'setWritingFullscreen', nativeFunction(source, 'refreshWritingMarginOverlays') + '\n' + nativeFunction(source, 'updateLibraryDockVisibility') + '\n' + nativeFunction(source, 'paintLibraryDock') + '\nreturn paintLibraryDock;');
   const open = setup(() => new URL('https://care.example/library.html'), (_runtime, _dock, url) => actions.push(url), () => {}, () => {},
     () => {throw new Error('Opening a Library overlay must never leave writing view');});
   open(runtime, {request: 'local-open', route: {view: 'library'}, fragment: '#book=kant'});

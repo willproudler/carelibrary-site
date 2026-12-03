@@ -338,7 +338,8 @@ def _book_page(work: dict, slug: str, origin: str) -> str:
             f'<h1>{escape(work["title"])}</h1><p class="byline">by {escape(work["author"])}</p>'
             f'<p class="intro">{escape(short_description)}</p><div class="actions">'
             f'<a class="button primary" href="{escape(_reader_url(work), quote=True)}">Open this book in CARE</a>'
-            '<a class="button" href="/books/">Browse books</a></div>')
+            + ('<a class="button" href="/library.html#view=compare&amp;book=kant&amp;readings=models">Compare Kant across models</a>' if work.get("slug") == "kant" else '')
+            + '<a class="button" href="/books/">Browse books</a></div>')
     if guide['overview']:
         body += '<section aria-labelledby="work-overview"><h2 id="work-overview">Overview of the work</h2><p class="eyebrow">Editorial guide</p>'
         body += ''.join('<p>' + escape(paragraph) + '</p>' for paragraph in guide['overview'])

@@ -13,20 +13,9 @@
 }
 .app-header.beta-workbench .workbench-identity { gap: .25rem; }
 .app-header.beta-workbench > nav { gap: .25rem; }
-.app-header.beta-workbench .brand { font:400 17px/1.4 var(--care-web-sans); gap:.6rem; }
+.app-header.beta-workbench .brand { font:400 17px/1.4 var(--care-web-sans); gap:.45rem; }
 .app-header.beta-workbench .brand .brand-name { color:#c1c6c3;letter-spacing:.10em }
 .app-header.beta-workbench .brand .brand-mark { opacity:.28; }
-@media (min-width: 1151px) and (pointer: fine) {
-  :root:not([data-library-companion]) .app-header.beta-workbench { padding-inline-start:var(--care-brand-inset,.25rem); }
-  :root:not([data-library-companion]) .app-header.beta-workbench .brand .brand-mark {
-    scale: .96;
-    transform-origin: left center;
-  }
-  .app-header.beta-workbench :is(.workbench-tools > button, .workbench-settings summary) > svg[data-material-symbol] {
-    width: 1.1rem;
-    height: 1.1rem;
-  }
-}
 .app-header.beta-workbench .workbench-tools {
   gap:0 !important;
   border:1px solid #e1e5eb1c;
@@ -88,7 +77,7 @@ html[data-care-toolbar-labels="true"] .app-header.beta-workbench .workbench-swit
 @media (max-width: 450px) {
   .app-header.beta-workbench .workbench-history button { width: 28px; }
   .app-header.beta-workbench .workbench-switch { --care-picker-width: 27px; }
-  .app-header.beta-workbench :is(.workbench-tools > button, .workbench-settings summary) { width: 30px !important; min-width: 30px !important; }
+  .app-header.beta-workbench :is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary) { width: 30px !important; min-width: 30px !important; }
 }
 @media (pointer: coarse) {
   .app-header.beta-workbench { --care-command-hit: 44px; }
@@ -125,7 +114,8 @@ body[data-workbench-room="beta"] { --room-accent: #aab7c1; --room-surface: #252a
   box-shadow:inset 0 1px #ffffff0b,0 2px 4px #0003;
 }
 .app-header.beta-workbench .workbench-history button {
-  display:grid; place-items:center; width:32px; height:30px; min-height:30px!important; padding:0!important;
+  display:grid; place-items:center; width:var(--care-command-hit,32px); height:calc(var(--care-command-hit,32px) - 2px);
+  min-height:0!important; padding:0!important;
   border:0!important; border-radius:8px 0 0 8px!important; background:transparent!important;
   color:#bfdbd3!important; cursor:pointer;
 }
@@ -188,11 +178,11 @@ html[data-care-native-source-paper="classic"]{
   --care-mac-source-glow:#f1ddba0b;
 }
 /* Keep navigation feedback with the softer reading palette. */
-body:not([data-care-vibrant-view="true"]) .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)):hover:not(:disabled):not(:is([kind="primary"],[aria-expanded="true"],[aria-current="page"],:active)){
+body:not([data-care-vibrant-view="true"]) .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)):hover:not(:disabled):not(:is([kind="primary"],[aria-expanded="true"],[aria-current="page"],:active)){
   background:color-mix(in srgb,var(--care-nav-active,#66747f) 14%,#222730) !important;
   border-color:color-mix(in srgb,var(--care-nav-active,#66747f) 45%,#606871) !important;
 }
-body:not([data-care-vibrant-view="true"]) .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary))[aria-expanded="true"]:not(:disabled){
+body:not([data-care-vibrant-view="true"]) .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary))[aria-expanded="true"]:not(:disabled){
   background:var(--care-nav-active,#384854) !important;
   border-color:var(--care-nav-border,var(--care-nav-active,#66747f)) !important;
 }
@@ -204,32 +194,32 @@ body[data-care-vibrant-view="true"]{
 }
 body[data-care-vibrant-view="true"] .app-header.beta-workbench{background:#0c111b;border-color:#273344}
 /* Navigation shares the reading palette at a quieter intensity. */
-body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)){
+body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)){
   --care-nav-rich:var(--care-nav-active,#3d668b);
   --care-nav-light:color-mix(in srgb,var(--care-nav-active,#3d668b) 64%,#fff);
   background:#111720 !important;border-color:#2c3948 !important;
 }
 @supports(color:oklch(from #38749a l c h)){
-  body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)){
+  body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)){
     --care-nav-rich:oklch(from var(--care-nav-active,#3d668b) clamp(.46,calc(l + .02),.54) calc(c * 1.18) h);
     --care-nav-light:oklch(from var(--care-nav-active,#3d668b) .72 calc(c * 1.15) h);
   }
 }
-body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)),
-body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)) *{color:#eeeae2 !important;-webkit-text-fill-color:#eeeae2 !important}
-body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)):hover:not(:disabled){background:color-mix(in srgb,var(--care-nav-rich) 18%,#111720) !important;border-color:color-mix(in srgb,var(--care-nav-light) 65%,#2c3948) !important}
-body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)):is([kind="primary"],[aria-expanded="true"],[aria-current="page"],:active):not(:disabled){background:var(--care-nav-rich) !important;border-color:var(--care-nav-light) !important;box-shadow:inset 0 1px 0 #ffffff12 !important}
-body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)):is([kind="primary"],[aria-expanded="true"],[aria-current="page"],:active):not(:disabled),
-body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)):is([kind="primary"],[aria-expanded="true"],[aria-current="page"],:active):not(:disabled) *{color:#fffaf4 !important;-webkit-text-fill-color:#fffaf4 !important;text-shadow:0 0 7px #e4efff30}
-body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)):focus-visible{outline:2px solid var(--care-nav-light) !important;outline-offset:-4px !important}
+body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)),
+body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)) *{color:#eeeae2 !important;-webkit-text-fill-color:#eeeae2 !important}
+body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)):hover:not(:disabled){background:color-mix(in srgb,var(--care-nav-rich) 18%,#111720) !important;border-color:color-mix(in srgb,var(--care-nav-light) 65%,#2c3948) !important}
+body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)):is([kind="primary"],[aria-expanded="true"],[aria-current="page"],:active):not(:disabled){background:var(--care-nav-rich) !important;border-color:var(--care-nav-light) !important;box-shadow:inset 0 1px 0 #ffffff12 !important}
+body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)):is([kind="primary"],[aria-expanded="true"],[aria-current="page"],:active):not(:disabled),
+body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)):is([kind="primary"],[aria-expanded="true"],[aria-current="page"],:active):not(:disabled) *{color:#fffaf4 !important;-webkit-text-fill-color:#fffaf4 !important;text-shadow:0 0 7px #e4efff30}
+body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)):focus-visible{outline:2px solid var(--care-nav-light) !important;outline-offset:-4px !important}
 body[data-care-vibrant-view="true"] .app-header.beta-workbench :is(button,a),
 body[data-care-vibrant-view="true"] .app-header.beta-workbench .brand .brand-name{text-shadow:var(--care-interface-light)}
 body[data-care-vibrant-view="true"] .app-header.beta-workbench .brand .brand-name{color:#e8ede7}
 body[data-care-vibrant-view="true"] .app-header.beta-workbench svg[data-material-symbol]{text-shadow:0 0 7px #c5e5f538}
 body[data-care-vibrant-view="true"] .app-header.beta-workbench .brand .brand-mark{opacity:.42;filter:drop-shadow(0 -.8px 0 #000c) drop-shadow(0 .7px 0 #ffffff32) drop-shadow(0 0 4px #c5deeb30)}
 .app-header.beta-workbench {padding:.35rem .6rem;gap:.3rem !important;align-items:center}
-.app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)) {min-height:36px !important;border-radius:7px !important}
-.app-header.beta-workbench :is(.workbench-tools > button, .workbench-settings summary) {width:36px !important;min-width:36px !important;height:36px !important}
+.app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)) {min-height:36px !important;border-radius:7px !important}
+.app-header.beta-workbench :is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary) {width:36px !important;min-width:36px !important;height:36px !important}
 @media(max-width:980px){
   .app-header.beta-workbench {gap:.25rem !important;row-gap:.25rem !important;padding:.3rem .45rem}
 }
@@ -238,8 +228,8 @@ body[data-care-vibrant-view="true"] .app-header.beta-workbench .brand .brand-mar
 }
 @media(pointer:coarse){
   .app-header.beta-workbench {gap:.18rem !important}
-  .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-settings summary)) {min-height:44px !important}
-  .app-header.beta-workbench :is(.workbench-tools > button, .workbench-settings summary) {width:44px !important;min-width:44px !important;height:44px !important}
+  .app-header.beta-workbench :is(:is([data-page="library"],[data-page="preparation"]),.workbench-rooms summary,:is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary)) {min-height:44px !important}
+  .app-header.beta-workbench :is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary) {width:44px !important;min-width:44px !important;height:44px !important}
 }
 
 /* Honed stone with a restrained mineral edge and recessed search. */
@@ -417,4 +407,42 @@ body[data-care-vibrant-view="true"] .app-header.beta-workbench .brand .brand-mar
   .reading-tabbar [data-tab-role] { flex:none;padding:.18rem .27rem;border:1px solid color-mix(in srgb,var(--workspace-accent) 24%,transparent);border-radius:.22rem;color:var(--workspace-accent);font:650 .47rem/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.04em;text-transform:uppercase }
   .reading-tabbar [data-close-book] { flex:none;width:1.55rem;height:1.55rem;font-size:1rem;color:#929ca6;border-radius:4px }
   .reading-tabbar .open-books { min-height: 0; background: transparent; }
+}
+
+@media (min-width: 641px) and (pointer: fine) {
+  .app-header.beta-workbench { --care-brand-button-width: calc(var(--care-command-hit) * 1.72); }
+  body.care-library-shell .app-header.beta-workbench .workbench-library-menu > .brand {
+    position: relative; isolation: isolate; padding: 0; height: var(--care-command-hit);
+    border: 0; background: transparent; box-shadow: none;
+  }
+  .app-header.beta-workbench .brand .brand-mark {
+    width:calc(var(--care-brand-button-width) - 6px);
+        height:calc(var(--care-command-hit) - 2px);
+        margin:1px 3px;
+        object-fit:contain;
+    box-sizing: content-box; border: 0; background: transparent; scale: 1;
+  }
+  .app-header.beta-workbench .brand::before {
+    content: ''; position: absolute; z-index: -1; inset-inline-start: 0; inset-block-start: 0;
+    box-sizing: border-box; width: var(--care-brand-button-width); height: var(--care-command-hit);
+    border: 1px solid var(--care-command-edge); border-radius: 9px; background: var(--care-command-fill);
+  }
+  .app-header.beta-workbench .brand:is(:hover,:focus-visible)::before,
+  .app-header.beta-workbench .workbench-library-menu[open] .brand::before { border-color: #b4c4d268; background: #ffffff12; }
+  .app-header.beta-workbench .brand :is(small,.workbench-brand-chevron) { display: none; }
+  .app-header.beta-workbench .workbench-search { width: min(28.5rem,calc(100% - clamp(.25rem,2cqi,1.25rem))); }
+  .app-header.beta-workbench > nav > :is([data-page="library"],[data-page="preparation"]) {
+    box-sizing: border-box; padding: 0; width: var(--care-command-hit); min-width: var(--care-command-hit);
+  }
+  html[data-care-toolbar-labels="true"] .app-header.beta-workbench > nav > :is([data-page="library"],[data-page="preparation"]) { width: auto; padding-inline: .55rem; }
+  .app-header.beta-workbench > nav > :is([data-page="library"],[data-page="preparation"]) svg, .app-header.beta-workbench :is(.workbench-tools > button, .workbench-tools > a, .workbench-settings summary) > svg[data-material-symbol], .app-header.beta-workbench .workbench-search svg {
+    flex: none; width: 1rem; height: 1rem;
+  }
+  .app-header.beta-workbench #workbench-search-title { font-size: .875rem; font-weight: 400; color: #aab4b9; }
+  .app-header.beta-workbench #workbench-search-title[data-reading-title] {font-size: .74rem; font-weight: 600; color: #d9e1df;}
+  .app-header.beta-workbench .workbench-tools > a { display: inline-grid; place-items: center; padding: 0; }
+  body.care-library-shell:not([data-workbench-view="numogram"]) .app-header.beta-workbench .workbench-tools [data-page="run-room"] svg { color: #c7a276; }
+}
+@media (min-width: 641px) and (max-width: 1060px) and (pointer: fine) {
+  .app-header.beta-workbench .brand-name, .app-header.beta-workbench .workbench-search kbd { display: none; }
 }

@@ -100,6 +100,10 @@ export async function startSearchPage({doc=document,readSession=session,fetcher=
  const rendered=()=>{if(revealSearchApplication(doc))doc.removeEventListener('care:search-ready',rendered);};
  doc.addEventListener('care:search-ready',rendered);
  const current=await readSession();
+ if(route.view==='workspace' && (current.local_preview || current.full_app_origin)){
+  const {fullAppOrigin}=await import('./native/full-app-entry.mjs');
+  if(await fullAppOrigin(current,doc.location.origin))return;
+ }
  if(current.authenticated||current.beta_enabled===false){
   await mountSearchApplicationShell(doc,fetcher);
   await bootLibrary();

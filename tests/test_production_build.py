@@ -226,7 +226,7 @@ class ProductionBuildTests(unittest.TestCase):
 
     def test_builders_receive_only_the_staged_web_root(self):
         site = self.site()
-        with patch.object(production.subprocess, "run") as run:
+        with patch.object(production.subprocess, "run", side_effect=lambda *_args, **_kw: ((site/"dist/data/catalogue.json").write_text('{"works":[]}') if (site/"dist/data").is_dir() else None)) as run:
             with patch("builtins.print"):
                 result = production.build(site)
         self.assertEqual(result, site / "dist")
@@ -351,7 +351,7 @@ class ProductionBuildTests(unittest.TestCase):
         (site / "library-boot.mjs").write_text(source)
         (site / "data/library.json").write_text('{"works":[],"note":"' + "reviewed data " * 100 + '"}')
         (site / "assets/covers/image.png").write_bytes(b"binary" * 1000)
-        with patch.object(production.subprocess, "run"), patch("builtins.print"):
+        with patch.object(production.subprocess, "run", side_effect=lambda *_args, **_kw: ((site/"dist/data/catalogue.json").write_text('{"works":[]}') if (site/"dist/data").is_dir() else None)), patch("builtins.print"):
             dist = production.build(site)
         self.assertRegex((dist / "library-boot.mjs").read_text(), r"\./boot\.mjs\?v=[a-f0-9]{16}")
         for name in ("library-boot.mjs", "data/library.json"):

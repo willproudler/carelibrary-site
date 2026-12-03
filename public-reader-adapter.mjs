@@ -24,7 +24,7 @@ function publicSourceDetailHint(canonical, passage) {
  * This module has no fetch, storage, generation or private-library fallback.
  * Source alignments and item references are the only edges in a route.
  */
-import {ancestors, indexLibrary, incoming, selectionFor} from './library-core.mjs?v=6801ca872b377cd8';
+import {ancestors, indexLibrary, incoming, selectionFor} from './library-core.mjs?v=ffb180214952bca9';
 import * as publicReadingViews from './native/reading-views.mjs?v=809bb82b2752e9ed';
 import {publicSourceFormatting as sourceOpeningFormatting, publicSourceDisplayTitle as sourceOpeningTitle} from './native/source-opening-views.mjs?v=cc067bd2323f9b67';
 const {
@@ -41,7 +41,7 @@ function publicSourceFormatting(source, reading) {
 function publicSourceDisplayTitle(source, workId) {
   return existingSourceTitle(source, workId) || sourceOpeningTitle(source, workId);
 }
-import {ORIGINAL, selectedVariant, originalLabels, paneTitle, paneReadingTitle, bookTitle, paneIdentity, sourceReadingText, paneLanguages as describePaneLanguages, bookLanguages as describeBookLanguages} from './saved-translations.mjs?v=6801ca872b377cd8';
+import {ORIGINAL, editorialLanguage, editorialSourceTitle, selectedVariant, originalLabels, paneTitle, paneReadingTitle, bookTitle, paneIdentity, sourceReadingText, paneLanguages as describePaneLanguages, bookLanguages as describeBookLanguages} from './saved-translations.mjs?v=ffb180214952bca9';
 
 const array = value => Array.isArray(value) ? value : [];
 const unique = values => [...new Set(values)];
@@ -115,8 +115,8 @@ function block(value) {
   return `<article class="care-reading-text">${content}</article>`;
 }
 
-export function createPublicReaderAdapter(data) {
-  const index = indexLibrary(data);
+export function createPublicReaderAdapter(data, options) {
+  const index = indexLibrary(data, options);
   const worksById = new Map(data.works.map(work => [work.id, work]));
   const lateral = data.lateral || {id:"",title:"",parents:[],sections:[]};
   const lateralWorks = data.works.filter(work => work.units.some(unit => lateral.parents.includes(unit.id)));
@@ -155,7 +155,11 @@ export function createPublicReaderAdapter(data) {
   function readingPaneTitle(pane, work, state) {
     const source = pane.layer === 'SOURCE' || pane.chapter_id ? pane : pane.layer === 'CH'
       ? array(pane.parents).map(id => index.units.get(id)).find(parent => parent?.layer === 'SOURCE' && parent.chapter_id === pane.id) : null;
-    return publicSourceDisplayTitle(source, work?.id) || paneTitle(pane,work,state);
+    if(pane.id===work?.editorial_titles?.wb_id){
+      const localized=work.book_titles?.[editorialLanguage(work,state,pane)];
+      if(localized)return localized;
+    }
+    return editorialSourceTitle(source,work,state,pane) || publicSourceDisplayTitle(source, work?.id) || paneTitle(pane,work,state);
   }
 
   function unit(id, state = {}) {
@@ -164,17 +168,21 @@ export function createPublicReaderAdapter(data) {
     const variant = selectedVariant(original, original.work, state), reading = variant || original;
     const renditionType = variant ? variant.rendition_type || 'machine' : 'canonical';
     const showOriginalLabels = !variant && originalLabels(original,original.work,state), title = readingPaneTitle(original,original.work,state);
-    const cacheKey = `${id}\0${variant?.id || ORIGINAL}\0${showOriginalLabels}`;
+    const labelLanguage=editorialLanguage(original.work,state,original);
+    const cacheKey = `${id}\0${variant?.id || ORIGINAL}\0${showOriginalLabels}\0${labelLanguage}`;
     if (unitCache.has(cacheKey)) return unitCache.get(cacheKey);
     const projected = {
       id:original.id, type:original.layer, layer:original.layer,
       label:title, title, version:original.revision || '',
+      ...(original.reading_title && ['CL','MC'].includes(original.layer) ? {reading_title:title} : {}),
       sequence_number:original.order, chapter_number:original.layer === 'CH' ? original.order : undefined,
       mc_level:mcLevel(original),
       sheet_versions:{...describePaneLanguages(original,original.work,state),title},
       sections:array(reading.sections).map(section => {
         const displayed = showOriginalLabels ? {...section,name:section.original_name || section.name} : section;
-        return {number:text(displayed.number),name:displayed.name,
+        const labels=original.id===original.work?.editorial_titles?.wb_id
+          ? original.work.editorial_titles.languages[labelLanguage]?.wb_headings : null;
+        return {number:text(displayed.number),name:labels?.[displayed.original_name || displayed.name] || displayed.name,
           items:array(displayed.items).map((item, position) => nativeItem(item, displayed, position, original, renditionType))};
       }),
       identity:{kicker:original.layer === 'CH' ? `CHAPTER ${original.order}` : ({CL:'CLUSTER',MC:'META-CLUSTER',WB:'WHOLE BOOK',XR:'LATERAL'}[original.layer] || original.layer),
@@ -190,13 +198,13 @@ export function createPublicReaderAdapter(data) {
     if (!source || source.layer !== 'SOURCE') throw new Error('This source chapter is not in the public collection.');
     const variant = selectedVariant(source,source.work,state), reading = variant || source;
     const renditionType = variant ? variant.rendition_type || 'machine' : 'canonical';
-    const cacheKey = `${id}\0${variant?.id || ORIGINAL}\0${originalLabels(source,source.work,state)}`;
+    const cacheKey = `${id}\0${variant?.id || ORIGINAL}\0${originalLabels(source,source.work,state)}\0${editorialLanguage(source.work,state,source)}`;
     if (chapterCache.has(cacheKey)) return chapterCache.get(cacheKey);
     const rows = array(reading.paragraphs), canonicalPassages = new Map(array(source.paragraphs).map(row=>[row.id,row]));
     const sourceTypesetting = publicSourcePresentation(source, reading);
     const sourceFormatting = publicSourceFormatting(source, reading);
     const canonicalPositions = new Map(array(source.paragraphs).map((row, position) => [row.id, position]));
-    const displayTitle = publicSourceDisplayTitle(source);
+    const displayTitle = editorialSourceTitle(source,source.work,state) || publicSourceDisplayTitle(source);
     const result = {
       raw_unit_id:source.id, care_unit_id:source.chapter_id, chapter_number:source.order,
       sequence_number:source.order, ...paneReadingTitle(source,source.work,state), label:readingPaneTitle(source,source.work,state),
@@ -252,6 +260,7 @@ export function createPublicReaderAdapter(data) {
         : selected[layer] ? [selected[layer]] : []).map(row => unit(row.id,state)),
       sheet_options:Object.fromEntries(BASE_LAYERS.map(layer => [layer, work.units.filter(row => row.layer === layer).map(row => ({
         id:row.id, type:layer, title:readingPaneTitle(row,work,state), available:true, sequence_number:row.order,
+        ...(row.reading_title && ['CL','MC'].includes(layer) ? {reading_title:readingPaneTitle(row,work,state)} : {}),
         chapter_number:layer === 'CH' ? row.order : undefined, mc_level:mcLevel(row),
       }))])),
       active_raw_unit_id:selected.SOURCE.id,
@@ -393,7 +402,7 @@ export function createPublicReaderAdapter(data) {
       if (target.kind === 'passage') {selected.rawUnitId = target.unit.id;selected.unitId = '';}
       else selected.unitId = target.unit.id;
     }
-    const context = `${work.seal}|public-fixed-edition|${JSON.stringify([state.readingLanguages,state.paneVersions])}`;
+    const context = `${work.seal}|public-fixed-edition|${JSON.stringify([state.readingLanguage,state.readingLanguages,state.paneVersions,state.interfaceLanguage])}`;
     return {
       mode:'workspace',stack:stack(work.id,selected),
       reference:referenceId ? reference(referenceId,state.routeMode,{workId:work.id,state}) : null,
@@ -416,18 +425,28 @@ export function createPublicReaderAdapter(data) {
     const next = {...state};
     const currentWork = requiredWork(state.workId || data.works[0].id);
     const clearOutline = () => {next.outlineUnits=[];next.outlineResponse={};};
+    const useLanguage = language => {
+      next.readingLanguage = language;
+      next.readingLanguages = {};
+      next.paneVersions = {};
+      next.fieldBookStates = Object.fromEntries(Object.entries(state.fieldBookStates || {}).map(([key,member]) =>
+        [key,{...member,readingLanguage:language,readingLanguages:{},paneVersions:{},outlineUnits:[],outlineResponse:{}}]));
+      clearOutline();
+    };
     if (kind === 'public_reading_language') {
       const work=workFor(value?.work_id || currentWork.id),language=text(value?.language_code);
       if(!work || !describeBookLanguages(work,state).options.some(row=>row.code===language))return state;
       if(work.id!==currentWork.id && !(state.connectionId===lateral.id && lateralWorks.some(row=>row.id===work.id)))return state;
-      next.readingLanguages={...state.readingLanguages,[work.id]:language};
-      next.paneVersions={...state.paneVersions};for(const row of [...work.sources,...work.units])delete next.paneVersions[row.id];
-      clearOutline();
+      useLanguage(language);
     } else if(kind === 'version_action') {
       const row=index.units.get(value?.unit_id),variantId=text(value?.variant_id);
       if(!['sheet','source'].includes(value?.kind) || !row?.work || row.work.id!==value.work_id || !describePaneLanguages(row,row.work,state).options.some(option=>option.id===variantId))return state;
       if(row.work.id!==currentWork.id && !(state.connectionId===lateral.id && lateralWorks.some(work=>work.id===row.work.id)))return state;
-      next.paneVersions={...state.paneVersions,[row.id]:variantId};clearOutline();
+      if(value.apply_to_all){
+        const option=describePaneLanguages(row,row.work,state).options.find(choice=>choice.id===variantId);
+        useLanguage(variantId===ORIGINAL ? ORIGINAL : option.language_code);
+      }
+      next.paneVersions={...next.paneVersions,[row.id]:variantId};clearOutline();
     } else if (kind === 'open_work') {next.workId=requiredWork(value).id;next.unitId='';next.rawUnitId='';next.referenceId='';next.connectionId='';clearOutline();}
     else if (kind === 'open_field') {if (!lateral.id || value !== lateral.id)return state;next.connectionId=lateral.id;next.connectionReferenceId='';}
     else if (kind === 'open_chapter' || kind === 'open_sheet') {
