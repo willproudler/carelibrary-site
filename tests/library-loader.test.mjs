@@ -52,10 +52,35 @@ test('a failed or mismatched load can be retried without replacing the shelf ent
 });
 
 test('transient requests retry; absent files and malformed data fail clearly',async()=>{
-  let calls=0;const data=await fetchPublicJSON('https://carelibrary.org/test',{fetch:async()=>++calls===1?{ok:false,status:503}:{ok:true,json:async()=>({ready:true})}});
-  assert.equal(calls,2);assert.equal(data.ready,true);
-  calls=0;await assert.rejects(fetchPublicJSON('x',{fetch:async()=>{calls++;return {ok:false,status:404};}}),/could not load/);assert.equal(calls,1);
+  const cacheModes=[];const data=await fetchPublicJSON('https://carelibrary.org/test',{cache:'force-cache',fetch:async(url,options)=>{
+    cacheModes.push(options.cache);
+    return options.cache==='reload'?{ok:true,json:async()=>({ready:true})}:{ok:false,status:503};
+  }});
+  assert.deepEqual(cacheModes,['force-cache','reload']);assert.equal(data.ready,true);
+  let calls=0;await assert.rejects(fetchPublicJSON('x',{fetch:async()=>{calls++;return {ok:false,status:404};}}),/could not load/);assert.equal(calls,1);
   await assert.rejects(fetchPublicJSON('x',{fetch:async()=>({ok:true,json:async()=>[]})}),/incomplete/);
+});
+
+test('cold corpus routes share download slots and free them after a failed book',async()=>{
+  const works=Array.from({length:18},(_,i)=>work('W'+i,'book-'+i));
+  const {catalog,files}=createPublicAssetPlan({works});
+  let active=0,peak=0,requests=0,missing=catalog.public_assets.route_books.W0.url;
+  const loader=createLibraryLoader(catalog,{baseURL:'https://example.test/',fetch:async url=>{
+    const path='.'+url.pathname;
+    active++;requests++;peak=Math.max(peak,active);
+    await new Promise(resolve=>setTimeout(resolve,2));
+    active--;
+    return path===missing?new Response(null,{status:404}):new Response(files.get(path));
+  }});
+  const load=()=>Promise.allSettled(works.map(row=>loader.routeBook(row.id)));
+  const [opened,duplicate]=await Promise.all([load(),load()]);
+  assert.deepEqual(opened.map(r=>r.status),duplicate.map(r=>r.status));
+  assert.equal(opened[0].status,'rejected');
+  assert.deepEqual(opened.slice(1).map(r=>r.value.work),works.slice(1).map(row=>row.id));
+  assert.equal(requests,18);assert.ok(peak>1 && peak<=4);
+  missing=null;
+  assert.equal((await loader.routeBook('W0')).work,'W0');
+  assert.equal(requests,19);
 });
 
 test('catalogue requests revalidate while immutable reading chunks can be reused',async()=>{

@@ -8,7 +8,7 @@ export async function fetchPublicJSON(url,{fetch:fetcher=globalThis.fetch.bind(g
   for(let attempt=0;;attempt++){
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
     try{
-      const response=await fetcher(new URL(url,baseURL),{cache,signal:controller.signal});
+      const response=await fetcher(new URL(url,baseURL),{cache:attempt?'reload':cache,signal:controller.signal});
       if(!response.ok){
         const error=Error(message);error.retryable=response.status===408||response.status===429||response.status>=500;throw error;
       }
@@ -19,6 +19,7 @@ export async function fetchPublicJSON(url,{fetch:fetcher=globalThis.fetch.bind(g
     }catch(error){
       if(attempt>=retries||error.retryable===false)throw Error(error.name==='AbortError'?'This reading took too long to load. Please try again.':error.message||message);
     }finally{clearTimeout(timer);}
+    await new Promise(resolve=>setTimeout(resolve,400));
   }
 }
 
@@ -98,6 +99,22 @@ export function createLibraryLoader(catalog,{fetch:fetcher=globalThis.fetch.bind
     if(!immutableURL.test(descriptor?.url||''))throw Error('This reading has no published file.');
     return fetchPublicJSON(new URL(descriptor.url,baseURL),{fetch:fetcher,cache:'force-cache'});
   }
+  // A corpus can need a graph and several translations per book. Share four
+  // download slots across every route opened in this reader.
+  const routeWaiters=[];
+  let freeRouteSlots=4;
+  function routeChunk(url){
+    return once(url,async()=>{
+      if(freeRouteSlots>0)freeRouteSlots--;
+      else await new Promise(resolve=>routeWaiters.push(resolve));
+      try{return await chunk({url});}
+      finally{
+        const next=routeWaiters.shift();
+        if(next)next();
+        else freeRouteSlots++;
+      }
+    });
+  }
   function ensureWork(value){
     if (comparisonWorks.has(value)) return Promise.resolve(comparisonWorks.get(value));
     const id=resolveId(value);
@@ -129,7 +146,7 @@ export function createLibraryLoader(catalog,{fetch:fetcher=globalThis.fetch.bind
       }
     }
     const [book,...saved]=await Promise.all([descriptor.url,...[...languages].map(code=>descriptor.translations[code])]
-      .map(url=>once(url,()=>chunk({url}))));
+      .map(routeChunk));
     if(book.work!==id || book.seal!==descriptor.seal)throw Error('The route belongs to another book edition.');
     const byLanguage=new Map();
     for(const [i,code] of [...languages].entries()){
