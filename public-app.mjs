@@ -1,4 +1,4 @@
-import {exploreDisplay, setExploreDisplay, explorePreferenceEvent} from './native/shelf-explore-preference.mjs?v=422247b59815b60a';
+import {exploreDisplay, setExploreDisplay, explorePreferenceEvent} from './native/shelf-explore-preference.mjs?v=7ada2c9dc13b964d';
 function publicReaderCardCache(limit=1536){
   let owner=null,context='';const cards=new Map();
   return (id,nextOwner,nextContext,build)=>{
@@ -10,19 +10,19 @@ function publicReaderCardCache(limit=1536){
   };
 }
 
-import {bookTitle,selectedVariant} from './saved-translations.mjs?v=422247b59815b60a';
+import {bookTitle,selectedVariant} from './saved-translations.mjs?v=7ada2c9dc13b964d';
 import {readingStorageKey} from './auth.mjs';
 import {chooseBookOpening,bindBookOpeningPreference} from './book-opening.mjs';
 import {loadText} from './resource-loader.mjs?v=20261018';
-import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=422247b59815b60a';
+import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=7ada2c9dc13b964d';
 import {bookPane,publishedCorpusRoute} from './public-corpus-route.mjs';
-import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=422247b59815b60a';
-import {observeInterface} from './native/reader-interface.mjs?v=422247b59815b60a';
-import {readerInterfaceLocales,loadInterfaceLabels} from './native/reader-interface-locales.mjs?v=422247b59815b60a';
-import mountReader from './native/study-desk.mjs?v=422247b59815b60a';
+import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=7ada2c9dc13b964d';
+import {observeInterface} from './native/reader-interface.mjs?v=7ada2c9dc13b964d';
+import {readerInterfaceLocales,loadInterfaceLabels} from './native/reader-interface-locales.mjs?v=7ada2c9dc13b964d';
+import mountReader from './native/study-desk.mjs?v=7ada2c9dc13b964d';
 
-import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=422247b59815b60a';
-import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=422247b59815b60a';
+import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=7ada2c9dc13b964d';
+import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=7ada2c9dc13b964d';
 import {reconcileReadings,closeReading,standaloneBookState,READING_STYLES} from './reading-workspace.mjs';
 import {createTabMenus,createWorkspaceHistory,createBookAddressing,cleanSourceHref,paneSourceEdition,manuscriptHash,updateLibraryMenu,installFixedWorkbenchPreferences,installPhoneWorkbench,NUMOGRAM_READING_STYLE,numogramDemonTarget,readSearchPageRoute,searchPageRouteParams,bookRouteUnitState,createSearchPageReady} from './web-workspace.mjs?v=20261121-source-reader';
 import {copyStudioLibraryReference,copyStudioSource,createStudioWorkspace} from './studio-workspace.mjs';
@@ -38,7 +38,7 @@ installFixedWorkbenchPreferences(window,document);
 
 const $ = selector => document.querySelector(selector);
 const desktopRooms = new Set(['preparation','compare','run-room']);
-const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=422247b59815b60a');
+const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=7ada2c9dc13b964d');
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Public mode uses the original browser collection; accounts have separate saves.
 const storageKey = key => readingStorageKey(key,document.documentElement.dataset);
@@ -178,7 +178,7 @@ export async function start(loader, css, scope){
  const viewerHost=document.createElement('div');viewerHost.hidden=true;document.body.append(viewerHost);const viewerShadow=viewerHost;
  let mountViewer,mountField,viewerPromise,fieldPromise,fieldStyle;
  async function ensureViewer(){
-  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=422247b59815b60a'),loadText('./native/reference-viewer.css?v=422247b59815b60a'),loadText('./native/reference-viewer.html?v=422247b59815b60a')]).then(([module,viewerCSS,viewerHTML])=>{
+  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=7ada2c9dc13b964d'),loadText('./native/reference-viewer.css?v=7ada2c9dc13b964d'),loadText('./native/reference-viewer.html?v=7ada2c9dc13b964d')]).then(([module,viewerCSS,viewerHTML])=>{
    mountViewer=module.default;
    viewerHost.innerHTML=`<style>.care-reference-component{--st-text-color:#ece8df;--st-background-color:#0e1117;--st-secondary-background-color:#171c23;--st-font:system-ui,sans-serif;--st-code-font:ui-monospace,monospace}${viewerCSS}\n.crv-tool-rate,.crv-tool-quality,.crv-tool-collect,.crv-tool-sheet,.crv-tool-reveal-sheet{display:none!important}.crv-text p:first-child{margin-top:0}.crv-text p:last-child{margin-bottom:0}</style>${viewerHTML}`;
   }).catch(error=>{viewerPromise=null;throw error;});
@@ -194,7 +194,7 @@ export async function start(loader, css, scope){
   };
  }
  async function ensureField(){
-  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=422247b59815b60a'),loadText('./native/study-field.css?v=422247b59815b60a')]).then(([module,fieldCSS])=>{
+  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=7ada2c9dc13b964d'),loadText('./native/study-field.css?v=7ada2c9dc13b964d')]).then(([module,fieldCSS])=>{
    mountField=module.default;fieldStyle=document.createElement('style');fieldStyle.media='not all';
    // Keep the bottom save control still when pointer entry reveals trace links.
    fieldStyle.textContent=fieldCSS+`\n.field-desk .field-item[data-open-item] .item-links{display:flex;visibility:hidden}.field-desk .field-item[data-open-item]:hover .item-links,.field-desk .field-item[data-open-item]:focus-within .item-links{visibility:visible}`;
@@ -1102,10 +1102,10 @@ export async function start(loader, css, scope){
  function mapReadingPreference(){
   return {readingLanguage:state.readingLanguage,readingLanguages:state.readingLanguages,paneVersions:state.paneVersions};
  }
- async function loadMapRoute(model,scope,id){
+ async function loadMapRoute(model,scope,id,onProgress){
   syncReadingPreference();
   const preference=mapReadingPreference();
-  const connection=await publishedCorpusRoute(fieldFor(model.field),model,scope,id,work=>loader.routeBook(work,preference));
+  const connection=await publishedCorpusRoute(fieldFor(model.field),model,scope,id,work=>loader.routeBook(work,preference),onProgress);
   return {...connection,readingKey:JSON.stringify(preference)};
  }
  function refreshMapRouteLanguage(){
@@ -1123,7 +1123,11 @@ export async function start(loader, css, scope){
  async function openMapRoute(model,scope,id,nonce,position){
   const request=++routeRequest,work=state.workId;
   try{
-   const connection=await loadMapRoute(model,scope,id);
+   const connection=await loadMapRoute(model,scope,id,detail=>{
+    if(request!==routeRequest)return;
+    const panel=shadow.querySelector('.route-opening');
+    if(panel?.dataset.openingReference===id)panel.dispatchEvent(new CustomEvent('care-route-progress',{detail}));
+   });
    if(request!==routeRequest||state.workId!==work||view!=='workspace')return;
    const trail=position==null?[...(state.mapTrail||[]).slice(0,(state.mapPosition??-1)+1),{scope,id}].slice(-80):state.mapTrail;
    state={...state,mapModel:model,mapRoute:connection,mapIntent:nonce,mapTrail:trail,

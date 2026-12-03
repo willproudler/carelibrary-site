@@ -15,7 +15,7 @@ function bookIndex(book) {
   }
   const result={items,uses};indices.set(book.panes,result);return result;
 }
-export async function publishedCorpusRoute(field,model,scope,id,loadBook) {
+export async function publishedCorpusRoute(field,model,scope,id,loadBook,onProgress) {
   if(!scope||!id)throw Error('This route has no recorded sheet address.');
   const bookId=model.books.find(work=>scope.startsWith(bookPane(work,'')));
   let root,upper;
@@ -63,8 +63,11 @@ export async function publishedCorpusRoute(field,model,scope,id,loadBook) {
       starts.get(work).push(c.id);
     }
   }
-  const books=await Promise.all([...starts.keys()].map(loadBook));
-  for(const book of books){
+  const total=starts.size;
+  let traced=0;
+  const report=()=>onProgress?.({links:edges.size,books:traced,total});
+  report();
+  function traceBook(book){
     const work=book.work, binding=model.routes[work], {items,uses}=bookIndex(book);
     const paneScope=p=>p.unit_id===binding.unit?binding.scope:bookPane(work,p.unit_id);
     // A WB at the corpus boundary already has cards and may include a complete
@@ -130,6 +133,20 @@ export async function publishedCorpusRoute(field,model,scope,id,loadBook) {
       }
     }
   }
+  // Fetch concurrently and trace in the recorded order as soon as the next
+  // edition arrives. This preserves graph order even on a cold network.
+  let previous=Promise.resolve(),lastYield=performance.now();
+  await Promise.all([...starts.keys()].map(work=>{
+    previous=Promise.all([previous,loadBook(work)]).then(async ([,book])=>{
+      traceBook(book);
+      traced++;report();
+      if(onProgress && performance.now()-lastYield>=16){
+        await new Promise(resolve=>setTimeout(resolve,0));
+        lastYield=performance.now();
+      }
+    });
+    return previous;
+  }));
   const layers={},usedPanes=new Map();
   for(const c of cards.values()){
     c.feeds_ids=[...(feeds.get(c.node_id)||[])];c.feeds_id=c.feeds_ids[0]||'';

@@ -16,8 +16,13 @@ const book=work=>({work,title:work,panes:[
   {unit_id:'RAW',layer:'SOURCE',rows:[['RAW:p','Passage in '+work]]},
 ]});
 test('each exact WB continues to its own source, including colliding passage addresses',async()=>{
- const calls=[];
- const {reference,bundle}=await publishedCorpusRoute(field,model,'final','CB:a',async id=>{calls.push(id);return book(id);});
+ const calls=[],progress=[];
+ const {reference,bundle}=await publishedCorpusRoute(field,model,'final','CB:a',
+   async id=>{calls.push(id);return book(id);},value=>progress.push(value));
+ assert.deepEqual(progress.map(p=>p.books),[0,1,2]);
+ assert.deepEqual(progress.map(p=>p.links),[3,5,7]);
+ assert.ok(progress.every(p=>p.total===2));
+ assert.equal(progress.at(-1).links,reference.route_edges.length);
  assert.deepEqual(calls.sort(),['A','B']);
  assert.deepEqual(reference.route_layers.SOURCE.map(c=>c.text).sort(),['Passage in A','Passage in B']);
  assert.equal(reference.route_edges.length,7);

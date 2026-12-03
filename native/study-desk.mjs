@@ -285,6 +285,9 @@ function ownStudyDeskCleanup(runtime,cleanup){
   let disposed=false
   const dispose=()=>{
     runtime.paneFind?.checkDetached()
+    if(openingRoutes.has(runtime.root))queueMicrotask(()=>{
+      if(!runtime.root.isConnected)openingRoutes.get(runtime.root)?.close()
+    })
     if(runtime.renderCleanup!==dispose){
       // Local cached navigation may render again before the framework receives
       // another payload. Its older cleanup still owns eventual host unmount.
@@ -2746,6 +2749,7 @@ function attachBookMap(runtime) {
     runtime.corpusRouteIntent.reference=action.reference_id;
     runtime.api.setTriggerValue('connection_action',{...action,route_intent:nonce});
     markWaiting(button,'Opening linked route');
+    startRouteOpening(root,action.reference_id,{nonce});
     return true;
   };
   function restoreRoute(unit,id){
@@ -2756,9 +2760,8 @@ function attachBookMap(runtime) {
     finally{delete runtime.restoringCorpusRoute;}
     return true;
   }
-  let waitingButton=null,firstReadings=null;
+  let waitingButton=null;
   function clearWaiting(){
-    firstReadings?.remove();firstReadings=null;
     if(!waitingButton)return;
     waitingButton.removeAttribute('aria-busy');
     waitingButton.removeAttribute('data-route-opening');
@@ -2778,32 +2781,6 @@ function attachBookMap(runtime) {
   function cancelOpening(){
     clearWaiting();routeIntent('close_map_route');runtime.corpusReturnDesk=null;
     delete view.routeReturn;saveView();
-  }
-  function showFirstReadings(button,stage,id){
-    const pane=button?.closest('.desk-window'),body=pane?.querySelector('.window-body');
-    if(!body)return;
-    const readings=firstCorpusRouteReadings(stage,id,nodes,current.id,boundBook);
-    if(!readings.length)return;
-    const panel=doc.createElement('section');
-    panel.className='corpus-opening-readings';
-    panel.setAttribute('aria-label','Direct route feeders');
-    const heading=doc.createElement('header'),status=doc.createElement('span'),close=doc.createElement('button');
-    status.setAttribute('role','status');status.textContent='Direct feeders · Opening full route…';
-    close.type='button';close.className='route-close';close.textContent='Cancel';
-    close.onclick=()=>{cancelOpening();button.focus({preventScroll:true});};
-    heading.append(status,close);
-    const content=doc.createElement('div');content.className='corpus-opening-content';
-    for(const {sheet,item} of readings){
-      const card=doc.createElement('article'),label=doc.createElement('small'),text=doc.createElement('p');
-      label.textContent=[sheet.title,item.id].filter(Boolean).join(' · ');
-      text.textContent=item.reading_text||item.text;
-      card.append(label,text);content.append(card);
-    }
-    panel.append(heading,content);
-    // Cover only the reading body. Keeping it mounted preserves the original
-    // scroll, selection and focus target even when an open is cancelled.
-    body.after(panel);firstReadings=panel;
-    close.focus({preventScroll:true});
   }
   runtime.openBookMapRoute=id=>{
     const selection=runtime.selectedAxiom;
@@ -2830,15 +2807,11 @@ function attachBookMap(runtime) {
       panes:new Map([...strip.children].filter(p=>p.matches('.desk-window[data-layer]')&&!p.dataset.corpusNode&&
         (p.dataset.pane==='source'||mapStack.care_path.some(unit=>unit.id===p.dataset.pane))).map(p=>[p.dataset.pane,p])),
       stages:new Map(preview.map(p=>[p.dataset.corpusNode,p]))};
-    const last=runtime.lastCorpusRoute;
-    const retained=last?.context===cacheContext&&last.unit===unit&&last.connection.reference?.id===id;
-    const early=stage&&['CB','MC'].includes(nodes.get(unit)?.kind)&&doc.defaultView?.DecompressionStream&&
-      !retained&&!delivery?.ready?.(unit,id);
-    routeIntent('map_route',{unit,reference:id,...(early?{early_desk:true}:{}),...(stage?{}:{book_layer:true})});
+    routeIntent('map_route',{unit,reference:id,...(stage?{}:{book_layer:true})});
     if(!restoreRoute(unit,id)&&!delivery?.open?.(unit,id)){
       const button=root.querySelector('[data-open-axiom-routes="'+CSS.escape(id)+'"]:not([hidden])');
       markWaiting(button,'Opening route. Press again to cancel.');
-      if(stage)showFirstReadings(button,stage,id);
+      startRouteOpening(root,id,{nonce:runtime.corpusRouteIntent?.nonce,direct:firstCorpusRouteReadings(stage,id,nodes,current.id,boundBook).length,cancel:cancelOpening});
     }
     return true;
   };
@@ -6505,7 +6478,7 @@ function corpusBookFolders(list,members,groups,memberData,excerpt,stage){
   Object.assign(list,{foldBooks,scopeBooks,excerpt,groups})
   return [...foldBooks].map(([key,book])=>{
     const noun=members[0].layer==="SOURCE"?"passage":"axiom"
-    return `<details class="route-sheet corpus-book-fold" data-corpus-book-fold="${esc(key)}" data-corpus-first-reading="${esc(book.options[0].id)}"><summary data-corpus-fold-anchor><span>${esc(book.title)}</span><small>${book.count} ${noun}${book.count===1?"":"s"}</small></summary><div data-corpus-fold-content></div></details>`
+    return `<details class="corpus-book-fold" data-corpus-book-fold="${esc(key)}" data-corpus-first-reading="${esc(book.options[0].id)}"><summary data-corpus-fold-anchor><span>${esc(book.title)}</span><small>${book.count} ${noun}${book.count===1?"":"s"}</small></summary><div data-corpus-fold-content></div></details>`
   }).join("")
 }
 // Keep searchable wording for a folded row only while its route is alive.
@@ -8553,6 +8526,7 @@ function setupConnectionReader(runtime){
     const closeMap=action.action==="clear_reference"&&data?.connection?.id?.startsWith("map-corpus:")&&data.connection.reference&&data.book_map&&data.stack
     if(closeMap&&runtime.closeBookMapRoute){runtime.closeBookMapRoute();return}
     if(action.action==="reference"&&runtime.openBookMapReference?.(action,button))return
+    if(["reference","book_reference"].includes(action.action)&&!data.corpus_nested)startRouteOpening(root,action.reference_id)
     runtime.api?.setTriggerValue("connection_action",action)
     if(closeMap)runtime.renderNavigation?.({...data,connection:null})
   }
@@ -9010,7 +8984,12 @@ function setup(root,studioEmbed=false){
     })
     runtime.paintBeautifulMargins?.()
   }
-  runtime.openPreparedReference=id=>{runtime.routeLab?.beginOpen(id);if(runtime.openBookMapRoute?.(id))return;if(!studyNavigationChoose(runtime,"ROUTE",id))runtime.api?.setTriggerValue("open_reference",id)}
+  runtime.openPreparedReference=id=>{
+    runtime.routeLab?.beginOpen(id)
+    if(runtime.openBookMapRoute?.(id))return
+    if(!runtime.data.corpus_nested)startRouteOpening(root,id)
+    if(!studyNavigationChoose(runtime,"ROUTE",id))runtime.api?.setTriggerValue("open_reference",id)
+  }
   runtime.selectAxiom=(button)=>{
     if(!button||button.disabled)return
     const requested=button
@@ -10840,6 +10819,112 @@ function routeGutterScene(runtime,strip,scene){
   return runtime.routeGutter?.sync?.()||null
 }
 
+
+const openingRoutes=new WeakMap()
+function startRouteOpening(root,id,{direct=0,cancel=null,nonce=null}={}){
+  if(!root.isConnected)return
+  const doc=root.ownerDocument,view=doc.defaultView
+  const previous=openingRoutes.get(root)
+  previous?.close()
+  const panel=doc.createElement('section')
+  panel.className='route-opening';panel.dataset.openingReference=id
+  const branches=[
+    ['#ba845c','M10 27 C53 27 49 57 95 57',10,27],
+    ['#719ab4','M10 86 C55 86 55 57 95 57',10,86],
+    ['#69a59b','M95 57 C139 57 140 34 181 34',95,57],
+    ['#9480a9','M95 57 C142 57 139 82 181 82',181,82],
+    ['#b798b0','M181 34 C223 34 219 57 263 57',181,34],
+    ['#b39164','M181 82 C223 82 219 57 263 57',263,57]
+  ]
+  const drawing=branches.map(([color,d,x,y])=>
+    `<g class="route-strand" color="${color}"><path d="${d}"/><path d="${d}" pathLength="1"/><circle cx="${x}" cy="${y}" r="3.7"/></g>`).join('')
+  panel.innerHTML=`<div class="route-opening-body"><svg aria-hidden="true" viewBox="0 0 274 110">${drawing}</svg><h2 class="route-opening-title" data-care-ui>Opening routes</h2><p class="route-opening-count" role="status"></p><div class="route-opening-meter" role="progressbar" aria-label="Opening routes"><i></i></div></div>`
+  // The viewer lives outside the reader's shadow tree. Keep its visibility
+  // tied to this screen, including when several embedded readers share a host.
+  let shell=root
+  while(shell.getRootNode().host)shell=shell.getRootNode().host
+  const marker=doc.createElement('span')
+  marker.dataset.careRouteLoading='';marker.style.display='none'
+  const body=panel.firstElementChild,status=body.querySelector('[role=status]'),meter=body.querySelector('[role=progressbar]')
+  const number=n=>n.toLocaleString(doc.documentElement?.lang||undefined)
+  const savedFocus=root.getRootNode().activeElement
+  let frame,painted=false,settled=false,fraction=0
+  const inert=new Set()
+  const observer=new view.MutationObserver(()=>{if(panel.parentNode!==root)close()})
+  function mount(){
+    if(panel.parentNode!==root)root.append(panel)
+    if(!marker.isConnected)(shell===root?panel:shell).append(marker)
+    for(const node of root.children)if(node!==panel&&!node.inert){node.inert=true;inert.add(node)}
+  }
+  function close(){
+    view.cancelAnimationFrame(frame)
+    if(nonce)view.removeEventListener('care-route-progress',receiveProgress)
+    observer.disconnect();marker.remove();panel.remove()
+    for(const node of inert)node.inert=false
+    openingRoutes.delete(root)
+  }
+  function advance(value){
+    if(!(value>fraction))return
+    fraction=value
+    const percent=value===1?100:Math.min(99,Math.round(100*value))
+    meter.style.setProperty('--route-progress',percent+'%')
+    meter.setAttribute('aria-valuenow',String(percent))
+  }
+  function progress({links,books,total,stage}){
+    const labels=[]
+    if(Number.isInteger(links))labels.push(number(links)+(links===1?' route connection':' route connections'))
+    if(Number.isInteger(books)&&total>0){
+      // Request accepted, then each book traced, then the finished desk painted.
+      advance((1+books)/(2+total))
+      meter.setAttribute('aria-valuetext',number(books)+' of '+number(total)+' books')
+      labels.push(number(books)+' / '+number(total)+' books')
+    }
+    const completed={selected:2,sources:3,counted:3,projected:4,wording:5}[stage]
+    if(completed)advance(completed/6)
+    if(labels.length)status.textContent=labels.join(' · ')
+  }
+  function ready(reference){
+    if(!painted){close();return}
+    mount()
+    if(settled)return
+    settled=true
+    progress({links:reference?.route_edges?.length})
+    advance(1)
+    meter.removeAttribute('aria-valuetext')
+    const returnFocus=panel.contains(root.getRootNode().activeElement)
+    const reveal=()=>{
+      close()
+      if(returnFocus)(root.querySelector('.route-history-actions button:not(:disabled),[data-close-route]')||root).focus({preventScroll:true})
+    }
+    frame=view.requestAnimationFrame(()=>{frame=view.requestAnimationFrame(reveal)})
+  }
+  status.textContent=direct?number(direct)+(direct===1?' direct citation':' direct citations'):'Tracing connections…'
+  advance(nonce?1/12:.05)
+  if(cancel){
+    const button=doc.createElement('button');button.type='button';button.textContent='Cancel'
+    const leave=()=>{close();cancel();if(savedFocus?.isConnected)savedFocus.focus({preventScroll:true})}
+    button.onclick=leave;panel.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();leave()}}
+    body.append(button)
+  }
+  function receiveProgress({detail}){
+    if(!root.isConnected){close();return}
+    if(!settled&&detail?.id===id&&detail.nonce===nonce)progress(detail)
+  }
+  if(nonce)view.addEventListener('care-route-progress',receiveProgress)
+  panel.addEventListener('care-route-progress',event=>{if(!settled)progress(event.detail)})
+  const opening={id,close,ready,mount}
+  openingRoutes.set(root,opening);mount();observer.observe(root,{childList:true})
+  if(cancel)body.lastElementChild.focus({preventScroll:true})
+  frame=view.requestAnimationFrame(()=>{painted=true})
+  return opening
+}
+function reconcileRouteOpening(root,reference,pending=false){
+  const opening=openingRoutes.get(root)
+  if(!opening)return
+  if(reference?.id===opening.id){opening.ready(reference);return}
+  if(pending)opening.mount()
+  else opening.close()
+}
 
 // Keep mounted paths and gradients alive while their geometry follows scroll.
 // Replacing the live SVG on every frame restarts its CSS transitions in WebKit.
@@ -14617,8 +14702,14 @@ function renderStudyDesk(component,localNavigation=false){
       setRouteLabEnabled(runtime,true,false)
     }
     runtime.routeLab?.receive(data,component.routeLabReceipt,localNavigation)
+    const settleOpening=()=>{
+      const opening=openingRoutes.get(root)
+      if(!opening)return
+      const ref=[data.connection?.reference,data.reference,...arr(data.connection?.other_stacks).map(s=>s.reference)].find(r=>r?.id===opening.id)
+      reconcileRouteOpening(root,ref,Boolean(runtime.corpusRouteIntent&&!runtime.corpusRouteIntent.closeEvent||runtime.navigation?.desired?.layer==='ROUTE'))
+    }
     const reused=reuseStudyDeskRender(runtime,{...component,data},renderSignature)
-    if(reused){runtime.routeLab?.watchSelected();studyNavigationPrefetch(runtime);return reused}
+    if(reused){settleOpening();runtime.routeLab?.watchSelected();studyNavigationPrefetch(runtime);return reused}
     const finishRender=beginStudyDeskRender(runtime)
     const supportsScrollLock=libraryScrollLockAvailable(data)
     if(supportsScrollLock)root.dataset.scrollLock=String(runtime.scrollLock??false)
@@ -14915,6 +15006,7 @@ function renderStudyDesk(component,localNavigation=false){
     // has its own older saved scroll position or a different number of panes.
     runtime.restoreBookMapPosition?.()
     delete runtime.restoreBookMapPosition
+    settleOpening()
     publishReadingDestination(root,readingScope)
     runtime.routeLab?.watchSelected()
     const turn=runtime.chapterTurn, timingView=root.ownerDocument.defaultView
@@ -14926,6 +15018,7 @@ function renderStudyDesk(component,localNavigation=false){
     const locale=readerLocale(data), stopInterface=observeInterface(root,locale,readerInterfaceLocales[locale])
     return finishRender(()=>{runtime.routeLab?.detach();if(runtime.routeGutter)cleanupRouteGutter(runtime);stopInterface();stopFamilyMap();stopScrollLock();stopWritingSource();stopLineageReader();stopShelfReader();stopCleanSource();stopReadingRunPocket();stopShelfHistory();stopExplore();runtime.releaseLibrarySelectionControls?.();stopPaneKeyFocus();stopContextMenus();stopReadingFocus();stopPaneReading();stopStudioCopy();runtime.cleanupAxiomStudioUses?.();runtime.cleanupAxiomCopy?.();runtime.cleanupTypesetPassageDismissal?.();runtime.cleanupTitleView?.();runtime.cleanupVibrantView?.();runtime.cleanupBeautifulText?.();runtime.cleanupReaderMenus?.();runtime.cleanupConnectionView?.();view?.removeEventListener("care-reference-viewer-ready",runtime.onViewerReady);runtime.closeBookMenu();runtime.cleanupConnectionDiscovery?.();runtime.cleanupBuildVersionMenu?.();runtime.cleanupOriginalDownloads?.();runtime.cleanupOriginalFormats?.();runtime.cleanupSheetVersionMenu?.();runtime.cleanupPaneBookmarks?.();runtime.cleanupSliderJumpMenu?.();root.removeEventListener("contextmenu",runtime.onBookContextMenu);root.removeEventListener("scroll",runtime.onBookMenuScroll,true);root.ownerDocument.removeEventListener("pointerdown",runtime.onBookMenuOutside,true);root.ownerDocument.removeEventListener("pointerdown",runtime.onShelfActionsOutside,true);view?.removeEventListener("resize",runtime.onBookMenuResize);stopCorpusPagePaint();stopBookMap();stopPaneScrollbar();stopTrackZoom();stopWorkspaceWatch();stopDialogueWatch();runtime.stopOriginalReader?.();runtime.stopOriginalReader=null;stopWorkspaceFit();resize?.disconnect();const current=INSTANCES.get(parentElement);if(current!==runtime)return;root.removeEventListener("click",runtime.onClick);root.removeEventListener("keydown",runtime.onKey);root.removeEventListener("wheel",runtime.onWheel,true);root.removeEventListener("input",runtime.onShelfInput);root.removeEventListener("change",runtime.onShelfInput);root.removeEventListener("change",runtime.onConnectionChange);root.removeEventListener("change",runtime.onVersionChange);root.removeEventListener("scroll",runtime.onConnectionTabsScroll,true);root.removeEventListener("scroll",runtime.onCorpusRouteScroll,true);root.removeEventListener("pointerdown",runtime.onSliderStart);root.ownerDocument.removeEventListener("pointerup",runtime.onSliderEnd);root.ownerDocument.removeEventListener("pointercancel",runtime.onSliderEnd);root.removeEventListener("input",runtime.onSliderInput);root.removeEventListener("change",runtime.onSliderChange);root.removeEventListener("pointerup",runtime.onSliderChange);root.removeEventListener("input",runtime.onRouteDirectionInput);root.removeEventListener("change",runtime.onRouteDirectionChange);root.removeEventListener("scroll",runtime.queueThreads,true);root.removeEventListener("toggle",runtime.queueThreads,true);root.removeEventListener("toggle",runtime.onSectionToggle,true);root.removeEventListener("toggle",runtime.onRouteReadingToggle,true);for(const event of ["pointerover","pointerout","focusin","focusout"])root.removeEventListener(event,runtime.onRouteHover);if(runtime.threadFrame&&view){view.cancelAnimationFrame(runtime.threadFrame);runtime.threadFrame=null}runtime.threadMotion=null;runtime.threadPaintDirty=false;if(runtime.scrollTimer&&view)view.clearTimeout(runtime.scrollTimer)})
   } catch(error) {
+    openingRoutes.get(root)?.close()
     delete root.dataset.careReadingReady
     INSTANCES.get(parentElement)?.disposeDialoguePlayer?.()
     root.innerHTML=`<div class="inspector-empty"><div><b>THE DESK COULD NOT DRAW</b><p>${esc(error?.stack||error)}</p></div></div>`
@@ -20199,7 +20292,12 @@ function renderCompareRouteDesk(component,root,state,route){
     view.dispatchEvent(new view.CustomEvent('care-reference-select',{cancelable:true,detail}))
     return true
   }
-  const send=payload=>{if(!requesting){requesting=true;component.setTriggerValue('action',payload)}}
+  const send=payload=>{
+    if(requesting)return
+    requesting=true
+    if(payload.action==='route')startRouteOpening(root,payload.id)
+    component.setTriggerValue('action',payload)
+  }
   const controller=new AbortController(),signal=controller.signal
   root.addEventListener('click',event=>{
     if(bookmark(event))return
@@ -20269,6 +20367,8 @@ function renderCompareDesk(component){
   let state=COMPARE_DESKS.get(root)
   if(!state){state={root,controls:{},pins:new Map(),selected:new Map(),sheets:new Map()};COMPARE_DESKS.set(root,state)}
   const signature=readerLocale(data)+"|"+compareDeskRenderSignature(data),bookmarks=compareDeskBookmarkSignature(data)
+  const routeDesk=data.compare_route_desk
+  reconcileRouteOpening(root,routeDesk?.focus&&{id:routeDesk.focus.id,route_edges:routeDesk.edges})
   const reused=reuseCompareDeskRender(state,component,signature,bookmarks)
   if(reused)return reused
   state.component=component
@@ -20369,6 +20469,7 @@ function renderCompareDesk(component){
     if(differenceStatus)differenceStatus.textContent=compareSourceLinksStatus(comparison,sourceSelection())
     const detail={kind:passage?'passage':'axiom',id,scope:referenceScope,open:false}
     if(routes){
+      startRouteOpening(root,id)
       view.dispatchEvent(new view.CustomEvent('care-compare-route-open'))
       component.setTriggerValue('action',{kind:detail.kind,id,scope:referenceScope,action:'route',sheet:model.unit.id||model.unit.raw_unit_id,reading:model.reading,nonce:`${Date.now()}-${Math.random()}`})
     }else view.dispatchEvent(new view.CustomEvent('care-reference-select',{cancelable:true,detail}))
