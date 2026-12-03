@@ -1,4 +1,4 @@
-import {exploreDisplay, setExploreDisplay, explorePreferenceEvent} from './native/shelf-explore-preference.mjs?v=81b41d7c082707dd';
+import {exploreDisplay, setExploreDisplay, explorePreferenceEvent} from './native/shelf-explore-preference.mjs?v=455143df7f279ae2';
 function publicReaderCardCache(limit=1536){
   let owner=null,context='';const cards=new Map();
   return (id,nextOwner,nextContext,build)=>{
@@ -10,21 +10,21 @@ function publicReaderCardCache(limit=1536){
   };
 }
 
-import {bookTitle} from './saved-translations.mjs?v=81b41d7c082707dd';
+import {bookTitle,selectedVariant} from './saved-translations.mjs?v=455143df7f279ae2';
 import {readingStorageKey} from './auth.mjs';
 import {chooseBookOpening,bindBookOpeningPreference} from './book-opening.mjs';
 import {loadText} from './resource-loader.mjs?v=20261018';
-import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=81b41d7c082707dd';
+import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=455143df7f279ae2';
 import {bookPane,publishedCorpusRoute} from './public-corpus-route.mjs';
-import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=81b41d7c082707dd';
-import {observeInterface} from './native/reader-interface.mjs?v=81b41d7c082707dd';
-import {readerInterfaceLocales,loadInterfaceLabels} from './native/reader-interface-locales.mjs?v=81b41d7c082707dd';
-import mountReader from './native/study-desk.mjs?v=81b41d7c082707dd';
+import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=455143df7f279ae2';
+import {observeInterface} from './native/reader-interface.mjs?v=455143df7f279ae2';
+import {readerInterfaceLocales,loadInterfaceLabels} from './native/reader-interface-locales.mjs?v=455143df7f279ae2';
+import mountReader from './native/study-desk.mjs?v=455143df7f279ae2';
 
-import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=81b41d7c082707dd';
-import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=81b41d7c082707dd';
+import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=455143df7f279ae2';
+import {librarySortMetadata,createLibrarySort} from './library-sort.mjs?v=455143df7f279ae2';
 import {reconcileReadings,closeReading,standaloneBookState,READING_STYLES} from './reading-workspace.mjs';
-import {createTabMenus,createWorkspaceHistory,createBookAddressing,cleanSourceHref,paneSourceEdition,manuscriptHash,updateLibraryMenu,installFixedWorkbenchPreferences,NUMOGRAM_READING_STYLE,numogramDemonTarget,readSearchPageRoute,searchPageRouteParams,bookRouteUnitState,createSearchPageReady} from './web-workspace.mjs?v=20261121-source-reader';
+import {createTabMenus,createWorkspaceHistory,createBookAddressing,cleanSourceHref,paneSourceEdition,manuscriptHash,updateLibraryMenu,installFixedWorkbenchPreferences,installPhoneWorkbench,NUMOGRAM_READING_STYLE,numogramDemonTarget,readSearchPageRoute,searchPageRouteParams,bookRouteUnitState,createSearchPageReady} from './web-workspace.mjs?v=20261121-source-reader';
 import {copyStudioLibraryReference,copyStudioSource,createStudioWorkspace} from './studio-workspace.mjs';
 import {bindWorkspaceBackHistory} from './native/workspace-history-menu.mjs';
 import {createNumoCompanion} from './native/numogram-companion.mjs';
@@ -38,7 +38,7 @@ installFixedWorkbenchPreferences(window,document);
 
 const $ = selector => document.querySelector(selector);
 const desktopRooms = new Set(['preparation','lineage','compare','run-room']);
-const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=81b41d7c082707dd');
+const loadNumogram=()=>import('./native/numogram-atlas.mjs?v=455143df7f279ae2');
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Public mode uses the original browser collection; accounts have separate saves.
 const storageKey = key => readingStorageKey(key,document.documentElement.dataset);
@@ -138,6 +138,7 @@ export async function start(loader, css, scope){
  const host=$('#reader');host.replaceChildren(...host.querySelectorAll(':scope > #care-published-catalogue'));const shadow=host.attachShadow({mode:'open'});
  shadow.innerHTML=`<style data-study-style>${css}</style><style>${scope}</style><div class="study-desk" data-study-desk data-skin="care" tabindex="0" style="height:100%;min-height:0"></div><div class="field-desk" data-field-desk hidden style="height:100%;min-height:0"></div>`;
  const studyStyle=shadow.querySelector('[data-study-style]');
+ const updatePhoneEdge=installPhoneWorkbench(document,shadow.querySelector('[data-study-desk]'));
  const savedHost=$('[data-saved-library]');
  const studioHost=$('#studio-workspace'),setsHost=$('#study-sets-view');
  const desktopRoomHost=$('#desktop-room');
@@ -177,14 +178,14 @@ export async function start(loader, css, scope){
  const viewerHost=document.createElement('div');viewerHost.hidden=true;document.body.append(viewerHost);const viewerShadow=viewerHost;
  let mountViewer,mountField,viewerPromise,fieldPromise,fieldStyle;
  async function ensureViewer(){
-  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=81b41d7c082707dd'),loadText('./native/reference-viewer.css?v=81b41d7c082707dd'),loadText('./native/reference-viewer.html?v=81b41d7c082707dd')]).then(([module,viewerCSS,viewerHTML])=>{
+  if(!viewerPromise)viewerPromise=Promise.all([import('./native/reference-viewer.mjs?v=455143df7f279ae2'),loadText('./native/reference-viewer.css?v=455143df7f279ae2'),loadText('./native/reference-viewer.html?v=455143df7f279ae2')]).then(([module,viewerCSS,viewerHTML])=>{
    mountViewer=module.default;
    viewerHost.innerHTML=`<style>.care-reference-component{--st-text-color:#ece8df;--st-background-color:#0e1117;--st-secondary-background-color:#171c23;--st-font:system-ui,sans-serif;--st-code-font:ui-monospace,monospace}${viewerCSS}\n.crv-tool-rate,.crv-tool-quality,.crv-tool-collect,.crv-tool-sheet,.crv-tool-reveal-sheet{display:none!important}.crv-text p:first-child{margin-top:0}.crv-text p:last-child{margin-bottom:0}</style>${viewerHTML}`;
   }).catch(error=>{viewerPromise=null;throw error;});
   return viewerPromise;
  }
  async function ensureField(){
-  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=81b41d7c082707dd'),loadText('./native/study-field.css?v=81b41d7c082707dd')]).then(([module,fieldCSS])=>{
+  if(!fieldPromise)fieldPromise=Promise.all([import('./native/study-field.mjs?v=455143df7f279ae2'),loadText('./native/study-field.css?v=455143df7f279ae2')]).then(([module,fieldCSS])=>{
    mountField=module.default;fieldStyle=document.createElement('style');fieldStyle.media='not all';
    // Keep the bottom save control still when pointer entry reveals trace links.
    fieldStyle.textContent=fieldCSS+`\n.field-desk .field-item[data-open-item] .item-links{display:flex;visibility:hidden}.field-desk .field-item[data-open-item]:hover .item-links,.field-desk .field-item[data-open-item]:focus-within .item-links{visibility:visible}`;
@@ -436,6 +437,7 @@ export async function start(loader, css, scope){
    }
   }
   document.body.toggleAttribute('data-workbench-shelf',isShelf());
+  updatePhoneEdge();
   paintRoomChrome();
   const searchLabel=readerInterfaceLocales[state.interfaceLanguage]?.Search||'Search';
   $('#workbench-search-title').textContent=isManuscript()?(manuscriptTabs.get(keyNow)?.title||'Untitled'):view==='workspace'?tabDetails(keyNow).title||searchLabel:searchLabel;
@@ -810,11 +812,16 @@ export async function start(loader, css, scope){
   if(localeSelect)localeSelect.value=Object.hasOwn(readerInterfaceLocales,code)?code:'en';
 
  }
- function paint(){
+ function syncReadingPreference(){
   const preferred=readLocal('care-reading-language',null);
   if(preferred && state.readingLanguage!==preferred){
    state.readingLanguage=preferred;state.readingLanguages={};state.paneVersions={};state.outlineResponse={};state.outlineUnits=[];
   }
+ }
+ const routeLanguageLoads=new WeakMap();
+ function paint(){
+  syncReadingPreference();
+  if(view==='workspace' && state.mapRoute)refreshMapRouteLanguage();
   const locale=String(readLocal('care-interface-language',navigator.language||'en')).toLowerCase().split(/[-_]/)[0];
   state.interfaceLanguage=Object.hasOwn(readerInterfaceLocales,locale)?locale:'en';
   paintInterface(state.interfaceLanguage);
@@ -884,8 +891,12 @@ export async function start(loader, css, scope){
    const model=state.mapModel||loader.bookMap(state.workId), work=adapter.workFor(state.workId);
    if(model && work && (!embedded || companionCorpusWork===work.id)) {
     const route=model.routes[work.id], wb=payload.stack.care_path.find(p=>p.type==='WB');
+    const unit=wb && work.units.find(u=>u.id===wb.id);
+    const variant=unit && selectedVariant(unit,work,state);
+    const boundReading=!wb?.sheet_versions?.is_translation || (variant && variant.id===wb.sheet_versions.selected_id
+      && variant.source_sha256===unit.sha256 && variant.revision===unit.revision);
     payload.book_map={...model,current:work.id,tab:(embedded?'companion:'+companionId:'public:'+model.corpus)+(state.mapDocument?'|field':''),
-     bookRoute:wb?.id===route.unit && !wb.sheet_versions?.is_translation ? route : null};
+     bookRoute:wb?.id===route.unit && boundReading ? route : null};
     payload.book_map.route_intent=state.mapIntent||'';
     if(state.mapRoute)payload.connection={...state.mapRoute,selection:state.mapSelection,
       route_history:{can_back:state.mapPosition>0,can_forward:state.mapPosition<state.mapTrail.length-1}};
@@ -1055,10 +1066,31 @@ export async function start(loader, css, scope){
  window.addEventListener('storage',event=>{
   if([storageKey('care-reading-language'),storageKey('care-interface-language')].includes(event.key))paint();
  });
+ function mapReadingPreference(){
+  return {readingLanguage:state.readingLanguage,readingLanguages:state.readingLanguages,paneVersions:state.paneVersions};
+ }
+ async function loadMapRoute(model,scope,id){
+  syncReadingPreference();
+  const preference=mapReadingPreference();
+  const connection=await publishedCorpusRoute(fieldFor(model.field),model,scope,id,work=>loader.routeBook(work,preference));
+  return {...connection,readingKey:JSON.stringify(preference)};
+ }
+ function refreshMapRouteLanguage(){
+  const previous=state.mapRoute, key=JSON.stringify(mapReadingPreference());
+  if(previous.readingKey===key || routeLanguageLoads.get(previous)===key)return;
+  routeLanguageLoads.set(previous,key);
+  const current=()=>state.mapRoute===previous && routeLanguageLoads.get(previous)===key
+    && JSON.stringify(mapReadingPreference())===key && view==='workspace';
+  loadMapRoute(state.mapModel,previous.pane_id,previous.reference_id).then(connection=>{
+   if(current()){state={...state,mapRoute:connection};paint();}
+  }).catch(error=>{if(current())notice(error.message);}).finally(()=>{
+   if(routeLanguageLoads.get(previous)===key)routeLanguageLoads.delete(previous);
+  });
+ }
  async function openMapRoute(model,scope,id,nonce,position){
   const request=++routeRequest,work=state.workId;
   try{
-   const connection=await publishedCorpusRoute(fieldFor(model.field),model,scope,id,loader.routeBook);
+   const connection=await loadMapRoute(model,scope,id);
    if(request!==routeRequest||state.workId!==work||view!=='workspace')return;
    const trail=position==null?[...(state.mapTrail||[]).slice(0,(state.mapPosition??-1)+1),{scope,id}].slice(-80):state.mapTrail;
    state={...state,mapModel:model,mapRoute:connection,mapIntent:nonce,mapTrail:trail,
@@ -1383,7 +1415,7 @@ export async function start(loader, css, scope){
      companionCorpusEntry={work:work.id,focus,reference:p.get('corpus_route')||'',nonce:'corpus-entry:'+request};
      if(p.has('corpus_route')){
       const id=p.get('corpus_route'),scope=p.get('scope');
-      const connection=await publishedCorpusRoute(fieldFor(map.field),map,scope,id,loader.routeBook);
+      const connection=await loadMapRoute(map,scope,id);
       if(request!==routeRequest)return;
       Object.assign(state,{mapModel:map,mapRoute:connection,mapTrail:[{id,scope}],mapPosition:0,referenceId:''});
      }
@@ -1514,8 +1546,11 @@ export async function start(loader, css, scope){
  $('[data-numo-tools]').onclick=()=>numoWorkspace?.openTools();
  for(const menu of toolbarMenus){
   menu.addEventListener('toggle',()=>{
-   if(!menu.open)return;
-   for(const other of toolbarMenus)if(other!==menu)other.open=false;
+   if(!menu.open){
+    if(menu===libraryMenu&&menu.contains(settingsMenu))settingsMenu.open=false;
+    return;
+   }
+   for(const other of toolbarMenus)if(other!==menu&&!other.contains(menu)&&!menu.contains(other))other.open=false;
    if(menu===libraryMenu){closeReadingMenu();syncTabMenus.dismiss();}
   });
   if(menu!==libraryMenu)menu.addEventListener('click',event=>{
@@ -1558,7 +1593,7 @@ export async function start(loader, css, scope){
  });
  document.addEventListener('keydown',event=>{
   if(event.key==='Escape'){
-   const menu=toolbarMenus.find(item=>item.open);
+   const menu=settingsMenu.open?settingsMenu:toolbarMenus.find(item=>item.open);
    if(menu){menu.open=false;menu.querySelector('summary').focus();event.preventDefault();return;}
   }
   if(event.defaultPrevented||event.isComposing||event.shiftKey||event.altKey||event.metaKey===event.ctrlKey)return;

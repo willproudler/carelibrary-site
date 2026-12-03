@@ -4,6 +4,7 @@ import {readFile,writeFile,mkdir,realpath} from 'node:fs/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {incoming} from '../library-core.mjs';
+import {savedVariants, paneTitle, editorialSourceTitle} from '../saved-translations.mjs';
 import {projectCorpusMap} from './public-corpus-map.mjs';
 import {gzipSync} from 'node:zlib';
 import {materializePublicLibrary} from './materialize-public-library.mjs';
@@ -42,6 +43,46 @@ function paneHeader(pane) {
     ...(translations?{translations:rows(translations).map(paneHeader)}:{})};
 }
 
+// Edges always come from the recorded edition. Fetch its saved wording separately by language.
+function routeAssets(work, addFile) {
+  const languages = new Map(), sources = new Map(work.sources.map(source => [source.chapter_id, source]));
+  const panes = [...work.units, ...work.sources].map(unit => {
+    const source = Array.isArray(unit.paragraphs);
+    const entries = source ? unit.paragraphs : rows(unit.sections).flatMap(section => section.items);
+    const addresses = new Set(entries.map(item => item.id));
+    const routeRows = entries.map(item => {
+      const refs = incoming(item).map(link => link.id);
+      return refs.length ? [item.id,item.text,refs] : [item.id,item.text];
+    });
+    routeRows.push([unit.id,unit.title,entries.map(item => item.id)]);
+    for (const variant of savedVariants(unit)) {
+      if (!unit.sha256 || variant.source_sha256 !== unit.sha256 || variant.revision !== unit.revision) continue;
+      const language = variant.language_code, state = {readingLanguage:language, paneVersions:{[unit.id]:variant.id}};
+      const title = editorialSourceTitle(source ? unit : sources.get(unit.id),work,state,unit) || paneTitle(unit,work,state);
+      const items = Object.create(null), sections = Object.create(null);
+      for (const section of variant.sections || []) {
+        sections[section.number] = section.name;
+        for (const item of section.items) if (addresses.has(item.id)) items[item.id] = item.text;
+      }
+      for (const item of variant.paragraphs || []) {
+        if (addresses.has(item.id) && item.kind !== 'display' &&
+            (!item.source_paragraph_ids || (item.source_paragraph_ids.length === 1 && item.source_paragraph_ids[0] === item.id))) {
+          items[item.id] = item.text;
+        }
+      }
+      items[unit.id] = title;
+      if (!languages.has(language)) languages.set(language,Object.create(null));
+      languages.get(language)[variant.id] = {unit:unit.id,title,items,sections};
+    }
+    return {unit_id:unit.id,title:unit.reading_title || unit.title,version:unit.revision,layer:source?'SOURCE':unit.layer,rows:routeRows};
+  });
+  const identity = {work:work.id,seal:work.seal};
+  const {url} = addFile('route',{...identity,title:work.title,panes});
+  const translations = Object.fromEntries([...languages].map(([language,variants]) =>
+    [language,addFile('route',{...identity,language,variants}).url]));
+  return {url,seal:work.seal,translations};
+}
+
 export function createPublicAssetPlan(data,{coverVariants={}}={}) {
   if(!Array.isArray(data.works))throw Error('The public export has no works.');
   if(Object.keys(coverVariants).length)data=deliveryCovers(data,coverVariants);
@@ -71,7 +112,7 @@ export function createPublicAssetPlan(data,{coverVariants={}}={}) {
       else if(owners[id]!==owner)throw Error(`A book reference crosses a book boundary: ${item.id} -> ${id}`);
     }
   };
-  const assets={version:1,revision:digest(encode(data)),works:Object.create(null)};
+  const assets={version:1,revision:digest(encode(data)),works:Object.create(null),route_books:Object.create(null)};
   for(const work of data.works){
     for(const source of rows(work.sources))for(const item of rows(source.paragraphs))verify(item,work.id);
     for(const unit of rows(work.units)){
@@ -79,6 +120,7 @@ export function createPublicAssetPlan(data,{coverVariants={}}={}) {
       for(const section of rows(unit.sections))for(const item of rows(section.items))verify(item,work.id);
     }
     assets.works[work.id]=addFile('work',work);
+    assets.route_books[work.id]=routeAssets(work,addFile);
   }
   if(lateral){
     for(const id of rows(lateral.parents)){if(!owners[id])throw Error(`Missing lateral parent: ${id}`);dependencies.add(owners[id]);}
@@ -153,24 +195,6 @@ export async function buildPublicAssets(root=fileURLToPath(new URL('..',import.m
     const comparison = JSON.parse(await readFile(resolve(root,'data/kant-readings/index.json'),'utf8'));
     if (comparison.edition !== kant.version_work_id) throw Error('The comparison belongs to another Kant edition.');
     catalog.kant_compare = {url:'/library.html#view=compare&book=kant&readings=models',models:comparison.shelf_models};
-  }
-  // Routes fetch canonical citations for the participating books, without their translations or full reader chrome.
-  const routeBooks=catalog.public_assets.route_books={};
-  for(const work of data.works){
-    const panes=[...work.units,...work.sources].map(unit=>{
-      const source=Array.isArray(unit.paragraphs);
-      const entries=source?unit.paragraphs:(unit.sections||[]).flatMap(s=>s.items||[]);
-      const rows=entries.map(item=>{
-        const refs=incoming(item).map(link=>link.id);
-        return refs.length?[item.id,item.text,refs]:[item.id,item.text];
-      });
-      // Some saved citations address an entire sheet.
-      rows.push([unit.id,unit.title,entries.map(item=>item.id)]);
-      return {unit_id:unit.id,title:unit.reading_title||unit.title,version:unit.revision,layer:source?'SOURCE':unit.layer,rows};
-    });
-    const content=encode({work:work.id,seal:work.seal,title:work.title,panes});
-    const url='./data/chunks/route-'+digest(content).slice(0,24)+'.json';
-    files.set(url,content);routeBooks[work.id]={url,seal:work.seal};
   }
   for (const field of (data.fields || []).filter(f => f.field === 'corpus' && f.bundle_url)) {
     if (!/^\.\/data\/fields\/[a-f0-9]+-[a-f0-9]+\.json$/.test(field.bundle_url)) throw Error('Invalid published corpus URL.');

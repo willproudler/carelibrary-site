@@ -86,7 +86,7 @@ export function mountNumogramHeaderSearch({host, onOpenNumogram, onOpenReference
   const compact = $('[data-aq-compact]');
   const openButton = $('[data-aq-open]');
   const cache = new Map();
-  const mobile = frame.matchMedia('(max-width: 740px)');
+  const compactLayout = frame.matchMedia('(min-width: 481px) and (max-width: 740px)');
   let active = false;
   let expanded = false;
   let calculation = null;
@@ -125,7 +125,7 @@ export function mountNumogramHeaderSearch({host, onOpenNumogram, onOpenReference
 
   function close({restoreFocus = false} = {}) {
     if (!expanded) return;
-    if (restoreFocus) (mobile.matches ? compact : input).focus({preventScroll:true});
+    if (restoreFocus) (compactLayout.matches ? compact : input).focus({preventScroll:true});
     clearRequest();
     setExpanded(false);
   }

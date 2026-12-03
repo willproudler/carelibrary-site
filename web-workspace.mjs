@@ -33,6 +33,68 @@ export function installFixedWorkbenchPreferences(window, document) {
 
 // A native chamber address reflects the instrument's current selection and
 // takes precedence over the initial demon link supplied by a public page.
+// Both the interactive Library and public NUMO links use the same phone header.
+export function installPhoneWorkbench(doc, desk) {
+  const phone = doc.defaultView.matchMedia('(max-width: 480px)');
+  const menu = doc.querySelector('#workbench-library-menu');
+  const settings = doc.querySelector('#workbench-settings');
+  const tools = settings.parentElement;
+  const label = settings.querySelector('.mobile-more-label');
+  const originalLabel = label.textContent;
+  const theme = doc.querySelector('meta[name="theme-color"]');
+  const defaultColor = theme?.content || '#0d1015';
+
+  function updateEdge() {
+    const body = doc.body;
+    const numo = body.dataset.workbenchView === 'numogram';
+    const shelf = body.hasAttribute('data-workbench-shelf') && body.dataset.workbenchView === 'library';
+    const color = phone.matches && (numo || shelf) ? (numo ? '#000000' : '#121313') : defaultColor;
+    if (theme && theme.content !== color) theme.content = color;
+    doc.documentElement.style.setProperty('--care-phone-edge', color);
+  }
+
+  function arrangeShelf() {
+    const toolbar = desk?.querySelector(':scope > .library-window > .library-toolbar');
+    const more = toolbar?.querySelector('.library-more');
+    if (!more || phone.matches === toolbar.hasAttribute('data-phone-shelf')) return;
+    const filters = toolbar.querySelector('.library-filters');
+    const sort = toolbar.querySelector('.library-sort');
+    const panel = more.querySelector('.library-more-panel');
+    more.open = false;
+    if (phone.matches) {
+      const fields = doc.createElement('div');
+      fields.className = 'phone-shelf-fields';
+      const caption = doc.createElement('span');
+      caption.textContent = sort.querySelector('select').getAttribute('aria-label');
+      sort.prepend(caption);
+      fields.append(sort, ...filters.children);
+      panel.prepend(fields);
+    } else {
+      const fields = panel.querySelector('.phone-shelf-fields');
+      sort.querySelector('span').remove();
+      more.parentElement.prepend(sort);
+      filters.append(...fields.children);
+      fields.remove();
+    }
+    toolbar.toggleAttribute('data-phone-shelf', phone.matches);
+  }
+
+  function arrange() {
+    if (!menu.hidden) {
+      settings.open = false;
+      if (phone.matches) menu.querySelector('.library-home').after(settings);
+      else tools.append(settings);
+      label.textContent = phone.matches ? settings.querySelector('summary').title : originalLabel;
+    }
+    arrangeShelf();
+    updateEdge();
+  }
+  if (desk) new MutationObserver(arrangeShelf).observe(desk, {childList: true});
+  phone.addEventListener('change', arrange);
+  arrange();
+  return updateEdge;
+}
+
 export function numogramDemonTarget(params, demons) {
   const id=params.get('demon');
   if(params.get('view')!=='numogram'||params.get('numo')||!/^MESH-[0-9]{2}$/.test(id||''))return null;

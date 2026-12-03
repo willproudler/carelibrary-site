@@ -1,4 +1,5 @@
 import {session} from './auth.mjs';
+import {installPhoneWorkbench} from './web-workspace.mjs';
 
 const app=document.getElementById('care-search-app');
 const shellLoads=new WeakMap();
@@ -58,6 +59,7 @@ async function publicNumogram(route){
  const host=app.querySelector('#reader');host.replaceChildren();
  document.documentElement.dataset.careSearchAnonymous='true';
  document.body.dataset.workbenchView='numogram';
+ installPhoneWorkbench(document);
  const demon=reference.demons.find(item=>item.id===route.demon);
  const rendered=event=>{
   if(!event.composedPath().includes(host))return;

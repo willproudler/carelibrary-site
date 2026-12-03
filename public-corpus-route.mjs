@@ -4,7 +4,7 @@ import {fieldReference,loadPublicField} from './public-fields.mjs';
 const indices = new WeakMap();
 export const bookPane = (work,unit) => 'edition:'+work+':'+unit;
 function bookIndex(book) {
-  if (indices.has(book)) return indices.get(book);
+  if (indices.has(book.panes)) return indices.get(book.panes);
   const items=new Map(), uses=new Map();
   for(const pane of book.panes) for(const row of pane.rows) {
     items.set(row[0],{pane,row});
@@ -13,7 +13,7 @@ function bookIndex(book) {
       uses.get(ref).push(row[0]);
     }
   }
-  const result={items,uses};indices.set(book,result);return result;
+  const result={items,uses};indices.set(book.panes,result);return result;
 }
 export async function publishedCorpusRoute(field,model,scope,id,loadBook) {
   if(!scope||!id)throw Error('This route has no recorded sheet address.');
@@ -67,13 +67,50 @@ export async function publishedCorpusRoute(field,model,scope,id,loadBook) {
   for(const book of books){
     const work=book.work, binding=model.routes[work], {items,uses}=bookIndex(book);
     const paneScope=p=>p.unit_id===binding.unit?binding.scope:bookPane(work,p.unit_id);
+    // A WB at the corpus boundary already has cards and may include a complete
+    // sectioned sheet. Project both from the same edition used for the descent.
+    const display=(item,pane,row)=>{
+      const reading=book.readings?.get(pane.unit_id);
+      const translated=reading && Object.hasOwn(reading.items,row[0]);
+      const text=translated?reading.items[row[0]]:row[1];
+      if(text!==item.text){
+        delete item.reading_html;
+        delete item.reading_block_html;
+        delete item.reading_text;
+      }
+      item.text=text;
+      if(translated){
+        item.reading_variant_id=reading.variant;
+        item.language_code=reading.language;
+        if(reading.sections[item.section_number])item.section_name=reading.sections[item.section_number];
+      }
+      return item;
+    };
+    const origin=panes.get(binding.scope), whole=items.get(binding.unit)?.pane;
+    if(origin && whole && origin.unit_id===whole.unit_id){
+      const title=book.readings?.get(whole.unit_id)?.title || whole.title;
+      const projected={...origin,reading_title:title,work_title:book.title};
+      if(scope===binding.scope){
+        const byId=new Map((origin.items||[]).map(item=>{
+          const entry=items.get(item.id);
+          return [item.id,entry?.pane===whole?display({...item},whole,entry.row):item];
+        }));
+        projected.items=[...byId.values()];
+        projected.sections=(origin.sections||[]).map(section=>{
+          const rows=(section.items||[]).map(item=>byId.get(item.id)||item);
+          return {...section,items:rows,name:rows[0]?.section_name||section.name};
+        });
+      }
+      panes.set(binding.scope,projected);
+    }
     const make=({pane,row})=>{
-      const saved=paneScope(pane);
-      if(!panes.has(saved))panes.set(saved,{id:saved,unit_id:pane.unit_id,layer:pane.layer,title:pane.title,
-        reading_title:pane.title,work_id:work,work_title:book.title,version:pane.version,role:'origin'});
-      return addCard({id:row[0],text:row[1],source_pane:saved,unit_id:pane.unit_id,work_id:work,
-        work_title:book.title,sheet_title:pane.title,title:pane.title,layer:pane.layer,resolved:true,
-        kind:pane.layer==='SOURCE'?'passage':row[0]===pane.unit_id?'sheet':'axiom'});
+      const saved=paneScope(pane), title=book.readings?.get(pane.unit_id)?.title || pane.title;
+      if(!panes.has(saved))panes.set(saved,{id:saved,unit_id:pane.unit_id,layer:pane.layer,title,
+        reading_title:title,work_id:work,work_title:book.title,version:pane.version,role:'origin'});
+      const card=addCard({id:row[0],source_pane:saved,unit_id:pane.unit_id,work_id:work,
+        layer:pane.layer,resolved:true,kind:pane.layer==='SOURCE'?'passage':row[0]===pane.unit_id?'sheet':'axiom'});
+      Object.assign(card,{work_title:book.title,sheet_title:title,title});
+      return display(card,pane,row);
     };
     const first=items.get(id),outgoing=Boolean(bookId&&first?.pane.layer==='SOURCE');
     if(bookId){
@@ -106,6 +143,7 @@ export async function publishedCorpusRoute(field,model,scope,id,loadBook) {
   const routeEdges=[...edges.values()];
   const reference={...root,route_layers:layers,route_edges:routeEdges,
     source_passages:layers.SOURCE||[],route_mode:root.kind==='passage'?'outgoing':'incoming'};
+  if(root.built_from)reference.built_from=root.built_from.map(c=>cards.get(key(c.source_pane,c.id))||c);
   return {id:'map-corpus:'+model.corpus,title:model.title,field:'corpus',reference,reference_id:id,pane_id:scope,
     bundle:{panes:[...usedPanes.values()],map_stage_scopes:model.nodes.filter(n=>n.sheet).map(n=>n.sheet.scope)}};
 }

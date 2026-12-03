@@ -1,4 +1,5 @@
 /* The catalogue is small; complete books are fetched only when opened. */
+import {readingLanguage, selectedVariant, bookTitle} from './saved-translations.mjs';
 const emptyLateral=()=>({id:'',title:'',parents:[],sections:[]});
 const message='This reading could not load. Please try again.';
 const immutableURL=/^\.\/data\/chunks\/(?:work|lateral|references|map|route)-[a-f0-9]{24}\.json$/;
@@ -115,12 +116,33 @@ export function createLibraryLoader(catalog,{fetch:fetcher=globalThis.fetch.bind
     if(model.corpus!==corpus)throw Error('The published corpus map has changed.');
     return model;
   }
-  async function routeBook(id) {
-    const descriptor=assets.route_books?.[id];
-    if(!descriptor)throw Error('This edition has no published source routes.');
-    const book=await once(descriptor.url,()=>chunk(descriptor));
-    if(book.work!==id||book.seal!==descriptor.seal)throw Error('The route belongs to another book edition.');
-    return book;
+  async function routeBook(id,state = {}) {
+    const descriptor=assets.route_books?.[id], work=byId.get(id);
+    if(!descriptor || !work)throw Error('This edition has no published source routes.');
+    const language=readingLanguage(work,state), preference={...state,readingLanguage:language};
+    const choices=new Map(), languages=new Set();
+    for(const pane of [...work.units,...work.sources]){
+      const choice=selectedVariant(pane,work,preference);
+      if(choice && descriptor.translations?.[choice.language_code]){
+        choices.set(pane.id,choice);
+        languages.add(choice.language_code);
+      }
+    }
+    const [book,...saved]=await Promise.all([descriptor.url,...[...languages].map(code=>descriptor.translations[code])]
+      .map(url=>once(url,()=>chunk({url}))));
+    if(book.work!==id || book.seal!==descriptor.seal)throw Error('The route belongs to another book edition.');
+    const byLanguage=new Map();
+    for(const [i,code] of [...languages].entries()){
+      const file=saved[i];
+      if(file.work!==id || file.seal!==book.seal || file.language!==code)throw Error('The route translation belongs to another edition or language.');
+      byLanguage.set(code,file.variants);
+    }
+    const readings=new Map();
+    for(const [unit,choice] of choices){
+      const reading=byLanguage.get(choice.language_code)?.[choice.id];
+      if(reading?.unit===unit)readings.set(unit,{...reading,variant:choice.id,language:choice.language_code});
+    }
+    return {...book,title:bookTitle(work,preference),readings};
   }
   async function ensureBookMap(id,corpus) {
     const descriptor = corpus ? assets.corpus_maps?.[corpus] : assets.book_maps?.[id];

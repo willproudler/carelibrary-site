@@ -625,3 +625,28 @@ main > :is(#studio-workspace, #study-sets-view) { flex: 1; min-height: 0; min-wi
 
 /* These public workbench choices are fixed across new and older readers. */
 .care-library-shell :is([data-care-toolbar-labels-toggle], [data-care-slider-arrows-toggle]) { display: none !important; }
+
+@media (max-width: 480px) {
+  html:has(.care-library-shell), body.care-library-shell { background-color: var(--care-phone-edge, #0d1015); }
+  body.care-library-shell[data-workbench-shelf] { padding-bottom: 0; }
+
+  body.care-library-shell .app-header.beta-workbench {
+    --care-mobile-bar-height: 48px;
+    padding-block: 1px;
+  }
+  .care-library-shell .app-header.beta-workbench .workbench-search {
+    width: min(16rem, calc(100% - 1rem));
+  }
+  .care-library-shell .app-header.beta-workbench #library-command-menu > .workbench-settings > summary {
+    display: flex; width: 100% !important; min-height: 44px !important;
+    align-items: flex-start; padding-inline: .56rem; color: inherit;
+  }
+  #library-command-menu > .workbench-settings > summary .mobile-more-mark { display: none; }
+  #library-command-menu > .workbench-settings > summary .mobile-more-label { display: inline !important; }
+  .care-library-shell .app-header.beta-workbench #library-command-menu > .workbench-settings > .workbench-menu {
+    position: static; width: auto; min-width: 0; max-height: none; overflow: visible;
+    border: 0; border-left: 1px solid var(--workbench-line); margin-left: .6rem; box-shadow: none;
+  }
+  body[data-workbench-view="numogram"] .beta-workbench .workbench-switch { display: none; }
+  body[data-workbench-view="numogram"] .reading-tabbar { background-color: #000; }
+}
