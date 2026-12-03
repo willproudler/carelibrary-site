@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {readFile,writeFile,mkdir,realpath} from 'node:fs/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
+import {incoming} from '../library-core.mjs';
 import {projectCorpusMap} from './public-corpus-map.mjs';
 import {gzipSync} from 'node:zlib';
 import {materializePublicLibrary} from './materialize-public-library.mjs';
@@ -153,6 +154,24 @@ export async function buildPublicAssets(root=fileURLToPath(new URL('..',import.m
     if (comparison.edition !== kant.version_work_id) throw Error('The comparison belongs to another Kant edition.');
     catalog.kant_compare = {url:'/library.html#view=compare&book=kant&readings=models',models:comparison.shelf_models};
   }
+  // Routes fetch canonical citations for the participating books, without their translations or full reader chrome.
+  const routeBooks=catalog.public_assets.route_books={};
+  for(const work of data.works){
+    const panes=[...work.units,...work.sources].map(unit=>{
+      const source=Array.isArray(unit.paragraphs);
+      const entries=source?unit.paragraphs:(unit.sections||[]).flatMap(s=>s.items||[]);
+      const rows=entries.map(item=>{
+        const refs=incoming(item).map(link=>link.id);
+        return refs.length?[item.id,item.text,refs]:[item.id,item.text];
+      });
+      // Some saved citations address an entire sheet.
+      rows.push([unit.id,unit.title,entries.map(item=>item.id)]);
+      return {unit_id:unit.id,title:unit.reading_title||unit.title,version:unit.revision,layer:source?'SOURCE':unit.layer,rows};
+    });
+    const content=encode({work:work.id,seal:work.seal,title:work.title,panes});
+    const url='./data/chunks/route-'+digest(content).slice(0,24)+'.json';
+    files.set(url,content);routeBooks[work.id]={url,seal:work.seal};
+  }
   for (const field of (data.fields || []).filter(f => f.field === 'corpus' && f.bundle_url)) {
     if (!/^\.\/data\/fields\/[a-f0-9]+-[a-f0-9]+\.json$/.test(field.bundle_url)) throw Error('Invalid published corpus URL.');
     const bytes = await readFile(resolve(root,field.bundle_url));
@@ -164,7 +183,9 @@ export async function buildPublicAssets(root=fileURLToPath(new URL('..',import.m
     const content = encode(map), hash = digest(content), url = './data/chunks/map-' + hash.slice(0,24) + '.json';
     files.set(url,content);
     const byWork = catalog.public_assets.book_maps ||= Object.create(null);
-    for (const work of map.books) byWork[work] ||= {url,corpus:map.corpus};
+    const descriptor={url,corpus:map.corpus};
+    (catalog.public_assets.corpus_maps||={})[map.corpus]=descriptor;
+    for (const work of map.books) if(field===betaCorpus||!byWork[work])byWork[work]=descriptor;
   }
   await mkdir(resolve(root,'data/chunks'),{recursive:true});
   for(const [url,contents] of files)await writeFile(resolve(root,url),contents);

@@ -3,8 +3,8 @@
   "source": "care_platform/study_field_component.py",
   "assets": {
     "study-field.html": "9ff36c3645baf23fda3e43f416755dd512bc46bfd25aa6a4f6dbb71c84762c61",
-    "study-field.css": "b9fef0d8df6803dbefc92bf0505a4d1d65c4c0fac5dffd99881941671abb0618",
-    "study-field.mjs": "275d38c4584e778362cf2bb64dd5f6f21e29e902115363560584f3d9144c8c0b"
+    "study-field.css": "31dd8c655772cc3542fc0d06b688a2567ec988246c9c92340fb66d1386631818",
+    "study-field.mjs": "46e5840566a70baab0bfcf1680c84e4b9164eecc430b25b371e88d2f24c78e56"
   },
   "compatibility_changes": [
     "Apply public reading controls within embedded corpus book readers"

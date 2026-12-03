@@ -86,8 +86,8 @@ export function fieldPayload(field, adapter, state = {}) {
   return {field:{...field.bundle,member_load_errors,...saved,reading_downloads_available:false,saved_panes:[...(saved.saved_panes||[]),...bookmarks],
     favourite_axiom_ids:[...new Set(favourites)],saved_focus:state.fieldSavedFocus},stacks,reference:state.fieldReference || null};
 }
-export function fieldReference(field, paneId, referenceId) {
-  if (field.reference_mode === 'preserved-on-demand') return preservedReference(field.bundle, paneId, referenceId);
+export function fieldReference(field, paneId, referenceId, {completeCorpus=false}={}) {
+  if (field.reference_mode === 'preserved-on-demand') return preservedReference(field.bundle, paneId, referenceId, completeCorpus);
   const entries = field.references || {};
   const exact = entries[`${paneId}|${referenceId}`];
   if (exact) return exact;
@@ -166,7 +166,7 @@ function traces(item, immediate) {
 }
 
 /** Follow exact preserved versions; compact corpora include their WB ancestry. */
-function preservedReference(bundle, paneId, referenceId) {
+function preservedReference(bundle, paneId, referenceId, completeCorpus) {
   if (!bundle || !referenceId) return null;
   const index = fieldIndex(bundle);
   if (!paneId) {
@@ -195,8 +195,8 @@ function preservedReference(bundle, paneId, referenceId) {
   };
   const root = cardFor(selectedPane,selected), layers = {}, direct = [], edges = [];
   const corpusPreview = bundle.field === 'corpus' && bundle.preview_depth === 'WB';
-  // The public corpus deliberately ends at its saved whole books. Its terminal
-  // cards remain readable without reporting omitted deep routes as broken links.
+  // These preserved panes end at WB. The Library can continue through an exact published edition.
+  const complete=corpusPreview && completeCorpus;
   if (corpusPreview && selectedPane.layer === 'WB') return {
     ...root,route_layers:{},built_from:[],route_edges:[],route_truncated:false,
     unresolved_reference_count:0,route_mode:'immediate',source_passages:[],
@@ -209,9 +209,9 @@ function preservedReference(bundle, paneId, referenceId) {
     const {pane:parentPane,item:parentItem,depth} = queue[next];
     if (corpusPreview && parentPane.layer === 'WB') continue;
     const sources = traces(parentItem,index.stepwise);
-    if (depth >= 6) {truncated ||= sources.length > 0; continue;}
+    if (!complete && depth >= 6) {truncated ||= sources.length > 0; continue;}
     for (const [id,kind] of sources) {
-      if (emitted.size >= 256) {truncated = true; break;}
+      if (!complete && emitted.size >= 256) {truncated = true; break;}
       const matched = resolve(id,parentPane);
       let card;
       if (matched) card = cardFor(matched.pane,matched.item);

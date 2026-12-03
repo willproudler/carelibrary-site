@@ -1,7 +1,7 @@
 /* The catalogue is small; complete books are fetched only when opened. */
 const emptyLateral=()=>({id:'',title:'',parents:[],sections:[]});
 const message='This reading could not load. Please try again.';
-const immutableURL=/^\.\/data\/chunks\/(?:work|lateral|references|map)-[a-f0-9]{24}\.json$/;
+const immutableURL=/^\.\/data\/chunks\/(?:work|lateral|references|map|route)-[a-f0-9]{24}\.json$/;
 
 export async function fetchPublicJSON(url,{fetch:fetcher=globalThis.fetch.bind(globalThis),cache='default',timeout=45000,retries=1,baseURL=import.meta.url}={}) {
   for(let attempt=0;;attempt++){
@@ -108,8 +108,22 @@ export function createLibraryLoader(catalog,{fetch:fetcher=globalThis.fetch.bind
     });
   }
   const maps = new Map();
-  async function ensureBookMap(id) {
-    const descriptor = assets.book_maps?.[id];
+  async function corpusMap(corpus) {
+    const descriptor=assets.corpus_maps?.[corpus];
+    if(!descriptor)return;
+    const model=await once(descriptor.url,()=>chunk(descriptor));
+    if(model.corpus!==corpus)throw Error('The published corpus map has changed.');
+    return model;
+  }
+  async function routeBook(id) {
+    const descriptor=assets.route_books?.[id];
+    if(!descriptor)throw Error('This edition has no published source routes.');
+    const book=await once(descriptor.url,()=>chunk(descriptor));
+    if(book.work!==id||book.seal!==descriptor.seal)throw Error('The route belongs to another book edition.');
+    return book;
+  }
+  async function ensureBookMap(id,corpus) {
+    const descriptor = corpus ? assets.corpus_maps?.[corpus] : assets.book_maps?.[id];
     if (!descriptor) return;
     const model = await once(descriptor.url, () => chunk(descriptor));
     if (model.corpus !== descriptor.corpus || !model.books.includes(id)) throw Error('The map belongs to another edition.');
@@ -140,7 +154,7 @@ export function createLibraryLoader(catalog,{fetch:fetcher=globalThis.fetch.bind
     return null;
   }
   async function ensureReference(id){const owner=await ownerFor(id);if(!owner)throw Error('This saved reference is no longer in the public collection.');return owner===data.lateral.id?ensureLateral():ensureWork(owner);}
-  return {data,comparisonWorks,modelReadings,ensureModelBook,ensureBookMap,bookMap:id=>maps.get(id),ensureWork,ensureWorks,ensureLateral,ensureAll,ownerFor,ensureReference,isWorkLoaded:value=>loaded.has(resolveId(value))};
+  return {data,comparisonWorks,modelReadings,ensureModelBook,corpusMap,routeBook,ensureBookMap,bookMap:id=>maps.get(id),ensureWork,ensureWorks,ensureLateral,ensureAll,ownerFor,ensureReference,isWorkLoaded:value=>loaded.has(resolveId(value))};
 }
 
 let sharedLibrary;

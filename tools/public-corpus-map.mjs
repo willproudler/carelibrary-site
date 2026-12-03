@@ -39,17 +39,18 @@ export function projectCorpusMap(field, bundle, works) {
         const number = (counts.get(lane) || 0) + 1;
         counts.set(lane,number); lanes.set(lane,kind);
         const items = new Map(pane.items.map(item => [item.id, item]));
-        const parents = pane.origin_pane_ids.map(key => [scopes.get(key), new Set(panes.get(key).items.map(i => i.id))]);
+        const parents = pane.origin_pane_ids.map(key => ({scope:key,node:scopes.get(key),items:new Set(panes.get(key).items.map(i=>i.id))}));
         const sections = pane.sections.map(section => ({name:section.name, number:section.number,
           items:section.item_ids.map(key => {
             const item = items.get(key);
             if (!item) throw Error('Missing published corpus item.');
-            const sources = new Set();
+            const ownersByNode = new Map();
             for (const ref of item.source_trace || []) {
-              const owners = parents.filter(([,ids]) => ids.has(ref));
-              if (owners.length === 1 && owners[0][0]) sources.add(owners[0][0]);
+              const owners = parents.filter(parent=>parent.items.has(ref));
+              if (owners.length===1 && owners[0].node)ownersByNode.set(owners[0].node,owners[0].scope);
             }
-            return {id:key, text:item.text, address:item.address, sources:[...sources]};
+            return {id:key, text:item.text, address:item.address, source_trace:item.source_trace||[],
+              sources:[...ownersByNode.keys()],source_scopes:[...ownersByNode.values()]};
           })}));
         const short = kind === 'CB' ? field.title : lane.replace(':',' L') + ' · ' + number;
         nodes.set(id,{id,kind,lane,number,short,title:pane.title || short,children,

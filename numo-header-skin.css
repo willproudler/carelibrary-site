@@ -21,8 +21,11 @@ body.care-library-shell[data-workbench-view="numogram"] .app-header.beta-workben
 body[data-workbench-view="numogram"] .beta-workbench .brand :is(.brand-name, .brand-mark) { display: none; }
 body[data-workbench-view="numogram"] .beta-workbench .brand::before {
   content: "";
+  position: static;
   flex: none;
-  inline-size: 4.4rem;
+  border: 0;
+  border-radius: 0;
+  inline-size: var(--care-brand-button-width,4.4rem);
   block-size: 2.25rem;
   background: var(--numo-phosphor);
   -webkit-mask: url("/assets/care-header-mark.svg") center / contain no-repeat;

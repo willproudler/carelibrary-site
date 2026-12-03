@@ -1440,6 +1440,7 @@ function mountCorpusMapWindow(panel, model, api, settings, actions){
   const reading=Boolean(actions.readingBook);
   if(settings.size==='mini'&&!actions.canDock)settings.size='small';
   if(reading && settings.size==='medium')settings.size='large';
+  if(reading && actions.canDock && phone.matches)settings.size='mini';
   const periods=corpusWorkPeriods(model.books.map(id=>outer.get(id)));
   const head=make('header','map-bar'),controls=make('div','map-window-controls');
   const minimise=reading?null:createPaneControl(document,'minimize','−'),size=createPaneControl(document,'size','');
@@ -2010,15 +2011,19 @@ function mountCorpusMapWindow(panel, model, api, settings, actions){
   }
   inner.onscroll=queue;corpus.addEventListener('scroll',queue);
   const observer=new ResizeObserver(()=>{gestures?.reset();queue();api.redraw();});observer.observe(surface);
-  phone.addEventListener('change',paintView);
+  const resizePhone=()=>{
+    if(reading && actions.canDock && phone.matches)changeSize('mini');
+    else paintView();
+  };
+  phone.addEventListener('change',resizePhone);
   paintView();
-  return {showReading:()=>changeSize('small'),toggleDrawer,refresh:paintView,refreshReadout:paintReadout,draw:queue,followStrip,selection:innerNode,mark(ids,edges=null){if(!actions.bookTree){markedUnits=new Set(ids);markedEdges=edges;}queue();},
+  return {showReading:()=>changeSize(phone.matches&&actions.canDock?'mini':'small'),toggleDrawer,refresh:paintView,refreshReadout:paintReadout,draw:queue,followStrip,selection:innerNode,mark(ids,edges=null){if(!actions.bookTree){markedUnits=new Set(ids);markedEdges=edges;}queue();},
     restoreFocus(){elements.get(innerPick)?.focus({preventScroll:true});},
     clearInner(){innerPick='';settings.inner='';},
     followReading(id){if(graph?.nodes.has(id))selectInner(id,false);},
     search(value){if(value&&settings.layer==='book'&&!both())changeLayer('corpus');else paintView();},
     outerSelection(){innerPick='';settings.inner='';if(both())settings.layer='corpus';},
-    destroy(){gestures?.destroy();inner.onscroll=null;panel.removeEventListener('keydown',keyStep);observer.disconnect();phone.removeEventListener('change',paintView);corpus.removeEventListener('scroll',queue);cancelAnimationFrame(frame);}};
+    destroy(){gestures?.destroy();inner.onscroll=null;panel.removeEventListener('keydown',keyStep);observer.disconnect();phone.removeEventListener('change',resizePhone);corpus.removeEventListener('scroll',queue);cancelAnimationFrame(frame);}};
 }
 // Use the mounted buttons for hit testing at every magnification. Capture the
 // original target so that an ordinary press still produces its native click.
