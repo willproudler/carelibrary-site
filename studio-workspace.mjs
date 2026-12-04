@@ -516,7 +516,7 @@ const futureActions = {
 
 export function createStudioWorkspace({
   host, account = null, guestDrafts = false, preview = false, navigate, onChange = () => {},
-  onBesideChange = () => {}, onSearch = () => {},
+  onBesideChange = () => {}, onSearch = () => {}, onLibraryHome = () => {},
   searchBooks = () => [], api = studioDraftApi(), binderApi = studioBinderApi(),
 }) {
   const doc = host.ownerDocument;
@@ -786,6 +786,28 @@ export function createStudioWorkspace({
     else mounted?.root.querySelector('[data-library-dock]:not([hidden]) [data-action="minimize-library"]')?.click();
   }
 
+  function openLibraryHome() {
+    const dock = mounted?.root.querySelector('[data-library-dock]');
+    if (mode !== 'studio' || !libraryDock || !dock || dock.hidden || dock.inert) return openLibrary();
+    const frame = dock.querySelector('[data-library-frame]:not([hidden]):not([data-library-staging])');
+    const page = frame?.contentDocument?.documentElement;
+    const atHome = page?.hasAttribute('data-library-companion')
+      ? page.hasAttribute('data-companion-at-home') : libraryDock.mode === 'library';
+    if (atHome) onLibraryHome();
+    else {
+      setLibraryDock('');
+      renderEditor();
+    }
+    return true;
+  }
+
+  host.addEventListener('care:studio-library-home', event => {
+    const frame = mounted?.root.querySelector('[data-library-frame]:not([hidden]):not([data-library-staging])');
+    if (mode !== 'studio' || !frame || event.composedPath()[0] !== frame) return;
+    event.preventDefault();
+    openLibraryHome();
+  });
+
   function draftPaper() {
     return reader?.draftPaper() || mounted?.root.querySelector('[data-paper]');
   }
@@ -1031,7 +1053,8 @@ export function createStudioWorkspace({
           await scanLibrary(action, editor);
           break;
         case 'history-open':
-          if (action.kind === 'library') setLibraryDock('');
+          if (action.kind === 'library' && writingMode === 'studio') after = openLibraryHome;
+          else if (action.kind === 'library') setLibraryDock('');
           else after = () => fullFeature('CARE the Librarian');
           break;
         case 'read':
@@ -1375,7 +1398,7 @@ export function createStudioWorkspace({
   const initialAccount = account;
   account = null;
   setAccount(initialAccount, {useLocal: guestDrafts});
-  return {show, hide, showBeside, closeBeside, syncBesideRoute, setAccount, command, deferNavigation, openLibrary, minimizeLibrary, draftLines, showAQMargins, loadDraftIndex, pickerData,
+  return {show, hide, showBeside, closeBeside, syncBesideRoute, setAccount, command, deferNavigation, openLibrary, openLibraryHome, minimizeLibrary, draftLines, showAQMargins, loadDraftIndex, pickerData,
     get canWriteBeside() { return Boolean(store); },
     get besideOpen() { return Boolean(besideRequest); },
     get besideRequest() { return besideRequest; },

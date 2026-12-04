@@ -226,6 +226,7 @@ export async function start(loader, css, scope){
  }
  const studio=createStudioWorkspace({
   host:studioHost,account,guestDrafts,preview:localPreview,navigate:navigateDocument,
+  onLibraryHome:()=>showReading(''),
   searchBooks:()=>data.works.map(work=>({work_id:work.id,title:work.title,author:work.author})),
   onSearch:query=>spotlight.open(query),
   onBesideChange(){if(view==='workspace'||view==='compare')paint();},
@@ -388,6 +389,7 @@ export async function start(loader, css, scope){
  const roomTitles={laterals:'Laterals',corpuses:'Corpora',dialogues:'Dialogues',numogram:'Numogram',studio:'Studio',reader:'Reader',preparation:'Import',compare:'Compare','run-room':'Run Room',saved:'Saved','study-sets':'Study sets'};
  const shelfRooms={lateral:'laterals',corpus:'corpuses',dialogue:'dialogues'};
  function paintRoomChrome(){
+  if(libraryCompanion)document.documentElement.toggleAttribute('data-companion-at-home',view==='library');
   const room=view==='library'?shelfRooms[host.dataset.careShelfTheme]:
    view==='workspace'?shelfRooms[fieldFor(state.mapDocument||state.connectionId)?.field||(state.connectionId?'lateral':'')]:view;
   document.body.dataset.workbenchRoom=room||'';
@@ -1573,7 +1575,11 @@ export async function start(loader, css, scope){
  document.querySelectorAll('.beta-workbench [data-page=library],.companion-library-home').forEach(link=>link.addEventListener('click',event=>{
   if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
   event.preventDefault();
-  if(isManuscript()&&link.matches('[data-page=library]')&&studio.openLibrary())return;
+  if(isManuscript()&&link.matches('[data-page=library]')&&studio.openLibraryHome())return;
+  if(libraryCompanion&&!readingSplitCompanion&&link.matches('.companion-library-home')&&window.frameElement){
+   const home=new CustomEvent('care:studio-library-home',{bubbles:true,composed:true,cancelable:true});
+   if(!window.frameElement.dispatchEvent(home))return;
+  }
   showReading('');
  }));
  function moveHistory(step){

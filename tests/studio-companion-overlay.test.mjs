@@ -261,3 +261,26 @@ test('the Beta Library command keeps its mounted editor and document route', () 
   assert.equal(view.location.hash, '#view=studio&draft=draft');
   assert.deepEqual(draft, {id: 'draft', html: '<p>Still typing.</p>', scrollTop: 800});
 });
+
+test('Studio Home opens or resumes the side panel, returns a book to its shelf, then leaves Studio', () => {
+  const source = readFileSync(new URL('../studio-workspace.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('  function openLibraryHome()');
+  const end = source.indexOf("\n  host.addEventListener(", start);
+  const actions = [];
+  const page = {atHome: true, hasAttribute(name) {
+    return name === 'data-library-companion' || (name === 'data-companion-at-home' && this.atHome);
+  }};
+  const dock = {hidden: true, inert: false, querySelector: () => ({contentDocument: {documentElement: page}})};
+  const mounted = {root: {querySelector: () => dock}};
+  const home = new Function('mounted', 'openLibrary', 'onLibraryHome', 'setLibraryDock', 'renderEditor',
+    "const mode='studio', libraryDock={mode:'library'};\n" + source.slice(start, end) + '\nreturn openLibraryHome;')(
+    mounted, () => { actions.push('open pane'); dock.hidden = dock.inert = false; return true; },
+    () => actions.push('main shelf'), fragment => { assert.equal(fragment, ''); actions.push('pane shelf'); },
+    () => { page.atHome = true; });
+  home(); home();
+  assert.deepEqual(actions.splice(0), ['open pane', 'main shelf']);
+  page.atHome = false;
+  dock.inert = true;
+  home(); home(); home();
+  assert.deepEqual(actions, ['open pane', 'pane shelf', 'main shelf']);
+});
