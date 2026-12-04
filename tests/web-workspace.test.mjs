@@ -81,7 +81,7 @@ test('Library Home and workspace commands live in the CARE Library dropdown, lea
   const menu=html.slice(html.indexOf('id="workbench-library-menu"'),html.indexOf('class="workbench-history"'));
   assert.match(menu,/<div id="workbench-rooms" aria-label="Rooms">/);
   assert.ok(menu.indexOf('data-care-room="library"') < menu.indexOf('data-workspace-file-action="library"'));
-  assert.match(menu,/data-care-room="compare"/);
+  assert.match(menu,/<a data-care-room="compare" data-page="compare" href="#view=compare&amp;book=kant&amp;readings=models">/);
   assert.doesNotMatch(html,/<dialog id="workbench-rooms"/);
   assert.match(menu,/<summary[^>]*aria-label="CARE Library menu"/);
   assert.match(menu,/workbench-brand-chevron/);

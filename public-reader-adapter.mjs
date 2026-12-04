@@ -48,6 +48,7 @@ const unique = values => [...new Set(values)];
 const text = value => String(value ?? '');
 const escape = value => text(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const BASE_LAYERS = ['CH','CL','MC','WB'];
+const leadingAxiomRoles = /^(?:\s*(\*{0,2})\[(?:Persistent|Mutating|Emergent|Attractor|Terminal)\]\1(?!\()\s*)+/i;
 const positiveInteger = value => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
 function publicSourcePassageNumber(canonical, position) {
   return positiveInteger(canonical?.sequence) || positiveInteger(canonical?.sequence_number)
@@ -138,7 +139,8 @@ export function createPublicReaderAdapter(data, options) {
   const usesFor = (id, work) => array(index.outgoing.get(id)).filter(link => inScope(index.nodes.get(link.id), work));
 
   function nativeItem(item, section, position, unit, renditionType) {
-    const display = publicReadingText(item);
+    // Model editions can have axioms outside the catalogue's precomputed display text.
+    const display = publicReadingText(item).replace(leadingAxiomRoles, '');
     return {
       id:item.id, local_id:item.id.split(':').slice(1).join(':'), text:item.text,
       reading_html:inline(display), reading_block_html:block(display), reading_text:display,

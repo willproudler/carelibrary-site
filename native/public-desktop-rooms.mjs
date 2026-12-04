@@ -130,7 +130,6 @@ async function mountLineage(host, work, adapter, go, initial) {
 async function mountCompare(host, work, adapter, go, initial, options) {
   const models = options.modelReadings;
   const sheets = models ? orderedSheets(work, unit => models.readings[0].positions[unit.id]) : translatedSheets(work);
-  const active = new Set(models?.shelf_models.map(row => row.id));
   const modelById = new Map(models?.readings.map(row => [row.id, row]));
   const [{default: mount}, {stage, root}] = await Promise.all([
     import('./study-desk.mjs'), surface(host, './study-desk.css', doc => {
@@ -146,6 +145,7 @@ async function mountCompare(host, work, adapter, go, initial, options) {
   }
   const opening = initial || models?.shelf_sheet || models?.opening;
   let sheet = sheets.find(row => row.id === opening) || sheets[0];
+  const active = new Set(models?.shelf_models.map(row => row.id).filter(id => modelById.get(id)?.positions[sheet.id]));
   let modelAdapter = models ? createPublicReaderAdapter({works:await models.sheet(sheet.id)}, {partial:true}) : null;
   let moveId = 0;
   async function move(next) {
@@ -208,8 +208,8 @@ async function mountCompare(host, work, adapter, go, initial, options) {
         sheet:projected && {...projected, work_id:owner, work_title:work.title, author:work.author, compare_scope:scope},
         versions:projected?.sheet_versions, sealed:false};
     });
-    const choices = (models?.readings || []).filter(row => !active.has(row.id)).map(row => {
-      const model = row.models[(row.positions[sheet.id] || row.positions[models.opening])[1]];
+    const choices = (models?.readings || []).filter(row => !active.has(row.id) && row.positions[sheet.id]).map(row => {
+      const model = row.models[row.positions[sheet.id][1]];
       return {work_id:row.id, model_label:model.label, provider_mark_html:model.brand_html, available:true};
     });
     finish?.();

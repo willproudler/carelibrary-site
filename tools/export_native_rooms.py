@@ -17,7 +17,7 @@ HTML_END = "    <!-- End shared desktop Rooms -->"
 PANEL = ".st-key-care_study_rooms_panel"
 DESKTOP_CARD = PANEL + " button"
 WEB_CARD = ".rooms-menu > :is(a, button)"
-WEB_ROUTES = {"laterals": "laterals", "corpuses": "corpuses", "numo": "numogram"}
+WEB_ROUTES = {"laterals": "laterals", "corpuses": "corpuses", "numo": "numogram", "compare": "compare"}
 WEB_BANNERS = {**WEB_ROUTES, "writing_studio": "studio", "care_reader": "reader"}
 
 
@@ -79,7 +79,11 @@ def room_rows(rooms):
                    f'<use href="/assets/ui-icons/workbench.svg#{escape(icon)}"/></svg>')
         room = f' data-care-room="{escape(name)}"'
         if view := WEB_ROUTES.get(name):
-            opening = f'<a{room} data-page="{view}" href="#view={view}">'
+            destination = f"#view={view}"
+            if name == "compare":
+                destination += "&book=kant&readings=models"
+                description = "Read Kant’s Critique of Pure Reason across models"
+            opening = f'<a{room} data-page="{view}" href="{escape(destination)}">'
             note = ""
             closing = "</a>"
         else:

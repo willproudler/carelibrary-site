@@ -84,7 +84,7 @@ async function publicNumogram(route){
  }
  for(const group of app.querySelectorAll('[data-file-group]'))group.hidden=group.dataset.fileGroup!=='numogram';
  for(const link of app.querySelectorAll('a[data-page]')){
-  const view=link.dataset.page;link.href=view==='numogram'?'/numogram/':view==='library'?'/library.html':'/library.html#view='+encodeURIComponent(view);
+  const view=link.dataset.page;link.href=view==='numogram'?'/numogram/':view==='library'?'/library.html':'/library.html'+(link.hash||'#view='+encodeURIComponent(view));
  }
  const login=app.querySelector('[data-public-login]');if(login){login.hidden=false;login.href='/login.html?next='+encodeURIComponent(location.pathname);}
  document.addEventListener('care:numo-history',event=>{
