@@ -1,5 +1,5 @@
 {
-  "version": "care-study-desk/2.367",
+  "version": "care-study-desk/2.368",
   "source": "care_platform/study_desk_component.py",
   "compatibility_changes": [
     "Keep unaligned source translations readable without inventing passage routes",
@@ -7,8 +7,8 @@
     "Reuse shelf menus for published author browsing and private study sets"
   ],
   "assets": {
-    "study-desk.css": "d4eba3e1bd2e4b753531f7d7d2090446f24fc8fe0e2042cf176f3a6d64ef81bb",
-    "study-desk.mjs": "5820d9d107916785aaf2fc1fb27f8cc4a6853663b1f5d3689d0af26e4787fa5c",
+    "study-desk.css": "1cff4c00b2dd372ad95d480402605ad15abaed5a724d77fec98fbfe1f02c5cf1",
+    "study-desk.mjs": "8cdf87c38c0bf04f6bdc4f5a07bed738677b46c51fdad8096433a560a0921bb1",
     "catalogue-titles-ja.mjs": "47c89e3c0d4adc731ff7b42de199455e8da9b8af03b6878ad1e5677c0f6b57ff",
     "shelf-explore-preference.mjs": "8d702bde16442c72db8f3f78acd69d0fea3c360584480209639674b7d7e84b5c",
     "reader-interface.mjs": "14c9d1be50e57a080c7c3bbbfa7d155d5b79cb637c30cd32c60633f507709880",
