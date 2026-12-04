@@ -399,6 +399,24 @@ export function initialiseSourceReader(document, window) {
   body.style.setProperty('--reader-text-size', `${currentTextSize}px`);
   initialisePagedReader(document, window);
   const sourceDocument = document.getElementById('source-document');
+  sourceDocument?.addEventListener('click', event => {
+    const marker = event.target.closest?.('a.passage-marker');
+    if (!marker || body.dataset.passages !== 'true' || event.defaultPrevented || event.button !== 0 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const passage = marker.closest('[data-passage-id]');
+    const sourceId = passage?.closest('[data-source-id]')?.dataset.sourceId;
+    const address = new URL(marker.href, document.baseURI);
+    const target = new URLSearchParams(address.hash.slice(1));
+    if (!sourceId || address.origin !== window.location.origin || address.pathname !== '/library.html' ||
+        target.get('source') !== sourceId || target.get('focus') !== passage.dataset.passageId) return;
+    event.preventDefault();
+    sourceDocument.querySelector('[data-reader-picked]')?.removeAttribute('data-reader-picked');
+    passage.setAttribute('data-reader-picked', '');
+    const detail = {sourceId, passageId:passage.dataset.passageId};
+    if (document.dispatchEvent(new window.CustomEvent('care:open-library-passage', {detail, cancelable:true}))) {
+      window.setTimeout(() => window.location.assign(address.href), 150);
+    }
+  });
   if (sourceDocument && !sourceDocument.careSourcePosition) {
     sourceDocument.careSourcePosition = () => {
       const line = Math.min(100, window.innerHeight * .18);

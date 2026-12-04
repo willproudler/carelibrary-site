@@ -11,7 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 TOOLS = Path(__file__).resolve().parent
 BOOK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H11a2 2 0 0 1 2 2v14.5a2.7 2.7 0 0 0-2-1H6.5A2.5 2.5 0 0 1 4 16V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H15a2 2 0 0 0-2 2v14.5a2.7 2.7 0 0 1 2-1h2.5A2.5 2.5 0 0 0 20 16V5.5Z"/></svg>'
@@ -80,7 +80,7 @@ def _blocks(text: str) -> str:
     return ''.join(output)
 
 
-def _source_body(source: dict) -> str:
+def _source_body(source: dict, library_url: str) -> str:
     from book_seo import _source_text
     text = _source_text(source)
     paragraphs = source.get('paragraphs')
@@ -103,7 +103,9 @@ def _source_body(source: dict) -> str:
         attrs = ' class="source-passage"'
         if identity:
             attrs += ' id="' + escape('ref=' + identity, quote=True) + '" data-passage-id="' + escape(identity, quote=True) + '"'
-            marker = '<a class="passage-marker" href="#' + escape('ref=' + identity, quote=True) + '" data-passage-number="' + str(index) + '" aria-label="' + escape('Passage ' + str(index) + ': ' + identity, quote=True) + '"></a>'
+        if identity and identity.startswith(source['id'] + ':') and re.fullmatch(r'(?:P\d+|S\d+)', identity.rsplit(':', 1)[-1], re.I):
+            href = library_url + '&focus=' + quote(identity, safe='')
+            marker = '<a class="passage-marker" href="' + escape(href, quote=True) + '" data-passage-number="' + str(index) + '" aria-label="Open passage ' + str(index) + ' in Library"></a>'
         else:
             marker = '<span class="passage-marker" data-passage-number="' + str(index) + '" title="Reading paragraph ' + str(index) + ' · display break" aria-hidden="true"></span>'
         output.append('<div' + attrs + '>' + marker + '<div class="passage-copy">' + _blocks(value) + '</div></div>')
@@ -290,7 +292,7 @@ def source_page(work: dict, route_slug: str, origin: str, downloads: list[dict],
             body += '<h2 class="source-section-title"><a href="' + escape(chapter_url, quote=True) + '">' + _section_heading(source_label(work, item)) + '</a></h2>'
         else:
             body += '<h2 class="source-section-title">' + _section_heading(title) + '</h2>'
-        body += '<div class="source-text">' + _source_body(item) + '</div>' if _source_text(item) else '<p class="unavailable" lang="en">This section’s original source text has not been published.</p>'
+        body += '<div class="source-text">' + _source_body(item, _reader_url(work, item['id'])) + '</div>' if _source_text(item) else '<p class="unavailable" lang="en">This section’s original source text has not been published.</p>'
         body += '</section>'
     body += '</div>'
     if section:

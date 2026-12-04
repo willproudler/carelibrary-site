@@ -132,6 +132,8 @@ class SourceReaderTests(unittest.TestCase):
         self.assertIn('<html lang="fr">', html)
         self.assertIn("Édition originale", html)
         self.assertIn("ref=RAW_ONE:P1", page.ids)
+        self.assertTrue(any(link.get("href") == "/library.html#book=existing-book&source=RAW_ONE&focus=RAW_ONE%3AP1"
+                            for link in page.links))
         self.assertEqual([passage.get("data-passage-id") for passage in page.passages if passage.get("id")],
                          ["RAW_ONE:P1", "RAW_ONE:P2"])
         self.assertEqual({row["format"] for row in book["downloads"]}, {"txt", "md", "epub", "pdf", "docx"})

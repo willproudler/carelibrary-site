@@ -207,6 +207,16 @@ body[data-reader-theme="blue"] {
 }
 .source-text p { margin: 0; }
 .source-passage { position: relative; }
+body[data-passages="true"] [data-reader-picked]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: -.12em;
+  height: 1px;
+  background: linear-gradient(to right, var(--paper-ink), transparent);
+  opacity: .58;
+  pointer-events: none;
+}
 .source-subheading { margin: 1.7em 0 .65em; font: 550 1.17em/1.25 var(--serif); letter-spacing: -.015em; }
 .source-passage:first-child .source-subheading { margin-top: 0; }
 .source-text [id] { scroll-margin-top: 42px; }

@@ -208,7 +208,7 @@ export function createPublicReaderAdapter(data, options) {
     const canonicalPositions = new Map(array(source.paragraphs).map((row, position) => [row.id, position]));
     const displayTitle = editorialSourceTitle(source,source.work,state) || publicSourceDisplayTitle(source);
     const result = {
-      raw_unit_id:source.id, care_unit_id:source.chapter_id, chapter_number:source.order,
+      raw_unit_id:source.id, public_library_book:source.work.slug, care_unit_id:source.chapter_id, chapter_number:source.order,
       sequence_number:source.order, ...paneReadingTitle(source,source.work,state), label:readingPaneTitle(source,source.work,state),
       ...(displayTitle ? {title:displayTitle, reading_title:displayTitle} : {}),
       source_rendition_type:renditionType,
