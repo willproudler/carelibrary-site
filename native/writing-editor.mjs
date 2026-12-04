@@ -17871,6 +17871,18 @@ export default function(component) {
         unmountWritingEditor(runtime);
       });
     };
+    render.rememberReaderPosition = draft => {
+      const well = runtime.a4?.well;
+      if (!well || runtime.compact || runtime.docId !== draft) return;
+      runtime.measureWritingScroll?.();
+      rememberWritingModePosition(well.ownerDocument.defaultView, "reader", draft, well, runtime.paper.children, "data-block-id", {
+        top: well.getBoundingClientRect().top + writingViewportInset(well),
+        zoom: runtime.documentZoom?.snapshot(),
+        layout: {binderOpen: root.classList.contains("binder-open"), pageLayout: runtime.continuous ? "continuous" : "paper",
+          footnotes: writingModeFootnotes(runtime)},
+        documentOf: () => runtime.docId,
+      });
+    };
     root[writingEditorMount] = render;
   }
   return root[writingEditorMount](component);
@@ -18153,11 +18165,6 @@ function unmountWritingEditor(runtime) {
 }
 
 export function rememberStudioModePosition(parentElement, draft) {
-  const runtime = instances.get(parentElement.querySelector("[data-writing-studio]"));
-  const well = runtime?.a4?.well;
-  if (!well || runtime.compact || runtime.docId !== draft) return;
-  rememberWritingModePosition(well.ownerDocument.defaultView, "reader", draft, well, runtime.paper.children, "data-block-id", {
-    top: well.getBoundingClientRect().top + writingViewportInset(well),
-    zoom: runtime.documentZoom?.snapshot(),
-  });
+  const root = parentElement.querySelector("[data-writing-studio]");
+  root?.[writingEditorMount]?.rememberReaderPosition?.(draft);
 }

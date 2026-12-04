@@ -10,13 +10,8 @@ import sys
 # The web host switches views via its router, outside the Studio component.
 WEB_MODE_POSITION = """
 export function rememberStudioModePosition(parentElement, draft) {
-  const runtime = instances.get(parentElement.querySelector("[data-writing-studio]"));
-  const well = runtime?.a4?.well;
-  if (!well || runtime.compact || runtime.docId !== draft) return;
-  rememberWritingModePosition(well.ownerDocument.defaultView, "reader", draft, well, runtime.paper.children, "data-block-id", {
-    top: well.getBoundingClientRect().top + writingViewportInset(well),
-    zoom: runtime.documentZoom?.snapshot(),
-  });
+  const root = parentElement.querySelector("[data-writing-studio]");
+  root?.[writingEditorMount]?.rememberReaderPosition?.(draft);
 }
 """
 

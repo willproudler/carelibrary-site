@@ -182,8 +182,10 @@ export function createPublicReaderAdapter(data, options) {
         const displayed = showOriginalLabels ? {...section,name:section.original_name || section.name} : section;
         const labels=original.id===original.work?.editorial_titles?.wb_id
           ? original.work.editorial_titles.languages[labelLanguage]?.wb_headings : null;
-        return {number:text(displayed.number),name:labels?.[displayed.original_name || displayed.name] || displayed.name,
-          items:array(displayed.items).map((item, position) => nativeItem(item, displayed, position, original, renditionType))};
+        const sectionName=labels?.[displayed.original_name || displayed.name] || displayed.name;
+        const heading={...displayed,name:sectionName};
+        return {number:text(displayed.number),name:sectionName,
+          items:array(displayed.items).map((item, position) => nativeItem(item, heading, position, original, renditionType))};
       }),
       identity:{kicker:original.layer === 'CH' ? `CHAPTER ${original.order}` : ({CL:'CLUSTER',MC:'META-CLUSTER',WB:'WHOLE BOOK',XR:'LATERAL'}[original.layer] || original.layer),
         context:original.work ? bookTitle(original.work,state) : `${lateralWorks.map(work => bookTitle(work,state)).join(' × ')} · Saved diagnostic reading`,...paneIdentity(original,original.work,state),title},
@@ -303,13 +305,15 @@ export function createPublicReaderAdapter(data, options) {
     const native = isPassage ? sourceReading.passages.find(item=>item.id === id) : !isSheet ? unit(node.unit.id,state).sections.flatMap(section => section.items).find(item => item.id === id) : null;
     const canonical = native?.text ?? node.text ?? '';
     const readingState = isPassage && !native ? {...state,paneVersions:{...state.paneVersions,[node.unit.id]:ORIGINAL}} : state;
-    const display = native?.reading_text ?? canonical, language = describePaneLanguages(index.units.get(node.unit.id),node.work,readingState);
+    const language = describePaneLanguages(index.units.get(node.unit.id),node.work,readingState);
     const displayUnit = node.unit.layer === 'SOURCE' ? (isPassage && !native ? node.unit : sourceReading) : unit(node.unit.id,state);
+    const firstItem = isSheet ? (sourceReading ? sourceReading.passages[0] : displayUnit.sections.find(section => section.items.length)?.items[0]) : null;
+    const display = native?.reading_text ?? firstItem?.reading_text ?? canonical;
     return {
       ...(native || {}), id:node.id, kind:isPassage ? 'passage' : isSheet ? 'sheet' : 'axiom', resolved:true,
       text:canonical, reading_text:display, reading_html:native?.reading_html ?? inline(display), reading_block_html:native?.reading_block_html ?? block(display),
       reading_language_code:language.language_code,reading_language_name:language.language_name,is_translation:language.is_translation,translation_id:language.selected_id,
-      title:isPassage ? displayUnit.title : native?.section_name || node.section || node.title || node.id,
+      title:isPassage || isSheet ? displayUnit.title : native?.section_name || node.section || node.title || node.id,
       layer:isPassage ? 'SOURCE' : node.unit.layer,
       unit_id:node.unit.id, local_id:node.id.split(':').slice(1).join(':'),
       sheet_title:displayUnit.title, chapter_title:displayUnit.title,

@@ -325,18 +325,50 @@ async function mountPreparation(host, work) {
 }
 
 async function mountRunRoom(host) {
-  const [{default: mount}, {stage, root}] = await Promise.all([
-    import('./run-terminal.mjs'), surface(host, './run-terminal.css', doc => {
-      const terminal = element(doc, 'section');
-      terminal.className = 'jade-terminal';
-      terminal.setAttribute('data-run-terminal', '');
-      return terminal;
-    }),
+  const [{default: ledgers}, {stage, root}] = await Promise.all([
+    import('./empty-run-ledgers.mjs'), surface(host, './run-ledger.css', doc => element(doc, 'section')),
   ]);
-  return {stage, start: () => mount({parentElement: root, data: {
-    variant: 'room', process_id: 'beta-run-preview', preview: true, expanded: true,
-    status: 'ready', status_line: 'Run Room preview', lines: ['Choose a source and prepare a CARE build in the Mac app.'],
-  }})};
+  const doc = host.ownerDocument, section = root.querySelector('section');
+  const style = element(doc, 'style', `
+    section{height:calc(100dvh - 9rem);min-height:16rem;display:flex;flex-direction:column;background:#18120e}
+    .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;padding:.6rem .8rem;background:#211a15;color:#deccba}
+    .toolbar input,.toolbar button{font:inherit;color:inherit;background:#201a16;border:1px solid #574737;border-radius:5px;padding:.38rem .65rem}
+    .toolbar input{max-width:100%;width:15rem}.toolbar button[aria-pressed=true]{background:#69472d;border-color:#a87949}
+    .toolbar button:disabled{opacity:.58}.tools{margin-left:auto}.run-ledger{height:auto;flex:1}
+    @media(max-width:650px){.toolbar input{width:100%}.ledger-table.utility{min-width:32rem}}
+  `);
+  const toolbar = element(doc, 'div'), ledger = element(doc, 'div'), search = element(doc, 'input');
+  toolbar.className = 'toolbar';
+  search.type = 'search';
+  search.placeholder = 'Find a run or book…';
+  search.setAttribute('aria-label', 'Find a run or book');
+  toolbar.append(search);
+  ledger.className = 'run-ledger';
+  ledger.setAttribute('aria-live', 'polite');
+  function select(view) {
+    ledger.dataset.view = view;
+    ledger.innerHTML = ledgers[view];
+    if (search.value.trim()) ledger.querySelector('.ledger-utility-empty').textContent = 'No runs match these filters.';
+    for (const button of toolbar.querySelectorAll('[data-view]')) button.setAttribute('aria-pressed', String(button.dataset.view === view));
+  }
+  for (const [view, label] of [['now','Running'], ['needs_you','Paused'], ['finished','Completed']]) {
+    const button = element(doc, 'button', label);
+    button.dataset.view = view;
+    button.onclick = () => select(view);
+    toolbar.append(button);
+  }
+  for (const label of ['Costs', 'New build', 'Tools']) {
+    const button = element(doc, 'button', label);
+    if (label === 'Costs') button.className = 'tools';
+    button.disabled = true;
+    button.title = 'Available in the Mac app';
+    toolbar.append(button);
+  }
+  search.oninput = () => select(ledger.dataset.view);
+  select('now');
+  root.append(style);
+  section.append(toolbar, ledger);
+  return {stage, start: () => {}};
 }
 
 export async function prepareDesktopRoom(host, view, options) {

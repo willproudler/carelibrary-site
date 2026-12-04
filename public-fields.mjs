@@ -19,7 +19,27 @@ function memberReading(value,workId,memberId) {
 export function fieldMemberCard(field,adapter,id,state={}) {
   const node=adapter.index.nodes.get(id),member=fieldMemberFor(field,adapter,node?.work?.id);
   if(!member||!['claim','passage'].includes(node.kind))return null;
-  return {...memberReading(adapter.card(id,{state}),member.work.id,member.memberId),source_pane:'',scope:''};
+  const preference={...state,...state.fieldBookStates?.[member.memberId]};
+  return {...memberReading(adapter.card(id,{state:preference}),member.work.id,member.memberId),source_pane:'',scope:''};
+}
+// A preserved card can share an item ID with a different edition. Only borrow
+// a rendition when the saved work, pane and source wording identify the same item.
+export function fieldReadingCard(field, adapter, id, scope, state={}) {
+  const node=adapter.index.nodes.get(id);
+  if(!node?.work || !field.bundle)return null;
+  const member=fieldMemberFor(field,adapter,node.work.id);
+  if(!scope)return member ? adapter.card(id,{state:{...state,...state.fieldBookStates?.[member.memberId]}}) : null;
+  const index=fieldIndex(field.bundle), pane=index.panes.get(scope);
+  if(!pane || ![node.work.id,node.work.version_work_id].filter(Boolean).includes(pane.work_id)
+    || pane.unit_id!==node.unit.id || pane.resolved===false)return null;
+  const items=index.selected.get(scope);
+  const isSheet=node.id===node.unit.id;
+  const first=isSheet ? items?.values().next().value : items?.get(id);
+  const canonical=first && adapter.index.nodes.get(identity(first));
+  if(!canonical || canonical.unit.id!==node.unit.id || canonical.text!==(first.text ?? first.item_text))return null;
+  const preference={...state,...state.fieldBookStates?.[member?.memberId]};
+  const reading=adapter.card(canonical.id,{state:preference});
+  return isSheet ? {...reading,title:reading.sheet_title} : reading;
 }
 export function resolveFieldReference(field,adapter,id,{scope='',workId='',state={},routeMode='incoming'}={}) {
   if(scope||!workId){

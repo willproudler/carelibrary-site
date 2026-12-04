@@ -120,3 +120,14 @@ test('named Explore sheets keep the books in order and link to their readings', 
   assert.deepEqual(dailyExploreAxiom([],today),dailyExploreAxiom([],today));
   assert.notEqual(dailyExploreAxiom([],today).ref,dailyExploreAxiom([],new Date(2026,11,3)).ref);
 });
+
+test('Run Room shows the Mac ledger for each empty status',async()=>{
+  const {default:views}=await import('../native/empty-run-ledgers.mjs');
+  assert.deepEqual(Object.keys(views),['now','needs_you','finished']);
+  for(const [view,html] of Object.entries(views)){
+    assert.ok(html.includes('utility '+view));
+    assert.match(html,/<thead>/);
+    assert.match(html,/<tbody><\/tbody>/);
+    assert.match(html,/No (running|paused|completed) builds/);
+  }
+});

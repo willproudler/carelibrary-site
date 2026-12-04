@@ -65,7 +65,7 @@ export function fieldSavedRecord(field,value,index,savedAt=new Date().toISOStrin
 
 const itemIdentity = (kind,fieldId,scope,id) => JSON.stringify([kind,fieldId,scope,id]);
 
-export function collectSavedItems({saved,index,fields=[],readLocal=()=>null,card=()=>null}) {
+export function collectSavedItems({saved,index,fields=[],readLocal=()=>null,card=()=>null,fieldCard=()=>null}) {
   const store=normalizeSavedState(saved),items=[];
   function append(storedKind,row,{field=null}={}) {
     if(field)row=fieldSavedRecord(field,row,index,row.saved_at||'');
@@ -80,18 +80,19 @@ export function collectSavedItems({saved,index,fields=[],readLocal=()=>null,card
     const available=row.available!==false&&(field?Boolean(unitId&&(field.bundle||field.bundle_url)):
       passageId?Boolean(node?.kind==='passage'&&node.unit?.id===unitId&&node.work?.id===row.work_id):Boolean(node));
     let projected=null;
-    if(available&&!field&&kind==='axiom')try{projected=card(itemId);}catch{}
+    if(available && node)projected=field ? fieldCard(field,itemId,scope) : card(itemId);
     const id=itemIdentity(kind,fieldId,scope,passageId?bookmarkKey(row):itemId);
     const layer=reference?.layer||node?.unit?.layer||row.layer||'';
     const author=field?'':work?.author||row.author||'';
-    const title=field?(row.title||unitId):(kind==='axiom'?(reference?.title||node?.section||row.title||'Saved axiom'):
-      passageId?[unit?.title||row.title,passageId].filter(Boolean).join(' · '):(node?.title||reference?.title||row.title||unitId||'Bookmarked pane'));
+    const title=field?(projected?.title||row.title||unitId):(kind==='axiom'?(projected?.title||reference?.title||node?.section||row.title||'Saved axiom'):
+      passageId?[projected?.sheet_title||unit?.title||row.title,passageId].filter(Boolean).join(' · '):(projected?.sheet_title||node?.title||reference?.title||row.title||unitId||'Bookmarked pane'));
     items.push({...row,id,token:id,kind,field_id:fieldId,source_pane:scope,
       care_unit_id:unitId,care_item_id:kind==='axiom'?itemId:'',
       work_id:fieldId||work?.id||row.work_id||'',reading_work_id:row.work_id||work?.id||reference?.work_id||'',
-      work_title:field?.title||work?.title||(lateralId?index.data?.lateral?.title:'')||row.work_title||'Unavailable reading',author,
+      work_title:field?.title||projected?.work_title||work?.title||(lateralId?index.data?.lateral?.title:'')||row.work_title||'Unavailable reading',author,
       cover_url:field?'':work?.cover_url||'',title,layer,
-      text:field?(reference?.reading_text||reference?.text||row.text||''):(projected?.reading_text||node?.text||row.text||''),
+      text:projected?.reading_text ?? reference?.reading_text ?? reference?.text ?? node?.text ?? row.text ?? '',
+      ...(projected ? {excerpt:projected.reading_text} : {}),
       saved_at:row.saved_at||'',available,node_kind:node?.kind||'',lateral_id:lateralId,
       ...(field?{storage_key:fieldSavedStorageKey(fieldId)}:{storage_key:SAVED_STORAGE_KEY})});
   }

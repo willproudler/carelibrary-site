@@ -145,3 +145,36 @@ test('native reader receives the explicit bookmark focus request',()=>{
   const payload=createPublicReaderAdapter(data).workspace({workId:work.id,unitId:'CH_BOOK',savedFocus});
   assert.deepEqual(payload.saved_focus,savedFocus);
 });
+
+test('existing Saved passages, chapters and axioms follow the same rendition as Routes',()=>{
+  const source={...work.sources[0], language_code:'la', translations:[{id:'source-en',language_code:'en',title:'Translated chapter',
+    paragraphs:[{id:'RAW_BOOK:P2',text:'Second translated passage'},{id:'RAW_BOOK:P1',text:'First translated passage'}]}]};
+  const sheet={...work.units[0],language_code:'la',translations:[{id:'sheet-en',language_code:'en',title:'Translated sheet',
+    sections:[{name:'Translated axioms',items:[{id:'CH_BOOK:A1',text:'Translated thought'}]}]}]};
+  const adapter=createPublicReaderAdapter({works:[{...work,sources:[source],units:[sheet]}]});
+  const saved={bookmarks:[{work_id:'BOOK',care_unit_id:'RAW_BOOK'},{work_id:'BOOK',care_unit_id:'RAW_BOOK',passage_id:'RAW_BOOK:P1'}],favourites:['CH_BOOK:A1']};
+  const cards=language=>collectSavedItems({saved,index:adapter.index,card:id=>adapter.card(id,{state:{readingLanguage:language}})});
+  const en=cards('en'),original=cards('original');
+  for(const row of en){
+    const id=row.care_item_id||row.passage_id||row.care_unit_id;
+    assert.equal(row.text,adapter.card(id,{state:{readingLanguage:'en'}}).reading_text);
+    assert.deepEqual(savedItemTarget(row,'token'),savedItemTarget(original.find(other=>other.id===row.id),'token'));
+  }
+  assert.equal(en.find(row=>row.kind==='passage').text,'First translated passage');
+  assert.equal(en.find(row=>row.kind==='pane').text,'Second translated passage');
+  assert.equal(en.find(row=>row.kind==='axiom').title,'Translated axioms');
+  assert.equal(original.find(row=>row.kind==='passage').text,'Original words');
+});
+
+test('a preserved favourite borrows only the matching published wording and scope',async()=>{
+  const {fieldReadingCard}=await import('../public-fields.mjs');
+  const original=work.units[0],id='CH_BOOK:A1';
+  const translated={id:'saved-en',language_code:'en',sections:[{name:'Reading heading',items:[{id,text:'Reading text'}]}]};
+  const adapter=createPublicReaderAdapter({works:[{...work,units:[{...original,translations:[translated]}]}]});
+  const pane={id:'first',work_id:'BOOK',unit_id:original.id,items:[{id,text:'An exact thought'}]};
+  const different={...pane,id:'other',items:[{id,text:'An earlier edition'}]};
+  const field={id:'field',bundle:{members:[{id:'BOOK'}],panes:[pane,different]}};
+  const card=scope=>fieldReadingCard(field,adapter,id,scope,{readingLanguage:'en'});
+  assert.equal(card('first').reading_text,'Reading text');
+  assert.equal(card('other'),null);
+});

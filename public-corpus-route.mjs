@@ -92,7 +92,7 @@ export async function publishedCorpusRoute(field,model,scope,id,loadBook,onProgr
     const origin=panes.get(binding.scope), whole=items.get(binding.unit)?.pane;
     if(origin && whole && origin.unit_id===whole.unit_id){
       const title=book.readings?.get(whole.unit_id)?.title || whole.title;
-      const projected={...origin,reading_title:title,work_title:book.title};
+      const projected={...origin,title,reading_title:title,work_title:book.title};
       if(scope===binding.scope){
         const byId=new Map((origin.items||[]).map(item=>{
           const entry=items.get(item.id);

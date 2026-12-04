@@ -95,3 +95,13 @@ test('switching draft modes carries the visible paragraph and fit zoom both ways
   assert.equal(takeWritingModePosition(view, 'studio', 'draft-one'), null);
   reader.destroy();
 });
+
+test('Studio hands Reader position to the renderer that owns the draft', async()=>{
+  const {rememberStudioModePosition}=await import('../native/writing-editor.mjs');
+  const calls=[];
+  const key=Symbol.for('care.studio.writing-editor.mount');
+  const host={querySelector:()=>({[key]:{rememberReaderPosition:id=>calls.push(id)}})};
+  rememberStudioModePosition(host,'open draft');
+  rememberStudioModePosition({querySelector:()=>null},'unmounted draft');
+  assert.deepEqual(calls,['open draft']);
+});

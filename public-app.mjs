@@ -16,7 +16,7 @@ import {chooseBookOpening,bindBookOpeningPreference} from './book-opening.mjs';
 import {loadText} from './resource-loader.mjs?v=20261018';
 import mountSavedLibrary, {SAVED_READING_ID,SAVED_READING_STYLE,normalizeSavedState,normalizeFieldSavedState,collectSavedItems,removeSavedItem,savedItemTarget,withSavedFavourite,withSavedBookmark,fieldSavedRecord,bookBookmarkRecord} from './saved-library.mjs?v=690365c921d53979';
 import {bookPane,publishedCorpusRoute} from './public-corpus-route.mjs';
-import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=690365c921d53979';
+import {publicFields,fieldPayload,fieldMemberFor,fieldMemberCard,fieldReadingCard,fieldReferenceState,loadPublicField,loadFieldMembers,fieldViewerReferences} from './public-fields.mjs?v=690365c921d53979';
 import {observeInterface} from './native/reader-interface.mjs?v=690365c921d53979';
 import {readerInterfaceLocales,loadInterfaceLabels} from './native/reader-interface-locales.mjs?v=690365c921d53979';
 import mountReader from './native/study-desk.mjs?v=690365c921d53979';
@@ -1000,7 +1000,12 @@ export async function start(loader, css, scope){
   if(!dialog.open)dialog.showModal();
  }
  function paintFieldViewer(field){
-  const references=fieldViewerReferences(field,state.fieldSelected||state.fieldReference).map(reference=>({...reference,scope:reference.source_pane||'',kind:reference.kind||'axiom',resolved:reference.resolved!==false,reading_html:reference.reading_html||esc(reference.text||'')}));
+  const references=fieldViewerReferences(field,state.fieldSelected||state.fieldReference).map(reference=>{
+   const scope=reference.source_pane||'',reading=fieldReadingCard(field,adapter,reference.id,scope,state);
+   return {...reference,...(reading?{title:reading.title,sheet_title:reading.sheet_title,work_title:reading.work_title,
+    text:reading.reading_text,reading_text:reading.reading_text,reading_block_html:reading.reading_block_html}:{}),
+    scope,kind:reference.kind||'axiom',resolved:reference.resolved!==false,reading_html:reading?.reading_html||reference.reading_html||esc(reference.text||'')};
+  });
   const selected=state.fieldSelected||state.fieldReference||{},ids=new Set(selected.id?[selected.id]:[]);
   for(const element of shadow.querySelectorAll('[data-ref-id],[data-item-id],[data-select-axiom],[data-select-passage]')){
    const id=element.dataset.refId||element.dataset.itemId||element.dataset.selectAxiom||element.dataset.selectPassage;if(id)ids.add(id);
@@ -1266,14 +1271,19 @@ export async function start(loader, css, scope){
  const loading=$('#load-status');
  function setLoadStatus(message='',retry=null){loading.hidden=!message;loading.replaceChildren();if(!message)return;const text=document.createElement('span');text.textContent=message;loading.append(text);if(retry){const button=document.createElement('button');button.textContent='Try again';button.onclick=retry;const refresh=document.createElement('button');refresh.textContent='Refresh library';refresh.onclick=()=>location.reload();loading.append(button,refresh);}}
  async function prepareSaved(request){
-  const ids=[...saved.bookmarks.map(row=>row.care_unit_id),...saved.favourites];
-  const requests=ids.map(async id=>{const owner=await loader.ownerFor(id);if(owner)await loader.ensureReference(id);});
-  for(const field of fields){const stored=normalizeFieldSavedState(readLocal('care-public-field-saved:'+field.id,{}));if(stored.saved_panes.length||stored.saved_axioms.length)requests.push(loadPublicField(field));}
+  const ids=new Set([...saved.bookmarks.map(row=>row.care_unit_id),...saved.favourites]),requests=[];
+  for(const field of fields){
+   const stored=normalizeFieldSavedState(readLocal('care-public-field-saved:'+field.id,{}));
+   if(stored.saved_panes.length||stored.saved_axioms.length)requests.push(loadPublicField(field));
+   for(const row of [...stored.saved_panes,...stored.saved_axioms])ids.add(row.care_unit_id||row.unit_id||row.care_item_id);
+  }
+  for(const id of ids)if(id)requests.push(loader.ownerFor(id).then(owner=>owner&&loader.ensureReference(id)));
   const results=await Promise.allSettled(requests);if(request!==routeRequest)return;refreshAdapter();
   if(results.some(result=>result.status==='rejected'))notice('Some saved readings could not load. Open Saved again to retry. Your bookmarks are still kept.');
  }
  function paintSaved(){
-  const items=collectSavedItems({saved,index,fields,readLocal,card:id=>adapter.card(id,{state})});
+  const items=collectSavedItems({saved,index,fields,readLocal,card:id=>adapter.card(id,{state}),
+    fieldCard:(field,id,scope)=>fieldReadingCard(field,adapter,id,scope,state)});
   savedCleanup?.();savedCleanup=mountSavedLibrary({parentElement:$('#main'),data:{items,reviewer:'you',can_exit:true,theme:'dark'},setTriggerValue:async(_,event)=>{
    if(event.action==='exit'){showReading('');return;}
    const item=items.find(item=>item.id===event.id&&item.kind===event.kind);if(!item)return;
