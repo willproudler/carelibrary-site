@@ -73,7 +73,8 @@ function buildBookPanel(work,key){
  const unitIds=new Set(chosen.flatMap(unit=>adapter.stack(work.id,{unitId:unit.id}).care_path.map(row=>row.id)));
  const allowedSource=id=>sourceIds.has(id),allowedUnit=id=>unitIds.has(id);
  function boundedStack(state){
-  const stack=clone(adapter.stack(work.id,state));
+  const {readSourceBook, ...snapshot}=adapter.stack(work.id,state);
+  const stack=clone(snapshot);
   stack.chapters=stack.chapters.filter(row=>allowedSource(row.raw_unit_id||row.id));
   stack.sheet_options=Object.fromEntries(Object.entries(stack.sheet_options).map(([layer,rows])=>[layer,rows.filter(row=>allowedUnit(row.id))]));
   // Only the two complete included chapters appear on source/CH sliders. Larger

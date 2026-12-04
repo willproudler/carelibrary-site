@@ -15988,8 +15988,11 @@ async function cleanRegisteredChapters(view, stack, rows, signal, {preferredLang
       const response = await view.fetch(address, {signal, cache:'no-store'});
       if (!response.ok) return null;
       const book = await response.json();
-      return book.work_id === stack.work.id && Array.isArray(book.chapters) &&
-        book.chapters.every(chapter => chapter.raw_unit_id && Array.isArray(chapter.passages)) &&
+      if (book.work_id !== stack.work.id || !Array.isArray(book.chapters) ||
+          !book.chapters.every(chapter => chapter.raw_unit_id && Array.isArray(chapter.passages))) return null;
+      const ids = new Set(book.chapters.map(chapter => chapter.raw_unit_id));
+      return ids.size === book.chapters.length && ids.has(current?.raw_unit_id) &&
+        (stack.chapters || []).every(chapter => ids.has(chapter.raw_unit_id)) &&
         book.chapters.some(chapter => chapter.passages.length) ? book : null;
     } catch { return null; }
   };
@@ -16005,9 +16008,23 @@ async function cleanRegisteredChapters(view, stack, rows, signal, {preferredLang
   const openedChapter = translation?.chapters.find(chapter => chapter.raw_unit_id === current?.raw_unit_id);
   const keepTranslation = translation?.language === requestedLanguage && openedChapter &&
     (!translated || matchesRegisteredText(openedChapter));
-  // The book inventory is independent of passages mounted in the chapter pane.
-  // Use the pane rendition on its own if the saved book cannot verify it.
-  if (translated && !original && !keepTranslation) return null;
+  // A pane can have an explicitly selected rendition that differs from the
+  // default translation for its language. Check it against the original
+  // passage sequence before carrying its wording into the complete book.
+  if (translated && !original && !keepTranslation) {
+    const canonical = await readBook(url);
+    const source = canonical?.chapters.find(chapter => chapter.raw_unit_id === current.raw_unit_id);
+    if (!source?.passages.length || source.passages.length !== current.passages?.length ||
+        !source.passages.every((row, index) => row.id && row.id === current.passages[index].id &&
+          row.text.trim() === current.passages[index].original_text?.trim())) return null;
+    const otherTranslation = translation?.language === requestedLanguage ? translation : null;
+    const chapters = (otherTranslation || canonical).chapters.map(chapter => {
+      if (chapter.raw_unit_id === current.raw_unit_id) return current;
+      return otherTranslation ? chapter : {...chapter, fallback_language:originalLanguage, translation_unavailable:true};
+    });
+    return {chapters, language:requestedLanguage, kind:current.source_rendition_type, originalLanguage,
+      translatedCount:chapters.filter(chapter => !chapter.translation_unavailable).length};
+  }
   const book = keepTranslation ? translation : await readBook(url);
   if (!book) return null;
   // The registered inventory includes source sections with no accompanying CARE build.
@@ -16835,6 +16852,9 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
       [data-clean-source-reader][data-locating] iframe{opacity:0}
       [data-clean-source-reader] .care-source-loading{display:none}
       [data-clean-source-reader][data-locating] .care-source-loading{display:grid;position:absolute;inset:0;place-items:center;margin:0;color:#b9cdc2;font:13px system-ui;animation:care-source-loading .15s .25s both}
+      [data-clean-source-reader] .care-source-loading{align-content:center;gap:12px}
+      [data-clean-source-reader] .care-source-loading span{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+      [data-clean-source-reader] .care-source-loading button{font:inherit;padding:8px 12px;cursor:pointer}
       @keyframes care-source-loading{from{opacity:0}to{opacity:1}}
     `;
     const frame = doc.createElement('iframe');
@@ -16842,17 +16862,19 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
     if (entry) sheet.dataset.locating = 'true';
     const urls = [];
     const stack = runtime.connectionStack?.(pane) || runtime.data?.stacks?.[pane.dataset.book] || runtime.data?.stack;
-    const nativeBook = !useCanonical && runtime.data?.clean_source_local_exports === true &&
+    const wholeBook = !useCanonical && (stack?.readSourceBook || runtime.data?.clean_source_local_exports === true) &&
       pane.matches('.source-pane:not(.route-pane)') && pane.dataset.studioManuscript !== 'true' &&
       stack?.work?.id && stack.active_chapter?.raw_unit_id === sourceId &&
       (!pane.dataset.book || pane.dataset.book === stack.work.id) && !runtime.data?.reference?.preserved;
     const controller = new AbortController();
+    const readEdition = options => stack.readSourceBook ? stack.readSourceBook(stack.active_chapter, options) :
+      cleanRegisteredChapters(view, stack, rows, controller.signal, options);
     let book = null, previousEdition = null, readerLibrary = null;
     let readerSourceId = sourceId, readerPassageId = passageId;
     const loading = doc.createElement('p');
     loading.className = 'care-source-loading';
     loading.setAttribute('role', 'status');
-    loading.textContent = nativeBook ? 'Opening book…' : 'Opening reader…';
+    loading.textContent = wholeBook ? 'Opening book…' : 'Opening reader…';
     runtime.closeReaderMenu?.();
     const originPane = pane.dataset.pane;
     const originFocus = root.getRootNode().activeElement || doc.activeElement;
@@ -16977,13 +16999,27 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
           link.rel = 'noopener noreferrer';
         }
       }
+      // A fragment navigation can replace an iframe's srcdoc with an empty
+      // about:srcdoc document. Keep printed contents, thumbnails and notes in
+      // this document, including destinations still waiting for pagination.
+      let pendingFragment = '';
+      const followFragment = () => {
+        const target = pendingFragment && page.getElementById(pendingFragment);
+        if (!target || !target.getClientRects().length) return;
+        pendingFragment = '';
+        target.scrollIntoView({block:'start', behavior:'instant'});
+      };
+      if (!useCanonical) {
+        page.addEventListener('care-source-pages-added', followFragment);
+        page.addEventListener('care-source-pages-changed', followFragment);
+      }
       page.addEventListener('click', async event => {
         const link = event.target.closest?.('a');
         if (link?.matches('[data-reader-alternate-edition]')) {
           event.preventDefault();
           if (link.hasAttribute('aria-busy')) return;
           link.setAttribute('aria-busy', 'true');
-          const stored = previousEdition || await cleanRegisteredChapters(view, stack, rows, controller.signal, {original:true});
+          const stored = previousEdition || await readEdition({original:true});
           if (controller.signal.aborted) return;
           link.removeAttribute('aria-busy');
           if (!stored) { link.textContent = 'Original edition unavailable'; return; }
@@ -17009,6 +17045,13 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
           event.preventDefault();
           if (link === topBack) returnToLibrary();
           else finish();
+          return;
+        }
+        const href = link?.getAttribute('href');
+        if (!useCanonical && !event.defaultPrevented && href?.startsWith('#') && href.length > 1) {
+          event.preventDefault();
+          try { pendingFragment = decodeURIComponent(href.slice(1)); } catch { return; }
+          followFragment();
         }
       });
       page.addEventListener('keydown', event => {
@@ -17058,7 +17101,7 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
       if (useCanonical) frame.src = canonical.href;
       else {
         const alternate = book?.kind === 'machine' || book?.kind === 'supplied' ? 'original' : previousEdition?.language || '';
-        frame.srcdoc = paneSourceDocument(runtime, pane, rows, urls, book, nativeBook && !book, alternate);
+        frame.srcdoc = paneSourceDocument(runtime, pane, rows, urls, book, wholeBook && !book, alternate);
       }
       if (!frame.isConnected) sheet.append(frame);
       frame.focus({preventScroll:true});
@@ -17067,13 +17110,26 @@ function installCleanSourcePane(runtime, sizeStates=paneSizeStates) {
     doc.body.append(sheet);
     sheet.showModal();
     view.webkit?.messageHandlers?.careCleanReaderMagnification?.postMessage(true);
-    if (nativeBook) {
+    async function loadBook() {
       sheet.dataset.locating = 'true';
-      cleanRegisteredChapters(view, stack, rows, controller.signal, {preferredLanguage:runtime.data?.reading_language}).then(edition => {
-        book = edition;
-        mount();
-      });
-    } else mount();
+      loading.textContent = 'Opening book…';
+      try { book = await readEdition({preferredLanguage:runtime.data?.reading_language}); }
+      catch { book = null; }
+      if (controller.signal.aborted) return;
+      if (book) { mount(); return; }
+      const actions = doc.createElement('span');
+      for (const [label, action] of [['Try again', loadBook], ['Read this section', mount], ['Back to CARE', returnToLibrary]]) {
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.addEventListener('click', action);
+        actions.append(button);
+      }
+      loading.replaceChildren('The full book could not be opened.', actions);
+      actions.firstElementChild.focus();
+    }
+    if (wholeBook) void loadBook();
+    else mount();
     return true;
   };
   const click = event => {
@@ -20055,7 +20111,7 @@ function comparePaneModel(pane,layer){
 }
 function compareSourceModel(chapter){
   const options=compareReadingOptions(arr(chapter.compare_options).map(row=>({...row,raw_unit_id:row.raw_unit_id||row.id})))
-  const stack={active_chapter:chapter,chapters:options,work:{id:chapter.work_id,title:chapter.work_title,author:chapter.author}}
+  const stack={active_chapter:chapter,chapters:options,original_reader:chapter.original_reader,readSourceBook:chapter.readSourceBook,work:{id:chapter.work_id,title:chapter.work_title,author:chapter.author}}
   return {reading:String(chapter.work_id||"source"),unit:chapter,stack,options,index:options.findIndex(option=>option.id===chapter.raw_unit_id),source:true,markup:selected=>sourcePane(stack,selected,null,arr(chapter.bookmarks),null,{paneMenu:true})}
 }
 function compareSourceLinksStatus(comparison,selected){

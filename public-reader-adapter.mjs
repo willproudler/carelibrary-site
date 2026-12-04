@@ -41,7 +41,7 @@ function publicSourceFormatting(source, reading) {
 function publicSourceDisplayTitle(source, workId) {
   return existingSourceTitle(source, workId) || sourceOpeningTitle(source, workId);
 }
-import {ORIGINAL, editorialLanguage, editorialSourceTitle, selectedVariant, originalLabels, paneTitle, paneReadingTitle, bookTitle, paneIdentity, sourceReadingText, paneLanguages as describePaneLanguages, bookLanguages as describeBookLanguages} from './saved-translations.mjs?v=690365c921d53979';
+import {ORIGINAL, originalLanguage, readingLanguage, editorialLanguage, editorialSourceTitle, selectedVariant, originalLabels, paneTitle, paneReadingTitle, bookTitle, paneIdentity, sourceReadingText, paneLanguages as describePaneLanguages, bookLanguages as describeBookLanguages} from './saved-translations.mjs?v=690365c921d53979';
 
 const array = value => Array.isArray(value) ? value : [];
 const unique = values => [...new Set(values)];
@@ -244,6 +244,31 @@ export function createPublicReaderAdapter(data, options) {
     return result;
   }
 
+  function readSourceBook(work, state, current, original) {
+    const originalCode = originalLanguage(null, work).code;
+    const selected = current.source_versions;
+    const choice = original ? ORIGINAL : selected.is_translation ? selected.language_code :
+      state.paneVersions?.[current.raw_unit_id] !== undefined ? ORIGINAL : readingLanguage(work, state);
+    const translated = choice !== ORIGINAL && (choice !== originalCode || selected.is_translation);
+    const edition = {...state, readingLanguage:choice, readingLanguages:{}, paneVersions:{}};
+    if (!original && selected.is_translation) edition.paneVersions[current.raw_unit_id] = selected.selected_id;
+    let translatedCount = 0;
+    const chapters = work.sources.map(source => {
+      const section = chapter(source.id, edition);
+      if (section.source_versions.is_translation) translatedCount++;
+      return {...section,
+        passages:section.passages.map(row => row.route_available ? row : {...row, id:''}),
+        ...(translated && !section.source_versions.is_translation
+          ? {fallback_language:section.source_versions.language_code, translation_unavailable:true} : {}),
+      };
+    });
+    if (!chapters.some(section => section.passages.length)) return null;
+    if (translated && !translatedCount) return {...readSourceBook(work, state, current, true), fallbackFromLanguage:choice};
+    return {chapters, originalLanguage:originalCode, language:translated ? choice : originalCode,
+      kind:translated ? (selected.is_translation ? current.source_rendition_type : 'machine') : 'canonical',
+      ...(translated ? {translatedCount} : {})};
+  }
+
   function stack(workId, state = {}) {
     const {unitId = '', rawUnitId = ''} = state;
     const work = requiredWork(workId);
@@ -256,6 +281,7 @@ export function createPublicReaderAdapter(data, options) {
       chapters:work.sources.map(source => ({id:source.id, raw_unit_id:source.id, care_unit_id:source.chapter_id,
         chapter_number:source.order, sequence_number:source.order, title:readingPaneTitle(source,work,state), readable:true})),
       active_chapter:chapter(selected.SOURCE.id,state),
+      readSourceBook:(current, {original=false}={}) => readSourceBook(work, state, current, original),
       care_path:BASE_LAYERS.flatMap(layer => layer === 'MC' ? metaclusterPath(work, selected, selectedId)
         : selected[layer] ? [selected[layer]] : []).map(row => unit(row.id,state)),
       sheet_options:Object.fromEntries(BASE_LAYERS.map(layer => [layer, work.units.filter(row => row.layer === layer).map(row => ({
@@ -489,5 +515,5 @@ export function createPublicReaderAdapter(data, options) {
 
   const paneLanguages=(id,state={})=>{const row=index.units.get(id);return row?describePaneLanguages(row,row.work,state):null;};
   const bookLanguages=(workId,state={})=>describeBookLanguages(requiredWork(workId),state);
-  return {paneLanguages,bookLanguages,index,works:data.works,lateral,savedConnection,workFor,stack,unit,chapter,card,reference,outline,workspace,reduce};
+  return {paneLanguages,bookLanguages,index,works:data.works,lateral,savedConnection,workFor,readSourceBook,stack,unit,chapter,card,reference,outline,workspace,reduce};
 }

@@ -181,6 +181,7 @@ async function mountCompare(host, work, adapter, go, initial, options) {
     const variants = adapter.paneLanguages(sheet.id, original(work));
     const version = variants.options.find(option => option.id === rendition) || variants.options.find(option => option.id !== ORIGINAL);
     const chapter = source && {...adapter.chapter(source.id, original(work)), work_id: work.id, work_title: work.title, author: work.author,
+      readSourceBook:(current, {original:forceOriginal=false}={}) => adapter.readSourceBook(work, original(work), current, forceOriginal),
       compare_scope: 'compare:source', compare_options: work.sources.map(row => ({id: row.id, layer: 'SOURCE', title: row.title}))};
     const saved = options.saved(), favourites = new Set(saved.favourites);
     if (chapter) chapter.bookmarks = saved.bookmarks.filter(mark => mark.work_id === work.id && mark.care_unit_id === source.id);
