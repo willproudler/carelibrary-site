@@ -4,7 +4,7 @@
   "assets": {
     "study-field.html": "9ff36c3645baf23fda3e43f416755dd512bc46bfd25aa6a4f6dbb71c84762c61",
     "study-field.css": "63e20f53fea71a2095f7fce46d474a924e840bea5a0a9932854689518d145cb8",
-    "study-field.mjs": "37f312d287357ba376c04277bfaf291b3e7ecd6e012c6a562241af83c54a951a"
+    "study-field.mjs": "85a1f0dd80808a5395abbe6b8c232423c485d5c26b945c069a99bd093f460bc0"
   },
   "compatibility_changes": [
     "Apply public reading controls within embedded corpus book readers"

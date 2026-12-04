@@ -188,7 +188,7 @@ test('public demon links select only a published chamber and preserve native cha
   assert.equal(numogramDemonTarget(new URLSearchParams({view:'library',demon:'MESH-00'}),reference.demons),null);
   assert.equal(numogramDemonTarget(new URLSearchParams({view:'numogram',demon:'MESH-00',numo:'matrix'}),reference.demons),null);
   const source=readFileSync(new URL('../public-app.mjs',import.meta.url),'utf8');
-  const route=source.slice(source.indexOf("if(nextView==='numogram'){"),source.indexOf("if(nextView==='study-sets')"));
+  const route=source.slice(source.indexOf("if(nextView==='numogram'){"),source.indexOf("if(p.get('view')==='saved')"));
   assert.ok(route.indexOf('numogramDemonTarget(p,reference.demons)')>=0);
   assert.ok(route.indexOf('numoWorkspace.openReference(demonTarget)')>route.indexOf('numoWorkspace=mountNumogramAtlas'));
 });

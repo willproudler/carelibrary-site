@@ -45,7 +45,7 @@ PUBLIC_FILES = frozenset({
     "favicon.ico", "favicon.svg", "quick-start.pdf", "robots.txt", "sitemap.xml", "llms.txt", "research-index.json",
     "ui-fonts-ofl.txt", "ui-icons-apache.txt", "care-version.json",
     "seo-shell.css", "seo-shell.mjs", "public-app.css", "web-workspace.css",
-    "studio-workspace.css", "study-sets.css", "numo-header-skin.css",
+    "studio-workspace.css", "numo-header-skin.css",
 })
 PUBLIC_NUMOGRAM = frozenset({
     "native/numogram-saved-world.mjs", "native/numogram-atlas.mjs", "native/numogram-instrument.mjs", "native/numogram-reference.mjs",

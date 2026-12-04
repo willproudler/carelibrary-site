@@ -11,17 +11,17 @@ function renderer(name, exports) {
 const desk=renderer('study-desk','library,shelfDefaults,readingFileControls,sheetVersionControl');
 const field=renderer('study-field','fieldReadingDownloadControls');
 
-test('the public shelf shows available reading categories and the web Study sets entry',()=>{
+test('the public shelf shows available reading categories without a retired Study Sets entry',()=>{
   const payload={books:[{id:'work',title:'Example book',author:'Reader',layers:['WB']}],fields:[],web_study_sets:true};
   const markup=desk.library(payload,desk.shelfDefaults());
   for (const id of ['all','book','lateral','corpus']) assert.match(markup,new RegExp(`data-shelf-kind="${id}"`));
-  assert.match(markup,/data-open-web-study-sets>Study sets/);
+  assert.doesNotMatch(markup,/data-open-web-study-sets/);
   assert.match(markup,/Example book/);
   assert.doesNotMatch(markup,/data-open-archive|data-portrait-open|data-library-selection-toggle|data-shelf-kind="(lecture|collection)"/);
   assert.doesNotMatch(desk.library({...payload,web_study_sets:false},desk.shelfDefaults()),/data-open-web-study-sets/);
 });
 
-test('the native shelf More menu opens available author and study set actions',()=>{
+test('the native shelf More menu keeps author browsing without study set actions',()=>{
   const payload={books:[{id:'one',title:'First book',author:'First author',layers:['WB']},
     {id:'two',title:'Second book',author:'Second author',layers:['WB']}],fields:[],web_study_sets:true};
   const initial=desk.library(payload,desk.shelfDefaults());
@@ -30,7 +30,7 @@ test('the native shelf More menu opens available author and study set actions',(
   assert.doesNotMatch(initial,/data-new-web-study-set/);
   const filtered=desk.library({...payload,web_study_set_actions:true},
     {...desk.shelfDefaults(),author:'Second author',filtersOpen:true});
-  assert.match(filtered,/data-new-web-study-set/);
+  assert.doesNotMatch(filtered,/data-new-web-study-set/);
   assert.match(filtered,/Second book/);
   assert.doesNotMatch(filtered,/First book/);
 });

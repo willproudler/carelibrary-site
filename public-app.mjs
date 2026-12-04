@@ -29,8 +29,6 @@ import {copyStudioLibraryReference,copyStudioSource,createStudioWorkspace} from 
 import {bindWorkspaceBackHistory} from './native/workspace-history-menu.mjs';
 import {createNumoCompanion} from './native/numogram-companion.mjs';
 import mountDocumentPicker,{pickerMarkup} from './native/writing-studio-picker.mjs';
-import {mountStudySets} from './study-sets.mjs';
-import {mountBetaSpotlight} from './native/beta-spotlight.mjs';
 import {mountNumogramHeaderSearch} from './native/numogram-header-search.mjs';
 import {openFeaturePreview} from './native/feature-previews.mjs';
 
@@ -140,7 +138,7 @@ export async function start(loader, css, scope){
  const studyStyle=shadow.querySelector('[data-study-style]');
  const updatePhoneEdge=installPhoneWorkbench(document,shadow.querySelector('[data-study-desk]'));
  const savedHost=$('[data-saved-library]');
- const studioHost=$('#studio-workspace'),setsHost=$('#study-sets-view');
+ const studioHost=$('#studio-workspace');
  const desktopRoomHost=$('#desktop-room');
  let desktopRoomCleanup;
  const numoHost=document.createElement('section');
@@ -228,7 +226,7 @@ export async function start(loader, css, scope){
   host:studioHost,account,guestDrafts,preview:localPreview,navigate:navigateDocument,
   onLibraryHome:()=>showReading(''),
   searchBooks:()=>data.works.map(work=>({work_id:work.id,title:work.title,author:work.author})),
-  onSearch:query=>spotlight.open(query),
+  onSearch:query=>openSearch(query),
   onBesideChange(){if(view==='workspace'||view==='compare')paint();},
   onChange({mode,draftId:id,title}){
    if(mode==='beside'&&['workspace','compare'].includes(view)&&id){
@@ -313,7 +311,6 @@ export async function start(loader, css, scope){
  let tabSplit=null;
  let splitChoice='';
  let pendingSplit=null;
- let pendingStudySetAction=null;
  const books=data.works.map(work=>({id:work.id,title:work.title,author:work.author,year:work.year,cover_url:work.cover_url,...librarySortMetadata(work),content_kind:'book',has_source:work.sources.length>0,has_care:work.units.length>0,layers:[...new Set(work.units.map(unit=>unit.layer))],cloth:work.slug==='kant'?'#303b4c':work.slug==='bergson'?'#50403c':'#3b4531',foil:'#cf9b61',language_code:work.language_code||'en',language_name:work.language_name||'English'}));
  const librarySort=createLibrarySort(shadow,books,{initialSort:'title'});let lastVisitedBook='';
  const fields=publicFields(data,adapter);
@@ -337,11 +334,6 @@ export async function start(loader, css, scope){
   if(Array.isArray(stored))opened=stored.slice(-30).filter(key=>typeof key==='string'
     &&(key===SAVED_READING_ID||key===numoTabId||key===data.lateral.id||comparedBook(key)||fieldFor(key)||adapter.workFor(key)));
  }catch{}
- const studySets=mountStudySets(setsHost,{onOpenBook(id){
-  const work=adapter.workFor(id);
-  if(work)openReadingRoute('#book='+encodeURIComponent(work.slug));
- }});
- studySets.update({accountKey:account,books});
  function urlFor(node,{route=false}={}){const p=new URLSearchParams();if(!node.work)p.set('lateral',data.lateral.id);else p.set('book',node.work.slug);if(route)p.set('ref',node.id);else if(node.kind==='passage')p.set('source',node.unit.id);else if(node.work)p.set('unit',node.unit.id);return readingAddress('#'+p);}
  const readerCardCache=publicReaderCardCache();
  function referenceRows(ids){
@@ -386,7 +378,7 @@ export async function start(loader, css, scope){
   if(tabSplit?.kind==='numo'&&$('#numo-companion').hidden)closeTabSplit(false);
  }).observe($('#numo-companion'),{attributeFilter:['hidden']});
  const writeBeside=$('[data-write-beside]');
- const roomTitles={laterals:'Laterals',corpuses:'Corpora',dialogues:'Dialogues',numogram:'Numogram',studio:'Studio',reader:'Reader',preparation:'Import',compare:'Compare','run-room':'Run Room',saved:'Saved','study-sets':'Study sets'};
+ const roomTitles={laterals:'Laterals',corpuses:'Corpora',dialogues:'Dialogues',numogram:'Numogram',studio:'Studio',reader:'Reader',preparation:'Import',compare:'Compare','run-room':'Run Room',saved:'Saved'};
  const shelfRooms={lateral:'laterals',corpus:'corpuses',dialogue:'dialogues'};
  function paintRoomChrome(){
   if(libraryCompanion)document.documentElement.toggleAttribute('data-companion-at-home',view==='library');
@@ -881,7 +873,7 @@ export async function start(loader, css, scope){
   const visiting=view==='workspace'&&!state.mapDocument&&!state.connectionId?state.workId:'';
   if(!visiting)lastVisitedBook='';
   tabs();
-  host.hidden=view==='saved'||isManuscript()||view==='study-sets'||view==='numogram'||desktopRooms.has(view);
+  host.hidden=view==='saved'||isManuscript()||view==='numogram'||desktopRooms.has(view);
   desktopRoomHost.hidden=!desktopRooms.has(view);
   if(desktopRoomHost.hidden&&desktopRoomCleanup){
    desktopRoomCleanup();
@@ -892,7 +884,6 @@ export async function start(loader, css, scope){
   if((view==='workspace'||view==='compare')&&studio.besideOpen)studio.syncBesideRoute();
   else if(!isManuscript()&&studio.besideOpen)studio.hide();
   studioHost.hidden=!isManuscript()&&!studio.besideOpen;
-  setsHost.hidden=view!=='study-sets';
   numoHost.hidden=view!=='numogram';
   if(numoHost.hidden&&numoWorkspace){numoWorkspace.unmount();numoWorkspace=null;}
   if(view==='saved'){syncTabMenus('');cleanup?.();cleanup=null;viewerCleanup?.();viewerCleanup=null;viewerHost.hidden=true;paintSaved();return;}
@@ -918,7 +909,7 @@ export async function start(loader, css, scope){
    cleanup=mountField({parentElement:shadow,data:payload,setStateValue:()=>{},setTriggerValue:(kind,value)=>{if(kind==='action')dispatchField(activeField,value);}});
    syncTabMenus('field:'+activeField.id);paintFieldViewer(activeField);saveState();return;
   }
-  const payload=view==='workspace'?adapter.workspace(state):{mode:'library',books,fields,explore_surface:view==='library'&&!embedded?'browser':'',kant_compare:view==='library'&&!embedded?data.kant_compare:null,library_scope:view==='laterals'?'lateral':view==='corpuses'?'corpus':'',shelf_request:view,workspace_managed:true,book_opening_modes:!embedded,web_study_sets:!libraryCompanion,web_study_set_actions:!libraryCompanion&&Boolean(account)};
+  const payload=view==='workspace'?adapter.workspace(state):{mode:'library',books,fields,explore_surface:view==='library'&&!embedded?'browser':'',kant_compare:view==='library'&&!embedded?data.kant_compare:null,library_scope:view==='laterals'?'lateral':view==='corpuses'?'corpus':'',shelf_request:view,workspace_managed:true,book_opening_modes:!embedded};
   payload.interface_language=state.interfaceLanguage;
   if(payload.explore_surface)payload.mac_download_url=data.mac_download_url || '';
   if(view==='workspace')Object.assign(payload,{cleanSourceDocument,cleanSourceReturn,lineage_available:false});
@@ -1176,13 +1167,6 @@ export async function start(loader, css, scope){
     const work=adapter.workFor(value.work_id);if(work)await openShelfBook(work,value.mode);return;
    }
    if(kind==='open_field'){if(fieldFor(value))openReadingRoute('#field='+encodeURIComponent(value));else if(value===data.lateral.id)openReadingRoute('#lateral='+value);return;}
-   if(kind==='open_study_sets'){
-    if(libraryCompanion)return;
-    pendingStudySetAction=value;
-    if(view==='study-sets'){studySets.openFromShelf(pendingStudySetAction);pendingStudySetAction=null;}
-    else location.hash='view=study-sets';
-    return;
-   }
    if(kind==='book_action'){
     const w=adapter.workFor(value.work_id || value.work);
     if(value.action==='open_book_map' && servesLibraryPanes && embedded && w?.id===state.workId){
@@ -1309,6 +1293,7 @@ export async function start(loader, css, scope){
   workspaceHistory.observe();
   const request=++routeRequest;exploreInspector=null;saveState();setLoadStatus();
   const p=searchPageRouteParams(location.hash,currentSearchRoute()),lateral=p.get('lateral');
+  if(p.get('view')==='study-sets')p.set('view','library');
   if(p.get('view')==='lineage'){
    // Older shared Lineage links still land on their book and sheet.
    if(p.has('book'))p.delete('view');else p.set('view','library');
@@ -1415,13 +1400,6 @@ export async function start(loader, css, scope){
     }
     if(demonTarget)numoWorkspace.openReference(demonTarget);
     searchPageReady({view,demon:demonTarget?.id||''});
-    return;
-   }
-   if(nextView==='study-sets'){
-    view='study-sets';paint();
-    if(pendingStudySetAction)studySets.openFromShelf(pendingStudySetAction);
-    pendingStudySetAction=null;
-    searchPageReady({view});
     return;
    }
    if(p.get('view')==='saved'){
@@ -1645,7 +1623,7 @@ export async function start(loader, css, scope){
   if(action==='find'){
    const input=isShelf()&&shadow.querySelector('[data-shelf-input="query"]');
    if(input){input.focus();input.select();}
-   else spotlight.open('',{expanded:true});
+   else openSearch('',{expanded:true});
   }
  });
  document.addEventListener('click',event=>{
@@ -1686,7 +1664,7 @@ export async function start(loader, css, scope){
    if(numoWorkspace)numoWorkspace.openReference(target);
    else pendingNumoReference=target;
   },
-  onSearchCare:query=>spotlight.open(query,{expanded:true}),
+  onSearchCare:query=>openSearch(query,{expanded:true}),
  });
  document.addEventListener('keydown',event=>{
   if(view!=='numogram'||event.defaultPrevented||event.isComposing||event.altKey||event.shiftKey||
@@ -1696,7 +1674,7 @@ export async function start(loader, css, scope){
   event.stopImmediatePropagation();
   numoHeader.open();
  },true);
- const spotlight=mountBetaSpotlight({
+ const searchOptions={
   works:data.works,fields,
   workspaceTitle(){
    const title=$('#workbench-search-title').textContent;
@@ -1705,7 +1683,35 @@ export async function start(loader, css, scope){
   onSelect({href}){
    if(!isManuscript()||!studio.openLibrary(href))openReadingRoute(href);
   },
- });
+ };
+ // Search is optional. A gateway failure for Spotlight must not reject the shelf's module graph.
+ let search,searchLoad;
+ const searchTriggers=new AbortController();
+ function loadSearch(){
+  if(!searchLoad)searchLoad=import('./native/beta-spotlight.mjs').then(({mountBetaSpotlight})=>{
+   search=mountBetaSpotlight(searchOptions);
+   searchTriggers.abort();
+   return search;
+  }).catch(error=>{searchLoad=null;throw error;});
+  return searchLoad;
+ }
+ async function openSearch(query,options){
+  try{(search||await loadSearch()).open(query,options);}
+  catch{notice('Library search could not load. Reload the page to try again.');}
+ }
+ const untilSearchMounts={capture:true,signal:searchTriggers.signal};
+ document.addEventListener('click',event=>{
+  const opener=event.target.closest?.('.workbench-search,[data-care-spotlight-open]');
+  if(!opener||document.querySelector('dialog[open]'))return;
+  event.preventDefault();
+  openSearch(undefined,{expanded:!opener.matches('.workbench-search')});
+ },untilSearchMounts);
+ document.addEventListener('keydown',event=>{
+  if(event.defaultPrevented||event.isComposing||event.altKey||event.shiftKey||!(event.metaKey||event.ctrlKey)
+    ||event.key.toLowerCase()!=='k'||document.querySelector('dialog[open]'))return;
+  event.preventDefault();
+  openSearch();
+ },untilSearchMounts);
  document.querySelectorAll('[data-close-dialog]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
  document.querySelectorAll('dialog').forEach(dialog=>{dialog.addEventListener('click',e=>{if(e.target.closest('.result'))dialog.close();if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});});
  document.addEventListener('click',event=>{
@@ -1723,4 +1729,5 @@ export async function start(loader, css, scope){
  addEventListener('hashchange',routeChanged);
  window.CARELibraryBoot?.openingRoute?.();
  await routeFromURL();
+ void loadSearch().catch(()=>{});
 }

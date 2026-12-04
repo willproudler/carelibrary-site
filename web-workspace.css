@@ -366,7 +366,7 @@ body[data-workbench-shelf] #reader { margin: 0; }
 .workbench-search-modes button[aria-pressed="true"] { background: #24403a; border-color: #50776a; color: #e9f1eb; }
 .workbench-search-modes label[hidden] { display: none; }
 .workbench-search-modes label input { width: auto; margin: 0; }
-main > :is(#studio-workspace, #study-sets-view) { flex: 1; min-height: 0; min-width: 0; }
+main > #studio-workspace { flex: 1; min-height: 0; min-width: 0; }
 .book-info-overview { display: grid; grid-template-columns: minmax(4rem, 8rem) minmax(0, 1fr); gap: 1rem; }
 .book-info-overview img { width: 100%; border-radius: 4px; }
 .book-info-overview dl { display: grid; grid-template-columns: auto 1fr; gap: .45rem .75rem; margin: 0; }

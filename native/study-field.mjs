@@ -7335,7 +7335,6 @@ function setupBookMenu(runtime){
       ...sets.map(set=>["study_set_add_direct",set.title,'<path d="M4 4h12v13H4zM7 8h6m-6 4h6"/>',set.id]),
       ["study_set_create","New study set…",'<path d="M10 4v12m-6-6h12"/>'],
     ]:actions.filter(([action])=>["book_info","copy_title"].includes(action)||action==="author_library"&&Boolean(book.author))
-    if(workId&&runtime.data?.web_study_set_actions)choices.unshift(["web_study_set_add","Add to study set…",'<path d="M3 4h9M3 8h9M3 12h5m6 0h4m-2-2v4"/>'])
     for(const [action,label,path,setId] of choices){
       const button=doc.createElement("button");button.type="button";button.tabIndex=-1;button.setAttribute("role","menuitem");button.setAttribute("data-book-menu-action",action)
       if(runtime.data?.source_library){const sourceAction=arr(book.source_actions).find(item=>item.action===action);if(sourceAction?.disabled){button.disabled=true;button.title=sourceAction.help||"This source is protected."}}
@@ -7389,11 +7388,6 @@ function setupBookMenu(runtime){
       return runtime.emitLibrarySelection(action==="study_set_create"?"study_set_add":action,{
         work_ids:[],members:[studySetRef(current.book)],...(direct?{set_id}:{}),
       })
-    }
-    if(action==="web_study_set_add"&&runtime.data?.web_study_set_actions&&current.book.id){
-      runtime.closeBookMenu({restoreFocus:true})
-      runtime.api?.setTriggerValue("open_study_sets",{work_id:current.book.id})
-      return true
     }
     if(action==="author_library"&&current.book.author){
       runtime.closeBookMenu()
@@ -7542,7 +7536,7 @@ function shelfCategory(data,state,collection){
     `<button type="button" ${beta?`data-open-main-library data-library-kind="${id}"${!data.main_library_available||data.studio_embed?" disabled":""}`:`data-shelf-kind="${id}"`} class="${!beta&&state.kind===id?"active":""}" aria-pressed="${!beta&&state.kind===id}">${label}</button>${id==="book"?myBooks:""}`).join("")
   return `<details class="library-category" data-shelf-category data-shelf-actions>
     <summary title="Browse library, ${label}" aria-label="Browse library, ${label}">${shelfControlIcon("category")}<span data-shelf-category-label>${label}</span></summary>
-    <div class="library-more-panel" role="group" aria-label="Library categories">${choices}${data.web_study_sets?'<button type="button" data-open-web-study-sets>Study sets</button>':""}</div>
+    <div class="library-more-panel" role="group" aria-label="Library categories">${choices}</div>
   </details>`
 }
 function studySetCard(set){
@@ -7712,7 +7706,6 @@ function library(data,state=shelfDefaults()){
             <details class="library-more" data-shelf-actions>
               <summary aria-label="More library actions"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.45"/><circle cx="10" cy="10" r="1.45"/><circle cx="16" cy="10" r="1.45"/></svg><span>More</span></summary>
               <div class="library-more-panel">
-                ${data.web_study_set_actions?'<button type="button" data-new-web-study-set>New study set…</button>':""}
                 <button type="button" data-web-browse-authors>Browse by author</button>
               </div>
             </details>
@@ -9221,10 +9214,6 @@ function setup(root,studioEmbed=false){
     if(routes&&!routes.hidden){runtime.openPreparedReference(routes.dataset.openPassageRoutes||routes.dataset.openAxiomRoutes);return}
     if(runtime.onSliderClick?.(event))return
     if(libraryCollectionClick(runtime,event))return
-    if(runtime.data?.web_study_sets&&event.target.closest("[data-open-web-study-sets],[data-new-web-study-set]")){
-      runtime.api?.setTriggerValue("open_study_sets",{create:Boolean(event.target.closest("[data-new-web-study-set]"))})
-      return
-    }
     if(event.target.closest("[data-web-browse-authors]")){
       runtime.shelf.filtersOpen=true
       runtime.paintShelf()

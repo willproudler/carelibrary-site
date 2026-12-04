@@ -25,7 +25,7 @@ numo-header-skin.css public-corpus-route.mjs public-fields.mjs public-library.mj
 reading-workspace.mjs request-access.html request-access.mjs resource-loader.mjs
 robots.txt research-index.json saved-library.mjs saved-translations.mjs site.js site.webmanifest
 site-settings.html site-settings.mjs
-studio-workspace.css studio-workspace.mjs studio-editor-adapter.mjs study-sets.css study-sets.mjs
+studio-workspace.css studio-workspace.mjs studio-editor-adapter.mjs
 sitemap.xml styles.css welcome.html
 ui-fonts-ofl.txt ui-icons-apache.txt web-workspace.css web-workspace.mjs
 """.split()
