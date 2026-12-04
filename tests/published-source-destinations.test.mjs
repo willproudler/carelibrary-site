@@ -32,3 +32,25 @@ test('a chapter axiom in each published book resolves to its exact registered so
     assert.ok(found,work.title);
   }
 });
+
+test('Timaeus shows matching chapter ranges and reading-language titles in panes, sliders and routes', () => {
+  const json = path => JSON.parse(readFileSync(new URL('../'+path,import.meta.url)));
+  const catalog=json('data/catalogue.json');
+  const header=catalog.works.find(w=>w.units.some(u=>u.id==='MC_JP8E_L2_01'));
+  const work=json(catalog.public_assets.works[header.id].url);
+  const adapter=createPublicReaderAdapter({...catalog,works:[work],lateral:{id:'',sections:[],parents:[]}});
+  const routes=catalog.public_assets.route_books[work.id];
+  const route=json(routes.url), english=json(routes.translations.en);
+  for(const [id,range] of [['CL_JP8E_01','Chapters 01–03'],['MC_JP8E_L2_01','Chapters 01–48']]){
+    const unit=work.units.find(u=>u.id===id), variant=unit.translations.find(v=>v.language_code==='en');
+    const en=adapter.unit(id,{readingLanguage:'en'}),original=adapter.unit(id,{readingLanguage:'original'});
+    const options=adapter.stack(work.id,{unitId:id,readingLanguage:'en'}).sheet_options[unit.layer];
+    assert.equal(en.identity.range_label,range);
+    assert.equal(options.find(row=>row.id===id).range_label,range);
+    assert.equal(en.title,variant.reading_title);
+    assert.ok(en.title && en.title!==range && en.title!==unit.original_title);
+    assert.equal(english.variants[variant.id].title,en.title);
+    assert.notEqual(original.title,en.title);
+    assert.equal(route.panes.find(p=>p.unit_id===id).title,original.title);
+  }
+});

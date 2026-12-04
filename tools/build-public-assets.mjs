@@ -168,6 +168,21 @@ async function buildSearchProjection(root,data,revision) {
 export async function buildPublicAssets(root=fileURLToPath(new URL('..',import.meta.url))) {
   await materializePublicLibrary(root);
   const data=JSON.parse(await readFile(resolve(root,'data/library.json'),'utf8'));
+  const headings=JSON.parse(await readFile(new URL('./synthesis-headings.json',import.meta.url),'utf8'));
+  for(const work of data.works){
+    const edition=headings[work.id];
+    if(!edition || edition.seal!==work.seal)continue;
+    for(const unit of work.units){
+      const saved=edition.sheets[unit.id];
+      if(!saved || saved.sha256!==unit.sha256)continue;
+      unit.identity={...unit.identity,range_label:saved.range};
+      if(saved.title)unit.reading_title=saved.title;
+      for(const variant of unit.translations||[]){
+        const title=saved.translations[variant.sha256];
+        if(title && variant.source_sha256===unit.sha256)variant.reading_title=title;
+      }
+    }
+  }
   const timaeus=data.works.find(work=>work.id==='WORK_STORE_PERSEUS_GREEK_TLG0059_TLG031_PERSEUS_GRC2');
   if(timaeus){
     const titles=JSON.parse(await readFile(new URL('../data/timaeus_titles.json',import.meta.url),'utf8'));

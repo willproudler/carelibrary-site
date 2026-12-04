@@ -1,6 +1,6 @@
 /* Read-only selection of translations already included in the public release.
  * This module never generates text, fetches records, or changes reference IDs. */
-import japaneseBookTitles from './native/catalogue-titles-ja.mjs?v=7ada2c9dc13b964d';
+import japaneseBookTitles from './native/catalogue-titles-ja.mjs?v=7877f01e14fadf9a';
 const array = value => Array.isArray(value) ? value : [];
 export const ORIGINAL = 'original';
 const names = {en:'English',fr:'French',de:'German'};
@@ -36,6 +36,10 @@ function translatedTitle(value, unit, variant) {
 }
 function savedPaneTitle(unit, work, state = {}) {
   const variant = selectedVariant(unit,work,state);
+  if(unit.layer==='CL'||unit.layer==='MC'){
+    const heading=(variant||unit).reading_title;
+    if(heading)return heading;
+  }
   const title = variant && (unit.layer === 'SOURCE' || Array.isArray(unit.paragraphs))
     ? sourceRenditionTitle(unit,work,variant) : variant?.title;
   return translatedTitle(title || (originalLabels(unit,work,state) ? unit.original_title || unit.title : unit.title),unit,variant);

@@ -41,6 +41,8 @@ def refresh(workspace: Path) -> None:
             shutil.copytree(parts, data / parts.name)
         subprocess.run(["node", str(SITE / "tools/materialize-public-library.mjs"), directory], check=True)
         library = json.loads((data / "library.json").read_bytes())
+        from synthesis_headings import write_synthesis_headings
+        write_synthesis_headings(library, SITE / "tools/synthesis-headings.json")
         database = workspace / "care_library/care.db"
         _write_reading_views(SITE, library, db_path=database)
         from care_platform import published_kant_compare

@@ -1,10 +1,10 @@
 {
-  "version": "care-study-field/2.162",
+  "version": "care-study-field/2.163",
   "source": "care_platform/study_field_component.py",
   "assets": {
     "study-field.html": "9ff36c3645baf23fda3e43f416755dd512bc46bfd25aa6a4f6dbb71c84762c61",
-    "study-field.css": "e83d0865e624e1fd0e560dab5696078487c1f7cbecf984d5ca1144cd0f20dedc",
-    "study-field.mjs": "ee7540760188ba63fdb2394a1bcdf9409f72ff1dc9daf1a148e643808f30131f"
+    "study-field.css": "8ab8010a453f8d7d826c7ce4d5e1a5342a78ec1fd54f5f3d8dee84fc879918ed",
+    "study-field.mjs": "e3d4ef871fddaa6e3f27c2ffbc508f0528470a1c5b626aa9ff2d974926908252"
   },
   "compatibility_changes": [
     "Apply public reading controls within embedded corpus book readers"

@@ -2932,6 +2932,19 @@ div:has(>.field-desk[data-library-book-panes][data-compare-desk]),div:has(>div>.
   &>.field-strip{grid-area:2 / 2;width:100%!important;height:auto!important;margin-inline:0!important}
 }
 
+/* On a phone both map sizes float over the same full-width reading strip. */
+@media(max-width:760px){
+  .field-desk[data-library-book-panes][data-book-map][data-corpus-open]:is([data-book-map-size=small],[data-book-map-size=large]){
+    --ruler-width:0px;--map-source-room:0px;
+    &>.ordinary-map{width:min(var(--rail-width),24%);}
+    &[data-book-map-size=large]>.ordinary-map{width:min(var(--map-drawer-width,var(--rail-width)),72%);}
+    &:is([data-pane-reading=true],[data-pane-reading-child=true]):not([data-original-expanded=true]){
+      grid-template:auto minmax(0,1fr) / minmax(0,1fr);
+      &>.ordinary-map,&>.field-strip{grid-area:2 / 1;}
+    }
+  }
+}
+
 /* Remove surplus chrome, retaining the full menus and a distinct book title. */
 .field-desk[data-library-book-panes] .desk-toolbar.desk-menu-toolbar{min-height:2.5rem;gap:.5rem;padding:.1rem .65rem}
 .field-desk[data-library-book-panes] .desk-menu-trigger{min-height:36px}
@@ -4735,6 +4748,19 @@ button.unit-drawer-tab:focus-visible{outline:1px solid currentColor;outline-offs
   &>.desk-menu-toolbar{grid-area:1 / 1 / 2 / -1}
   &>.ordinary-map{grid-area:2 / 1 / 3 / 2;inset:0;width:100%;height:auto}
   &>.desk-strip{grid-area:2 / 2;width:100%!important;height:auto!important;margin-inline:0!important}
+}
+
+/* On a phone both map sizes float over the same full-width reading strip. */
+@media(max-width:760px){
+  .field-desk[data-book-map][data-corpus-open]:is([data-book-map-size=small],[data-book-map-size=large]){
+    --ruler-width:0px;--map-source-room:0px;
+    &>.ordinary-map{width:min(var(--rail-width),24%);}
+    &[data-book-map-size=large]>.ordinary-map{width:min(var(--map-drawer-width,var(--rail-width)),72%);}
+    &:is([data-pane-reading=true],[data-pane-reading-child=true]):not([data-original-expanded=true]){
+      grid-template:auto minmax(0,1fr) / minmax(0,1fr);
+      &>.ordinary-map,&>.desk-strip{grid-area:2 / 1;}
+    }
+  }
 }
 
 /* Remove surplus chrome, retaining the full menus and a distinct book title. */

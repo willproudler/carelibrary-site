@@ -24,7 +24,7 @@ function publicSourceDetailHint(canonical, passage) {
  * This module has no fetch, storage, generation or private-library fallback.
  * Source alignments and item references are the only edges in a route.
  */
-import {ancestors, indexLibrary, incoming, selectionFor} from './library-core.mjs?v=7ada2c9dc13b964d';
+import {ancestors, indexLibrary, incoming, selectionFor} from './library-core.mjs?v=7877f01e14fadf9a';
 import * as publicReadingViews from './native/reading-views.mjs?v=809bb82b2752e9ed';
 import {publicSourceFormatting as sourceOpeningFormatting, publicSourceDisplayTitle as sourceOpeningTitle} from './native/source-opening-views.mjs?v=cc067bd2323f9b67';
 const {
@@ -41,7 +41,7 @@ function publicSourceFormatting(source, reading) {
 function publicSourceDisplayTitle(source, workId) {
   return existingSourceTitle(source, workId) || sourceOpeningTitle(source, workId);
 }
-import {ORIGINAL, editorialLanguage, editorialSourceTitle, selectedVariant, originalLabels, paneTitle, paneReadingTitle, bookTitle, paneIdentity, sourceReadingText, paneLanguages as describePaneLanguages, bookLanguages as describeBookLanguages} from './saved-translations.mjs?v=7ada2c9dc13b964d';
+import {ORIGINAL, editorialLanguage, editorialSourceTitle, selectedVariant, originalLabels, paneTitle, paneReadingTitle, bookTitle, paneIdentity, sourceReadingText, paneLanguages as describePaneLanguages, bookLanguages as describeBookLanguages} from './saved-translations.mjs?v=7877f01e14fadf9a';
 
 const array = value => Array.isArray(value) ? value : [];
 const unique = values => [...new Set(values)];
@@ -260,6 +260,7 @@ export function createPublicReaderAdapter(data, options) {
         : selected[layer] ? [selected[layer]] : []).map(row => unit(row.id,state)),
       sheet_options:Object.fromEntries(BASE_LAYERS.map(layer => [layer, work.units.filter(row => row.layer === layer).map(row => ({
         id:row.id, type:layer, title:readingPaneTitle(row,work,state), available:true, sequence_number:row.order,
+        ...(row.identity?.range_label ? {range_label:row.identity.range_label} : {}),
         ...(row.reading_title && ['CL','MC'].includes(layer) ? {reading_title:readingPaneTitle(row,work,state)} : {}),
         chapter_number:layer === 'CH' ? row.order : undefined, mc_level:mcLevel(row),
       }))])),

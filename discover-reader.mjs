@@ -1,9 +1,9 @@
 /* The Discover page mounts CARE's shipped reader against the selected public
  * collection. No authoring, generation, account or private-library API is used. */
-import mountReader from './native/study-desk.mjs?v=7ada2c9dc13b964d';
-import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=7ada2c9dc13b964d';
+import mountReader from './native/study-desk.mjs?v=7877f01e14fadf9a';
+import {createPublicReaderAdapter} from './public-reader-adapter.mjs?v=7877f01e14fadf9a';
 import {mountDiscoverBookPicker} from './discover-book-picker.mjs?v=20261016-books';
-import {loadPublicField,loadFieldMembers} from './public-fields.mjs?v=7ada2c9dc13b964d';
+import {loadPublicField,loadFieldMembers} from './public-fields.mjs?v=7877f01e14fadf9a';
 import {loadLibrary} from './library-loader.mjs';
 
 export const DISCOVER_EXAMPLES = Object.freeze({
@@ -172,8 +172,8 @@ export async function mountDiscoverReader(host,options={}) {
     };
     const [library,css,scope]=await Promise.all([
       options.library||loadLibrary(options.fetch?{fetch:options.fetch}:{}),
-      readText('./native/study-desk.css?v=7ada2c9dc13b964d'),
-      readText('./native/public-scope.css?v=7ada2c9dc13b964d'),
+      readText('./native/study-desk.css?v=7877f01e14fadf9a'),
+      readText('./native/public-scope.css?v=7877f01e14fadf9a'),
     ]);
     const data=await prepareDiscoverReading(library);
     const controller=data.works?.length?createDiscoverController(data):null;
@@ -221,7 +221,7 @@ export async function mountDiscoverReader(host,options={}) {
           if(!published)throw Error('This reading is no longer in the public collection.');
           if(fieldApi?.status().fieldId===identity){fieldApi.open({...request,fieldId:identity});publish();return;}
           host.setAttribute('aria-busy','true');notify('Opening the saved reading…');
-          const [field,module]=await Promise.all([loadPublicField(published,fetcher),import('./discover-field-reader.mjs?v=7ada2c9dc13b964d')]);
+          const [field,module]=await Promise.all([loadPublicField(published,fetcher),import('./discover-field-reader.mjs?v=7877f01e14fadf9a')]);
           if(destroyed||version!==requestVersion)return;
           await loadFieldMembers(field,library);
           if(destroyed||version!==requestVersion)return;

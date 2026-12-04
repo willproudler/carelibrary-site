@@ -1,0 +1,3220 @@
+{
+ "WORK_KANT_PURE_REASON": {
+  "seal": "SEAL_B337_4647AB2D5F259E23DBB3",
+  "sheets": {
+   "CL_B337_01": {
+    "sha256": "5dd1fe33e109312e00dcd559d87634deecdc38f2cce9d5ebf308546172b63e9b",
+    "range": "Chapters 01–03",
+    "title": "Priori cognition",
+    "translations": {}
+   },
+   "CL_B337_02": {
+    "sha256": "5265f0fbba88d96672533b2304f041350c386e70b6889eef38cc3f94cad28648",
+    "range": "Chapters 04–06",
+    "title": "Priori cognition",
+    "translations": {}
+   },
+   "CL_B337_03": {
+    "sha256": "787e1ef65e37327f5c9ca87a16008f8b7a9f31962739080cd1174b4d0bf42294",
+    "range": "Chapters 07–09",
+    "title": "Given and thought",
+    "translations": {}
+   },
+   "CL_B337_04": {
+    "sha256": "5332e18cc7e0701d1e4e20106a289ab0c0250b1dc1f6176da501bed26904715d",
+    "range": "Chapters 10–12",
+    "title": "Possible without deriving",
+    "translations": {}
+   },
+   "CL_B337_05": {
+    "sha256": "5bf647490184eb26efe5db53e96d3edb97f327efe82d4bae021c47c3d24cba9b",
+    "range": "Chapters 13–15",
+    "title": "Motion and change",
+    "translations": {}
+   },
+   "CL_B337_06": {
+    "sha256": "d86ad1171ed6f9eb3138ce2f9105b2968b40b998f032eea043ddabda72d129f9",
+    "range": "Chapters 16–18",
+    "title": "Intuition and conception",
+    "translations": {}
+   },
+   "CL_B337_07": {
+    "sha256": "1811518731416f144acddbcb63e5c106d55f75ea0d6ac32d454f785986a6d5b1",
+    "range": "Chapters 19–21",
+    "title": "Content and object-relation",
+    "translations": {}
+   },
+   "CL_B337_08": {
+    "sha256": "9fc806c84b78e7a9c71255b88fba254293606a368de159d8d6fb4ec9621a209d",
+    "range": "Chapters 22–24",
+    "title": "Faculty and principle",
+    "translations": {}
+   },
+   "CL_B337_09": {
+    "sha256": "cdba6fcce7684f6e211e320637885f6dfa3a148407b79b594b852ea4d12a9496",
+    "range": "Chapters 25–27",
+    "title": "Logical table",
+    "translations": {}
+   },
+   "CL_B337_10": {
+    "sha256": "b08b9b99bb90c9fab4e34198cd5eca26567532c594c5b40894a69ebd610b13a0",
+    "range": "Chapters 28–30",
+    "title": "Forms of givenness",
+    "translations": {}
+   },
+   "CL_B337_11": {
+    "sha256": "e51090d164c0585f5f14f60da4c2d6698abcadfb02158729ff2e054d31cd64ce",
+    "range": "Chapters 31–33",
+    "title": "Synthetical unity",
+    "translations": {}
+   },
+   "CL_B337_12": {
+    "sha256": "a7bfb22a06c96e31e56ec4de3179176d06d12134846936eeba12a1f5441e66a4",
+    "range": "Chapters 34–36",
+    "title": "Objects of sense",
+    "translations": {}
+   },
+   "CL_B337_13": {
+    "sha256": "3df43839e47ef5450d16ddc729b6df2ea94ec15d9a249ff986316b6b7edb5f2d",
+    "range": "Chapters 37–39",
+    "title": "Possibility of extra-sensuous",
+    "translations": {}
+   },
+   "CL_B337_14": {
+    "sha256": "ab43ac2820cbd76f80ff2d90fc0cd99c9d3547ab9eea6adbc18a1eca2dbd2cd4",
+    "range": "Chapters 40–42",
+    "title": "Pure concepts",
+    "translations": {}
+   },
+   "CL_B337_15": {
+    "sha256": "198c02e7f1c132dfec27cece0315ad53be135a47a657f8b04318a234726e963f",
+    "range": "Chapters 43–45",
+    "title": "Objective validity",
+    "translations": {}
+   },
+   "CL_B337_16": {
+    "sha256": "1a52f48d802d9362dc9811aeb6991dcdf076e079ce45e907e8984c2f2e1286b2",
+    "range": "Chapters 46–48",
+    "title": "Possible experience",
+    "translations": {}
+   },
+   "CL_B337_17": {
+    "sha256": "6f3d20f7fd553fc7adf6371718671d125602759903f248a82824841a6183093b",
+    "range": "Chapters 49–51",
+    "title": "Sensibility and understanding",
+    "translations": {}
+   },
+   "CL_B337_18": {
+    "sha256": "ebc372a4fc95b1a562059f005fde23398df7c741de2865e44f4e4cb8e00c149f",
+    "range": "Chapters 52–54",
+    "title": "Determination of things",
+    "translations": {}
+   },
+   "CL_B337_19": {
+    "sha256": "313b922be274294ec9866ef98689695092727aa12c7a88c051a4b144b47f880e",
+    "range": "Chapters 55–57",
+    "title": "Objects of knowledge",
+    "translations": {}
+   },
+   "CL_B337_20": {
+    "sha256": "945dd59d7c3cb99e72b447d0a861b6fef590e6d2baf9dfe652c4f5a557f0cca4",
+    "range": "Chapters 58–60",
+    "title": "Phenomenal conditions",
+    "translations": {}
+   },
+   "CL_B337_21": {
+    "sha256": "089472698580dea9c6d4e296ea2ba4802f1ea543791be92a072b62c28a7569ac",
+    "range": "Chapters 61–63",
+    "title": "Cosmological ideas",
+    "translations": {}
+   },
+   "CL_B337_22": {
+    "sha256": "dbe6d97e782bdac231154e942dbd74063e734cd83c50e551de55f97105bfd289",
+    "range": "Chapters 64–66",
+    "title": "Mode of presentation",
+    "translations": {}
+   },
+   "CL_B337_23": {
+    "sha256": "1b57dce6dc2fcae1a83956fbdc33e22ad0f0fce7da935d0855a7ba1a05f207bf",
+    "range": "Chapters 67–69",
+    "title": "Conditions without converting",
+    "translations": {}
+   },
+   "CL_B337_24": {
+    "sha256": "c9630bbfb313327b491bbf69cea197f11f26a7e93a1899a70cbfa695dc877946",
+    "range": "Chapters 70–72",
+    "title": "Dynamical series",
+    "translations": {}
+   },
+   "CL_B337_25": {
+    "sha256": "b2bf6fcd3598b62371baa2dc2eeb30af5c37ac006f5d4358d4690229e4e4d127",
+    "range": "Chapters 73–75",
+    "title": "Complete determination",
+    "translations": {}
+   },
+   "CL_B337_26": {
+    "sha256": "94521f74e4e227183a25701d36ff84a7409f7ca20743efe865b09e85736a3512",
+    "range": "Chapters 76–78",
+    "title": "Cosmological proof",
+    "translations": {}
+   },
+   "CL_B337_27": {
+    "sha256": "2e5a609ef6d7c39dc8c9e9d8316159e0d9127b66a9e90617f93409cc20845cb6",
+    "range": "Chapters 79–81",
+    "title": "Traditional proofs",
+    "translations": {}
+   },
+   "CL_B337_28": {
+    "sha256": "f1e8511d8e547fc31fb4ca75c83d95324c801e1c2f609048bf84e58a2670e867",
+    "range": "Chapters 82–84",
+    "title": "Possible experience",
+    "translations": {}
+   },
+   "CL_B337_29": {
+    "sha256": "f08d8de65437b26d3a4ed96d8afe6324716ce3f2d3478ede0c98958aa087b002",
+    "range": "Chapters 85–87",
+    "title": "Possible experience",
+    "translations": {}
+   },
+   "CL_B337_30": {
+    "sha256": "fb96cb285fbe14546682fa4771a92389baa31cbbd921f320346867d246a467e1",
+    "range": "Chapters 88–90",
+    "title": "Moral law",
+    "translations": {}
+   },
+   "CL_B337_31": {
+    "sha256": "6eaa96bfac175c5a5be83a103e9167915164fce0b79c713e8d93e1d992759239",
+    "range": "Chapters 91–93",
+    "title": "Rational authority",
+    "translations": {}
+   },
+   "MC_B337_L1_01": {
+    "sha256": "3a71ed9fa748c8eececa76bb29146cdccccdd04cd17928ed104133d4bc4ee2d6",
+    "range": "Chapters 01–12",
+    "title": "Given and thought",
+    "translations": {}
+   },
+   "MC_B337_L2_01": {
+    "sha256": "5769c9893804c2797ad63710c65c433ea00a518bc0c7d6be32626cb7a216dd34",
+    "range": "Chapters 01–48",
+    "title": "Possible experience",
+    "translations": {}
+   },
+   "MC_B337_L1_02": {
+    "sha256": "006a8ad791b57f0da7eaf7272a3345bd645f0ef8394b0a88be75340777f900cb",
+    "range": "Chapters 13–24",
+    "title": "Conceptual determination",
+    "translations": {}
+   },
+   "MC_B337_L2_02": {
+    "sha256": "d0c8fd8f5a7114e2eb8c1bdd620f5cbb099b785df51ca62d872755bb35074ff4",
+    "range": "Chapters 49–93",
+    "title": "Possible experience",
+    "translations": {}
+   },
+   "MC_B337_L1_03": {
+    "sha256": "10c3c619e22b8455cd137d23a06b818534aef1ca7a0bd2051aa80ad1b3cc62ff",
+    "range": "Chapters 25–36",
+    "title": "Possibility of experience",
+    "translations": {}
+   },
+   "MC_B337_L1_04": {
+    "sha256": "632948dacce58027cecab6cace948519439baccb527c1b2b63ac74a97ec955ef",
+    "range": "Chapters 37–48",
+    "title": "Possible experience",
+    "translations": {}
+   },
+   "MC_B337_L1_05": {
+    "sha256": "fba6a4bdd4d6c6e72b71f220df4184ef4834b17cf18754b63825e74d80b58261",
+    "range": "Chapters 49–60",
+    "title": "Possible experience",
+    "translations": {}
+   },
+   "MC_B337_L1_06": {
+    "sha256": "2cbaa14b1569b1fa1a7125a2b964a9dfdf7c95ccfb707dbf711ac717da2003c5",
+    "range": "Chapters 61–72",
+    "title": "Preserve reason’s necessary",
+    "translations": {}
+   },
+   "MC_B337_L1_07": {
+    "sha256": "5bf31a5cf868660547e3c525bb6329f3784667f011c9b4dabcc19b514073ea0e",
+    "range": "Chapters 73–84",
+    "title": "Possible experience",
+    "translations": {}
+   },
+   "MC_B337_L1_08": {
+    "sha256": "826a9e9f09a478050facffa8da20cae058f409ad80a9dc32b9d1de46575ec863",
+    "range": "Chapters 85–93",
+    "title": "Practical hypotheses",
+    "translations": {}
+   }
+  }
+ },
+ "WORK_A_TREATISE_OF_HUMAN_NATURE_DAVID_HUME": {
+  "seal": "SEAL_THN_B3917927880001FF07EB",
+  "sheets": {
+   "CL_THN_01": {
+    "sha256": "4cab4837a91c5ae44fcf685f1482d0d7493e68889f490a353872123e71debd89",
+    "range": "Chapters 01–03",
+    "title": "Impressions and ideas",
+    "translations": {}
+   },
+   "CL_THN_02": {
+    "sha256": "45e4013562a51cdd21b30227b6161661d519e35f7a537ee3768cfbc0d98aebb4",
+    "range": "Chapters 04–06",
+    "title": "Space and time",
+    "translations": {}
+   },
+   "CL_THN_03": {
+    "sha256": "d872e9c863076b16087dda93ac53003b3f2c1ac192c14c5c7fb28606b6a45add",
+    "range": "Chapters 07–09",
+    "title": "Authority and relation",
+    "translations": {}
+   },
+   "CL_THN_04": {
+    "sha256": "bccfc61a8d5600031f2e8ab700a9cd3b02d1bd57b37d21cc2fa1ed9c9a807366",
+    "range": "Chapters 10–12",
+    "title": "Substance and power",
+    "translations": {}
+   },
+   "CL_THN_05": {
+    "sha256": "668d93c244eed7fd465c965d35e7aecc82504c14c09fd83ae3171f4db122fa84",
+    "range": "Chapters 13–15",
+    "title": "Provide legitimate foundations",
+    "translations": {}
+   },
+   "CL_THN_06": {
+    "sha256": "093f27ecad33fb692b9e7abefe20ad8e9149a52da0c3f2c8f8f7b2a6191e033f",
+    "range": "Chapters 16–18",
+    "title": "Social affect",
+    "translations": {}
+   },
+   "CL_THN_07": {
+    "sha256": "2c51e4fc172a07dbba2544d90ba8a0230385506e22f361acce293727bde2d317",
+    "range": "Chapters 19–21",
+    "title": "Conditions of repetition",
+    "translations": {}
+   },
+   "CL_THN_08": {
+    "sha256": "1e867b15f0bce30381c4bd24f45a41e613a760f4712b28700e5fca769b475feb",
+    "range": "Chapters 22–24 · Includes part 2",
+    "title": "Scarce transferable goods",
+    "translations": {}
+   },
+   "CL_THN_09": {
+    "sha256": "e354135cb352e3e724355158a0bb39337b414a443d1e6c97af02e45a77e8dec0",
+    "range": "Chapters 25–27 · Includes part 3",
+    "title": "Common standpoints",
+    "translations": {}
+   },
+   "MC_THN_L1_01": {
+    "sha256": "ce989659be4ac9ad1897ddfe90147fabed53e9ef0d89ac9ae7a1a81cc9654342",
+    "range": "Chapters 01–09",
+    "title": "Relay and regulator",
+    "translations": {}
+   },
+   "MC_THN_L1_02": {
+    "sha256": "aa5da733b687a1022c82028bf6ea022e40c74e9d6d1eb59fa14aeb787af6561b",
+    "range": "Chapters 10–18",
+    "title": "Intrinsic value",
+    "translations": {}
+   },
+   "MC_THN_L1_03": {
+    "sha256": "571aacd38736984af332d422ff1398b4721a7d965edbbebe04b43425a4fc4b76",
+    "range": "Chapters 19–27 · Includes parts 2–3",
+    "title": "Political authority",
+    "translations": {}
+   }
+  }
+ },
+ "WORK_MATIERE_ET_MEMOIRE_HENRI_BERGSON": {
+  "seal": "SEAL_MEMA_71BE568F831CC37C00A0",
+  "sheets": {
+   "CL_MEMA_01": {
+    "sha256": "6299774ce07ca672008e112f8b0b02a76745edf36e715bc995f26548bb6d9a3f",
+    "range": "Chapters 01–03",
+    "title": "Machine de sélection",
+    "translations": {}
+   },
+   "CL_MEMA_02": {
+    "sha256": "c19e0eb50311000654ec19c064878c8a6fd747f14c71a9332c87bdfb70ba2b2b",
+    "range": "Chapters 04–06",
+    "title": "Nécessité matérielle",
+    "translations": {}
+   }
+  }
+ },
+ "WORK_STORE_HISTORICAL_FREUD_UNBEHAGEN_1930": {
+  "seal": "SEAL_R2TV_141903BB4E1B85BBB0A4",
+  "sheets": {
+   "CL_R2TV_01": {
+    "sha256": "e10b31da18b73cd6bddb7ef3c58339c59f833dc175e0ca49542e7bf5119e6ac2",
+    "range": "Chapters 01–03",
+    "title": "Wie religiöse Gewissheit",
+    "translations": {
+     "8bcc42ca3cf45ea6ed188dbaa21b2a3a2581b2ea79e544cb7fcbbcff13ffcfea": "Techniques of living"
+    }
+   },
+   "CL_R2TV_02": {
+    "sha256": "7d47a955b43242ec803c73bde556256a552f73db76b0d56873822a38f1854d92",
+    "range": "Chapters 04–06",
+    "title": "Umlenkt oder bindet",
+    "translations": {
+     "f885e9b7c0b39ac3a04e655180e39870011d8b420cd29ebea4da57353086c9be": "Inhibition of aggression"
+    }
+   },
+   "CL_R2TV_03": {
+    "sha256": "57478135f99fc1e74da11db171a50d3e027820df0948ca585871c7a4fe0b9d27",
+    "range": "Chapters 07–08",
+    "title": "Verinnerlichung und Angst",
+    "translations": {
+     "d45a72ff68dbdf55fb0703ee008b11933346dc969e50246053e64d13db2f216d": "Cultural superego"
+    }
+   }
+  }
+ },
+ "WORK_MONAS_HIEROGLYPHICA_JOHN_DEE": {
+  "seal": "SEAL_MHON_E70740882C0756CA2C1F",
+  "sheets": {
+   "CL_MHON_01": {
+    "sha256": "c1fbcaa2d4795bb1a89e6934491ab2e257f78e5b4ae45ad1083ea19827702dea",
+    "range": "Chapters 01–03",
+    "title": "Recursivus et spiralis",
+    "translations": {
+     "5bc1adce30cb1f212601a1bbe98277a7597c63a2e30ea2bbfb1d46b2c7409bc1": "Compendium of wisdom"
+    }
+   },
+   "CL_MHON_02": {
+    "sha256": "52f459b805edf387f1ff3cfe8c068f5f5444c8a4a170ecc96d6b57a331fa9d2c",
+    "range": "Chapters 04–06",
+    "title": "Cosmologica et reconstructiva",
+    "translations": {
+     "f693be5de4a91a4f82675aba49d7ba8e01764c860740b1856b87beae4e2c9faf": "Principle of order"
+    }
+   },
+   "CL_MHON_03": {
+    "sha256": "d6732a7fd87c8c28ced66921a1eada671a90a7596a5ce91c8beaf9042c41990e",
+    "range": "Chapters 07–09",
+    "title": "Recursivus et cumulativus",
+    "translations": {
+     "46f99b0db6af6597e75d186cca46299466dbc9320b45ec2848a13825747191ca": "Machine of translation"
+    }
+   },
+   "CL_MHON_04": {
+    "sha256": "1a7ce88dd7efea4e2f977946da78594f671a6e074cbcf3b45876e89112a4b0f4",
+    "range": "Chapters 10–12",
+    "title": "Recursivus et cumulativus",
+    "translations": {
+     "c3075e8530a4bdfe6da0f98bd6795c827c80078f89ad123be504ab9348c45613": "Hidden proportion"
+    }
+   },
+   "CL_MHON_05": {
+    "sha256": "f3749d9b19a5521dcf11743d9d2d2b1bfd4d23b4c76e264aa7a9a4cf0e2ece2b",
+    "range": "Chapters 13–15",
+    "title": "Luna et Sole",
+    "translations": {
+     "3d3b715d4deccfeaa9c18a794aaa2d26147be393bc2462d7cd4314d2dd256f9c": "Succession of elements"
+    }
+   },
+   "CL_MHON_06": {
+    "sha256": "524f581104e29e5fe30de1e2d04d277b33cac234e5985126f30b259a12e8333b",
+    "range": "Chapters 16–18",
+    "title": "Conversionem et compositionem",
+    "translations": {
+     "e283a9db232f6553167e4df1e14c77a6772d81a261c71988bdf0e61683fecf6e": "Effects of conversion"
+    }
+   },
+   "CL_MHON_07": {
+    "sha256": "0de241bf3f20851a6dbe16b397ad907b800bd1d8b921df01c4e45e1e26c731d0",
+    "range": "Chapters 19–21",
+    "title": "Machina proportionis coniungat",
+    "translations": {
+     "bc4ff4a1c9464219a06e37b32bc3b5a40f2ed9f3b29639392a339a8388ff3142": "Machine of proportion"
+    }
+   },
+   "CL_MHON_08": {
+    "sha256": "78c9a43e133bd028ba3915905d5ac03c8d4b3c2903b57522d4b889cb8f3a0fd9",
+    "range": "Chapters 22–23",
+    "title": "Proportione et figura incipit",
+    "translations": {
+     "bb7c67d0982a3d0349304166f13d750467dff6a9764e0ba61ff57ad59353c583": "Nature and art"
+    }
+   },
+   "CL_MHON_09": {
+    "sha256": "c386ef2dfb14fb0f46a2b1b94d1788267ef635ececa2cc405674c3953a47a1eb",
+    "range": "Chapters 24–25",
+    "title": "Numerologico-metaphysica et analogica",
+    "translations": {
+     "1a48e85d58435753e097d62ffa547d2455828d951d5f2f289424085d38898885": "Body of signs"
+    }
+   },
+   "MC_MHON_L1_01": {
+    "sha256": "501f36f3d327569975bc9529e186c0f85956bbc0db99511924869309b0d59582",
+    "range": "Chapters 01–09",
+    "title": "Spiralis et cumulativus",
+    "translations": {
+     "d20d1cebaa1f0a3c2f13dd84ed0e1476c18fa3dab313a30d8bd1ea06880c56a9": "Arrangement of figures"
+    }
+   },
+   "MC_MHON_L1_02": {
+    "sha256": "a03e0df45f29a15359b0100c7cbe933ee612eba90f6ad0291f09dd0bd44e7307",
+    "range": "Chapters 10–18",
+    "title": "Argumentatio reconstructiva fit",
+    "translations": {
+     "4a5b4862bdb540fc59e66e7e1c3188c105393cb230cd5dfec9f28189e40c6ab8": "Unity of relation"
+    }
+   },
+   "MC_MHON_L1_03": {
+    "sha256": "31533405b0665570c73af5b928772b02e99df9c658a18efc15cb18229dec1ab3",
+    "range": "Chapters 19–25",
+    "title": "Hieroglyphico-operativa et numerologico-metaphysica",
+    "translations": {
+     "3bfeece9791a081180db5306223257cace720ac7db596d91f542a9c97f4b8722": "Dissection and recomposition"
+    }
+   }
+  }
+ },
+ "WORK_STORE_EUROPEAN_SPINOZA_ETHICA": {
+  "seal": "SEAL_QGOH_8C0F7838B4BC9950507A",
+  "sheets": {
+   "CL_QGOH_01": {
+    "sha256": "a5c1a517e3ebd985167a5b463355e8849573250fbe58469194a88fa2996de65e",
+    "range": "Chapters 01–03 · Part 1",
+    "title": "Cumulativus et spiralis",
+    "translations": {
+     "b6426d41a07ab424786cacbaffa48d1e1940b0ca1daab36313804542e0acf6e7": "Unproducibility of substance"
+    }
+   },
+   "CL_QGOH_02": {
+    "sha256": "c6ac6b016a86a222dbbc738d2e0f278f7bfd650e08fe5e4f8d750d073b0bcbf3",
+    "range": "Chapters 04–06 · Parts 1–2",
+    "title": "Diagnostica et praeparatoria",
+    "translations": {
+     "7b27bb289271268633268d6572d6b9e02b5b5d535b285fb90501e8a5717c7bd1": "Necessity of Nature"
+    }
+   },
+   "CL_QGOH_03": {
+    "sha256": "4f41461cf7de53b07aaf8084b25bbc3860185161713ac0e056faa3d056c9a320",
+    "range": "Chapters 07–09 · Parts 2–3",
+    "title": "Mens finita",
+    "translations": {
+     "7785b7b3fced30850aee2cb8c7a9b66c860970b8e7a5a491c3e4dfbf9b0f7d81": "Knowledge of God"
+    }
+   },
+   "CL_QGOH_04": {
+    "sha256": "501b560ffa8f8abbba2cd33ff373532f7d667d3a1c0eac95f07d11cd877c4363",
+    "range": "Chapters 10–12 · Part 3",
+    "title": "Laetitia et Tristitia",
+    "translations": {
+     "878b1f8fee08084569b32f923ed66d2d4967598f904227e62a33c4b213b8e0da": "Laetitia and Tristitia"
+    }
+   },
+   "CL_QGOH_05": {
+    "sha256": "11d6128d0d97c2828e27014e6bfa224b2341e3ccf325f11b83616db8a9216aaa",
+    "range": "Chapters 13–15 · Parts 3–4",
+    "title": "Conatum immanentem incipit",
+    "translations": {
+     "b7f474564edaca2168db4b9040d8c54948822bf3f1a39e3b09711f7355c9584b": "Knowledge of God"
+    }
+   },
+   "CL_QGOH_06": {
+    "sha256": "59e2ad9e5b523055405c04d5fb866fcae13a722d45e4da0e01bda4b2c6849556",
+    "range": "Chapters 16–18 · Part 4",
+    "title": "Societatem et Naturam",
+    "translations": {
+     "500d03e693f000612710a4b2c67fd875ea6f92de25c43ab8512046db49a09b61": "Necessity of Nature"
+    }
+   },
+   "CL_QGOH_07": {
+    "sha256": "82979d3790e86ac8110cdff861396fa6f23f5568f8f95ee07e7d56a68a9a240d",
+    "range": "Chapters 19–21 · Part 5",
+    "title": "Progressus verus spiralis",
+    "translations": {
+     "98cdae7e1840daec1391c1e1b763dbb5cd85e277a5246c941a4aac4c4d897315": "Love of God"
+    }
+   },
+   "MC_QGOH_L1_01": {
+    "sha256": "ea42ac7aaa0615c7ea30a684a49863481dd2d110555392fb231d93f828ddcf15",
+    "range": "Chapters 01–12 · Parts 1–3",
+    "title": "Cumulativus et spiralis",
+    "translations": {
+     "0749be68eddb8861ce01967a6e9f180029d5e6f77e43f264d7cef013db875fb9": "Attribution of cause"
+    }
+   },
+   "MC_QGOH_L1_02": {
+    "sha256": "5750f3da2da410966e0c557330decf54635b7405cf3c028f6357868076961c43",
+    "range": "Chapters 13–21 · Parts 3–5",
+    "title": "Apophatica et reconstructiva",
+    "translations": {
+     "270d852a8ce2a8b998642e3328c06b83e27ebaaefbe7cf3c731676c68c59d6c0": "Reduction of affects"
+    }
+   }
+  }
+ },
+ "WORK_STORE_PERSEUS_GREEK_TLG0086_TLG025_PERSEUS_GRC2": {
+  "seal": "SEAL_DAZY_82BC8CD59EC9E6178134",
+  "sheets": {
+   "CL_DAZY_01": {
+    "sha256": "7fa0196295dbaad1582828f6cec29e26639b42e71a1b9859d33c4ea5c737c7ab",
+    "range": "Chapters 01–03",
+    "title": "Τετραχὴ αἰτιότης",
+    "translations": {
+     "2e2c53125bd95ff26667878be370af424553a7a78919030cc1df87925d183e7e": "First causes"
+    }
+   },
+   "CL_DAZY_02": {
+    "sha256": "5eb5549ceb409d330e2c1e438478ed0b5f7e5f35028e6972b34d2f11632a9138",
+    "range": "Chapters 04–06",
+    "title": "Ἐντελέχειαν καὶ τέλος",
+    "translations": {
+     "29d3c772902263e68483cf555c8cea0e710056657dbd19cb99d2632da56f72be": "Grammar of beings"
+    }
+   },
+   "CL_DAZY_03": {
+    "sha256": "20d716fd705a9ac3ae61160bd7abf3770bc87ba10986589b3fa7cceee3aa1233",
+    "range": "Chapters 07–09",
+    "title": "Τοῦ εἶναι",
+    "translations": {
+     "8b172ef1e2f89bbe9d6a9d5bbff23e1e00d641e939a61730c22efef2fc8c271e": "Priority of actuality"
+    }
+   },
+   "CL_DAZY_04": {
+    "sha256": "e911ebd949cbd393807d03cce3a6ade9330e11c4ffba47e9bca1ebddcdc73082",
+    "range": "Chapters 10–12",
+    "title": "Ἑκάστη ἐπάνοδος εἰς",
+    "translations": {
+     "c115806323411b963857c2bf278de9855c68ad03456c2bca7c94824fa028ae82": "Subject and actuality"
+    }
+   },
+   "CL_DAZY_05": {
+    "sha256": "a7970a199c25637d1454502be5135466397ddf872d113d78b8d49114b023edc2",
+    "range": "Chapters 13–14",
+    "title": "Νοητότητα καὶ ἀλήθειαν",
+    "translations": {
+     "c9a365bd766b51bd12170dae75ddabed8697125d6743709d77ec882c386cd9a8": "Separate substance"
+    }
+   },
+   "MC_DAZY_L1_01": {
+    "sha256": "fbff0cb30fbaefd1a3f3121862f6250154894ecd9b34025df9fd1278b7995305",
+    "range": "Chapters 01–09",
+    "title": "Διαπορήσει καὶ ἐλέγχῳ",
+    "translations": {
+     "fc6b36b886d4d1308277eee469cbdd25ab6beb8e6ff199e0f0fb4883b720336c": "Said in many ways"
+    }
+   },
+   "MC_DAZY_L1_02": {
+    "sha256": "f400f1bc2c338a7d11bbfcf3b17b6297ee7372e59691e6f1e38131ea5e9c78d2",
+    "range": "Chapters 10–14",
+    "title": "Νοητότητα καὶ καθολικότητα",
+    "translations": {
+     "e34258428f3ccdf262602750f7d211371ca7f4998a51669092aae120c5ad8cd6": "Function of measure"
+    }
+   }
+  }
+ },
+ "WORK_STORE_PERSEUS_GREEK_TLG0059_TLG031_PERSEUS_GRC2": {
+  "seal": "SEAL_JP8E_D4E7C02C74F3D467010B",
+  "sheets": {
+   "CL_JP8E_01": {
+    "sha256": "78e6ab6970b435ac9fa2447fb6d6abcc9217d3aeacda7f953ffa87f7dae3ef0b",
+    "range": "Chapters 01–03",
+    "title": "Ἔργου καὶ λειτουργίας",
+    "translations": {
+     "17013c50fdb96ac3c6a3492b1344101be0951bdf5f09244f85e580515245aea2": "Abolition of property"
+    }
+   },
+   "CL_JP8E_02": {
+    "sha256": "0e71af671058a7f025c62fd32262ab42d0849fa3affcc44bc00a2b06acdb3fac",
+    "range": "Chapters 04–06",
+    "title": "Πολέμῳ καὶ φθορᾷ",
+    "translations": {
+     "0c84f78c743ab5f068627d928f02d78dc2dd8156d75ecd8a79903fd9098ea3d0": "Cyclical and destructive"
+    }
+   },
+   "CL_JP8E_03": {
+    "sha256": "b12a65f253a4906f98685b2aa2292f368578bbf8b41ab81e83b97376f1ddd9fd",
+    "range": "Chapters 07–09",
+    "title": "Ἀνακτήσεως καὶ ἐπαναφορᾶς",
+    "translations": {
+     "8cdc34700de8c536a276274515f16e2aeb24aebbe83170d3be301c0bf6a197de": "Loss of writings"
+    }
+   },
+   "CL_JP8E_04": {
+    "sha256": "cd75e4789ee1fd9b0e1d39c3f41cc916a716edde0a4cdec926065370f6352bc1",
+    "range": "Chapters 10–12",
+    "title": "Νόμου καὶ μνήμης",
+    "translations": {
+     "8364c114a4aa35d361728f02473c50011763221016c025c4f6b3d3aa09b54db6": "Causal explanation"
+    }
+   },
+   "CL_JP8E_05": {
+    "sha256": "b0a378c5bdcbd7677e61099ca29659bd4127933558b9d7e3fc5663e529eef3d3",
+    "range": "Chapters 13–15",
+    "title": "Ἀίδιον καὶ νοητὸν παράδειγμα",
+    "translations": {
+     "f341616a106bd09e96374f13f1b56e5da9c6c1e2001dbae9861c35b6e556b2cb": "Beautiful and intelligible"
+    }
+   },
+   "CL_JP8E_06": {
+    "sha256": "8281b21b3b65658b0484002a7637a92b50766be1289ca7d6fc2313743f7698f8",
+    "range": "Chapters 16–18",
+    "title": "Ἐπιδράσεως καὶ συμπληρώματος",
+    "translations": {
+     "567a9701022a663ba0b898662dba66ad8f21cdd501e92525df457b228bbb3f29": "Perfect and self-sufficient"
+    }
+   },
+   "CL_JP8E_07": {
+    "sha256": "4621c2449181d449b896972106f5a7726ec1ee3bff620a865e50a43476edefd5",
+    "range": "Chapters 19–21",
+    "title": "Λόγου καὶ ἀναλογίας",
+    "translations": {
+     "f949492268e2e5638563e3cb880f0ada13d49fd35e04b10f187917b03faae455": "Constitution of unity"
+    }
+   },
+   "CL_JP8E_08": {
+    "sha256": "8abc27a25e83675f63139698c78c082130f93fee0ccb62f9065d32e8ba428331",
+    "range": "Chapters 22–24",
+    "title": "Γενητὴν καὶ κινούμενον τάξιν",
+    "translations": {
+     "d66eb94e4ac4a80406dcbbb2f6905c1f74818778511b97ad8db204f05ebb6612": "Sight and calculation"
+    }
+   },
+   "CL_JP8E_09": {
+    "sha256": "573b263159faddd25e5575caa84cc497a3f8070d8c1442e0abea99811bf8d595",
+    "range": "Chapters 25–27",
+    "title": "Γενητὴ καὶ ἱεραρχημένη τάξις",
+    "translations": {
+     "9c8504bd54315c09783f29a1d543cf4e9c11cce4f2a465831b2b176b1ab9837d": "Material of disturbance"
+    }
+   },
+   "CL_JP8E_10": {
+    "sha256": "21474a4b3d92ee0d160b9b795014a11509761b08d9fcb4689454ae494075082f",
+    "range": "Chapters 28–30",
+    "title": "Κινήσεως καὶ ἀνάγκης",
+    "translations": {
+     "8588e9e51e42f5e0c98284dd622c94943359e843be6008d8b42b939e38944ed4": "Body and return"
+    }
+   },
+   "CL_JP8E_11": {
+    "sha256": "e996edc45c418c44c979dc34167c70e0474b9b111b60326eb75477ffb73d033f",
+    "range": "Chapters 31–33",
+    "title": "Φιλοσοφία δὲν τελειοῦται",
+    "translations": {
+     "030761e7e5ca13f2e4d17baa2b68026c70af4ff65e6fec27b5a18391c6c8865c": "Completed in contemplation"
+    }
+   },
+   "CL_JP8E_12": {
+    "sha256": "50bb3dbe8e909d944563cb5147890e532bf36be37393121d011af54373fa4727",
+    "range": "Chapters 34–36",
+    "title": "Ἰδίου εἴδους",
+    "translations": {
+     "c96b18440c1f8744593810bdae36a812646b535aa63b75c4c85bd148ed5a61cc": "Condition of possibility"
+    }
+   },
+   "CL_JP8E_13": {
+    "sha256": "bab4455ca6755b4f21a904290bd8b2430d23ef6409828a13b1ca59853e26c764",
+    "range": "Chapters 37–39",
+    "title": "Ὅμοια καὶ παράγει τόπους",
+    "translations": {
+     "2540850fdc5c7391ef53ca48b6ed13f51373d62415d900ad4ddb392d91b32cdc": "Non-rational multitude passes"
+    }
+   },
+   "CL_JP8E_14": {
+    "sha256": "4c46b8fd5bfbf4f507ab68ba82f0979a15f19e845e10e0a21ef90692d38cbcb6",
+    "range": "Chapters 40–42",
+    "title": "Συγγενειῶν καὶ δυνάμεων",
+    "translations": {
+     "2dec8a703abe7482b4a7504b01444e74db59d21fcfbefac51e3ef9c00c146e88": "Hierarchy of magnitudes"
+    }
+   },
+   "CL_JP8E_15": {
+    "sha256": "4be3a7a3e694c29ab63a2bc03d79b76291e1ca2cc00ca8a6fee0b7f9ef1480ee",
+    "range": "Chapters 43–45",
+    "title": "Κινήσεις καὶ εἰσόδους",
+    "translations": {
+     "e6997b69601ac5212bbeacb0da8cf040052d6d6e5f51f59054645fb6644f1176": "Names and phenomena"
+    }
+   },
+   "CL_JP8E_16": {
+    "sha256": "751919533b645240df6cdad235c2a69640b5ce3aff509052aa7a06fffd0cabba",
+    "range": "Chapters 46–48",
+    "title": "Ἄνω καὶ κάτω",
+    "translations": {
+     "37ef1f32615b2ec74241540d5cad1e18f22b2dc3212cba9c18ad2669e941d2c2": "Above and below"
+    }
+   },
+   "CL_JP8E_17": {
+    "sha256": "7510b2de55c67789cc3360c2b112cfa7a68e2d495ab967abb3b2cec8ae619bd4",
+    "range": "Chapters 49–51",
+    "title": "Ἀντιστάσεως καὶ ἀποκαταστάσεως",
+    "translations": {
+     "437577f8e271a71e9a1e296a993132250bbd3689758aa8c69407fcae7071a9df": "Mode of change"
+    }
+   },
+   "CL_JP8E_18": {
+    "sha256": "f0632fa3fc1f24f3937d98c71d2337c154cebe7109338b3064645cef3377ddbb",
+    "range": "Chapters 52–54",
+    "title": "Πολλαπλότης τῶν φαινομένων",
+    "translations": {
+     "471c6383bffae8733fcf0884b169d22cb04096312d9bd65a218e5dfcf5e1b1f7": "Multiplicity of phenomena"
+    }
+   },
+   "CL_JP8E_19": {
+    "sha256": "e6ea4ecb481511c6bda14141b7c5328296c70ee1c4cf89564f2b1081926bd7c8",
+    "range": "Chapters 55–57",
+    "title": "Παθημάτων καὶ μετασχηματισμῶν",
+    "translations": {
+     "7246d4af6b3944a75b0fee966bde5bc3fd9fd372b62df8f6d6e96d386757c0cf": "Irrational part"
+    }
+   },
+   "CL_JP8E_20": {
+    "sha256": "fdc79a222f1ebb576aa220be5d1ab1989813fa44adf93482db49989dad33959a",
+    "range": "Chapters 58–60",
+    "title": "Τριχῶν καὶ ὀνύχων",
+    "translations": {
+     "405716f12447a1186cb1519c740ff67e6fcea7719297eae98fb8ca0ae6600d50": "Practical wisdom"
+    }
+   },
+   "CL_JP8E_21": {
+    "sha256": "5e1c3d08c78433efffa1c66cdd43572c5a22db5ca624bdb6989d2759f332e20d",
+    "range": "Chapters 61–63",
+    "title": "Ἀναπληρώσεως καὶ διανομῆς",
+    "translations": {
+     "99f279e301ce3971d5c0f4ff00cb6d961402265c0b3745173d9eb0906b878578": "Loss of substance"
+    }
+   },
+   "CL_JP8E_22": {
+    "sha256": "d2923dc4bb7e4b6d2be150010f6dd5a1b9b002b8862cb932fe91ad53957f562b",
+    "range": "Chapters 64–66",
+    "title": "Ἐπιρροῆς καὶ ἀπορροῆς",
+    "translations": {
+     "fc057582bfdfe7f07a3daea28184919751796bc172942cb1b715abe5dc20c4a7": "Dissolution of bonds"
+    }
+   },
+   "CL_JP8E_23": {
+    "sha256": "f83425d4c4a085ae0ad581d00c94c3c89a2213b70d7eccf84a7a2ae0083416f3",
+    "range": "Chapters 67–69",
+    "title": "Ἀναπνοῆς καὶ δεσμοῦ",
+    "translations": {
+     "46e88405a3d33bd787a305cad5f4e87a66ad4d76f4b4cfff02e7dfad334767ef": "Interactions of flow"
+    }
+   },
+   "CL_JP8E_24": {
+    "sha256": "15640e038882fd410122c907ddb9f05ecce57f81ffc8cc88941fe1cedbca8e0a",
+    "range": "Chapters 70–72",
+    "title": "Ἔξεων καὶ κινήσεων",
+    "translations": {
+     "2303a92c7124881c21f7d872281804d93e00896f3c21c29c1ecec09fb3783480": "Regulation of motions"
+    }
+   },
+   "CL_JP8E_25": {
+    "sha256": "50621c9c0e1a6b491c4284a9efa90e3d981268f4ddc821dc4b646b45889037b0",
+    "range": "Chapters 73–74",
+    "title": "Ἄριστη θεραπεία ἐνεργοποιεῖ",
+    "translations": {
+     "d01d0a9eea27792839af8507162bd43fcf69f4bcb235337ed25ed34b6b82e63d": "Hierarchy of movements"
+    }
+   },
+   "CL_JP8E_26": {
+    "sha256": "d53125cfc436ec0495ca38dad4fa455afcb5f9c91aa1a7dc4303cd620ae741a4",
+    "range": "Chapters 75–76",
+    "title": "Φύλων καὶ εἰδῶν",
+    "translations": {
+     "196a784c36504a24247934b0512c21fbded668995b620a250cc231ac66e989e4": "Loss of intellect"
+    }
+   },
+   "MC_JP8E_L1_01": {
+    "sha256": "bacacab30f70d8a5a8d3e010aff87fdf9cfef02294edad18d2c31a16cb71bb3c",
+    "range": "Chapters 01–12",
+    "title": "Γενέσεως καὶ συγκρούσεως",
+    "translations": {
+     "0134b08139c6c1239d4edb47fb619bf6a395b10b84bf91b54d34e10ddfbb3fc3": "World of decay"
+    }
+   },
+   "MC_JP8E_L2_01": {
+    "sha256": "b80d754c9ebcf54425bde80e1b4bddc33a30bd34dcecece79899c25449f8bdb2",
+    "range": "Chapters 01–48",
+    "title": "Δεσμῶν καὶ διανομῶν",
+    "translations": {
+     "c5e00703ed0c1be464fdfe38f8a9171f7dbdc031232281fee3427cec9c53e3e2": "Product of relations"
+    }
+   },
+   "MC_JP8E_L1_02": {
+    "sha256": "43f073fe1afe233bfe97afd244a7a562509c42b7588f3fc31b2410b0d18cc577",
+    "range": "Chapters 13–24",
+    "title": "Γενητὸν καὶ πολυμερὲς",
+    "translations": {
+     "5d8e1a89fea14c21a1529d3e6612a2712b9d7d8408b97b37c62e4f4e85ef1dba": "Generated and manifold"
+    }
+   },
+   "MC_JP8E_L2_02": {
+    "sha256": "0b409c5e4a142f16fc0191272bf9c6e6916262faf8d87cb076ccc23b2dbd8088",
+    "range": "Chapters 49–76",
+    "title": "Σχέσεων καὶ μεταβολῶν",
+    "translations": {
+     "b35b714bd43faa41109596a64b79466daf8ec7516d766804de134541c866c5b6": "Relations and transformations"
+    }
+   },
+   "MC_JP8E_L1_03": {
+    "sha256": "a0e97ee6f4392f885d12b5aa3f3a2863e66c89b544dc96544cb6659cc5296521",
+    "range": "Chapters 25–36",
+    "title": "Κατανεμημένη μετάδοσις αἰτιότητος",
+    "translations": {
+     "1221161cce623534d9f54a4ffc4304a262ae9ff6f69377421d19082bd474609e": "Necessity of judgment"
+    }
+   },
+   "MC_JP8E_L1_04": {
+    "sha256": "2331d2e65dde6f516d2e5854589c7a8f90c34fa1db6a53791816f45d0cc5682e",
+    "range": "Chapters 37–48",
+    "title": "Πάθος καὶ αἴσθησιν",
+    "translations": {
+     "486dbfbcc63c1b5333c8e933c9259464feca1399818b6579149bf6ad5d3f9e35": "Absence of void"
+    }
+   },
+   "MC_JP8E_L1_05": {
+    "sha256": "e9ccdad7e6079807ce7c7b9577c0e3e5975bf12f4d7d33bc12ff18eebbc71a9c",
+    "range": "Chapters 49–60",
+    "title": "Σχέσεων καὶ μεταβολῶν",
+    "translations": {
+     "4a7d716d25184ff2910e107da51602c176067d19f3a30e6e64f97780dd60b7df": "Relations and changes"
+    }
+   },
+   "MC_JP8E_L1_06": {
+    "sha256": "0cb2ea85e6c993703955636ba7a028781a04bc62990869932d408f3fbb783541",
+    "range": "Chapters 61–69",
+    "title": "Ἀναπληρώσεων καὶ ῥυθμίσεων",
+    "translations": {
+     "29a9b779cfa22340e0b1fcdc53ae67586ca9f256e883da98609b9e5886bb6604": "Network of flows"
+    }
+   },
+   "MC_JP8E_L1_07": {
+    "sha256": "e177a1d4e678ba3043cacf34fef49dfcd2d5a2015c32cf777d9d74c35a2404f0",
+    "range": "Chapters 70–76",
+    "title": "Γνωρίζοντα καὶ ἀνατάσσῃ",
+    "translations": {
+     "3cf626e26bebc724452cb3b9fa456d03686fad53dc7283d0b0024b8a6b58749a": "Cosmic order"
+    }
+   }
+  }
+ },
+ "WORK_STORE_CANON_PG7205": {
+  "seal": "SEAL_97E9_8927A9D0E65D77A6280A",
+  "sheets": {
+   "CL_97E9_01": {
+    "sha256": "eb2ac2c1359647ae4461472a6ae6c9bd6b0f1fc2407469e449beb1c19821a446",
+    "range": "Chapters 01–03",
+    "title": "Diagnose des Menschen",
+    "translations": {
+     "d24189d87fb3613f60f36627bd1efef8cdaf0c6599ffc8da0e2f78ac20aed947": "Effective and determinable"
+    }
+   },
+   "CL_97E9_02": {
+    "sha256": "c64d115f1e3a4ba313115eda56c60269fbec03ee64d0468b6f0e0fb19d885048",
+    "range": "Chapters 04–06",
+    "title": "Verwundbarkeit und Verlustfähigkeit",
+    "translations": {
+     "efd6e8ba62cb8399024ac10e1329254bcb0cf6a08fce6675721586b0dcdfc6c8": "Last human"
+    }
+   },
+   "CL_97E9_03": {
+    "sha256": "41903a9da139c9ace6c7d191e8f2d700f2eb69e2413981a02aecec2a171e3a99",
+    "range": "Chapters 07–09",
+    "title": "Unzulänglichkeit von Öffentlichkeit",
+    "translations": {
+     "6ddbabafbb18fefc3618de18deb95321bca6bfd6d6e8edc0b27abc7d4e159eb1": "Dead person"
+    }
+   },
+   "CL_97E9_04": {
+    "sha256": "0f4629567ab9a068d2992a6243f7db3594afb3e524cf2eebb36513c533deee93",
+    "range": "Chapters 10–12",
+    "title": "Gefährdung und Ersatzkontinuität",
+    "translations": {
+     "dae666b47a218f04691edb462bbc1c2f4186e3a3012d4f7cf769b805ead36ef9": "Procedures of fatigue"
+    }
+   },
+   "CL_97E9_05": {
+    "sha256": "3ca2b2e00113ea5f4d09c2e2bc7247b7f17779cede7febf6c8e2487f83a040f4",
+    "range": "Chapters 13–15",
+    "title": "Steigerung des Selbst",
+    "translations": {
+     "915436be7313c0d30b25eaeec9deaae0b1924f9685ebf0625dbb848539e86ed7": "Conditions of production"
+    }
+   },
+   "CL_97E9_06": {
+    "sha256": "015f381c4bad6e6beaf8706657795bd14a380b3a6d49423d13660c2296e0d35b",
+    "range": "Chapters 16–18",
+    "title": "Freiheit und Geist",
+    "translations": {
+     "726865ae44a3e4fa5368b3bb8efd13d45ce836f95dd9c5393fb80a2b42aef759": "Topology of drives"
+    }
+   },
+   "CL_97E9_07": {
+    "sha256": "9ead853f9e1cade1a7b94b793cff6c08d72d8818a6a9bd234240dcf7451aff70",
+    "range": "Chapters 19–21",
+    "title": "System diagnostiziert Lebensverneinung",
+    "translations": {
+     "3231296cd9a13e195f0046f782688133f9e66bbf03c9378952a31ca92e7a1d2b": "Forms of release"
+    }
+   },
+   "CL_97E9_08": {
+    "sha256": "25480a62b64cffd08ab43aa79e0154601af6c6c4d029071fc8216b63bbe11b84",
+    "range": "Chapters 22–24",
+    "title": "Innen und Zwischenraum",
+    "translations": {
+     "3b36a4bb301026c148c6812c60ce1e83941b976cc4db7362d2b527e71ec6a419": "Occur through purity"
+    }
+   },
+   "CL_97E9_09": {
+    "sha256": "ef77ca91a27d36e3dc26347a7044af08352ada054da12b9489e2f767bdac0a7b",
+    "range": "Chapters 25–27",
+    "title": "Liebe und Freiheit",
+    "translations": {
+     "c9c853585385b1ce67768241666befe57a60f4ecf316c5d91cde40dbc351ef8d": "Value creation"
+    }
+   },
+   "CL_97E9_10": {
+    "sha256": "2f80806aaaa075d0bd0dd15c8c1014096b44aa6f8d88b752fff03b98b032b7d7",
+    "range": "Chapters 28–30",
+    "title": "Mann und Zukunft",
+    "translations": {
+     "8ea78e91b3adac8ce36014cfe20f5315dc2cafd9e9bceff22d701aff1b774b74": "Process of self-overcoming"
+    }
+   },
+   "CL_97E9_11": {
+    "sha256": "fa48febd82fc5d312d54500c14b48152bfcf9d88b56b6592f121c6de67733dd6",
+    "range": "Chapters 31–33",
+    "title": "Besitz von Werten",
+    "translations": {
+     "fc4c97a884b933e5bdd0950333ed9d7ecaecbbc625502fed4cb3ec7a75d4d29e": "Possession of values"
+    }
+   },
+   "CL_97E9_12": {
+    "sha256": "7f68d8fb80c38219d3bfa92fcd37bdaaf417505f0ecbaff3a91ace792a501d6c",
+    "range": "Chapters 34–36 · Includes part 2",
+    "title": "Liebe und Suche",
+    "translations": {
+     "16f6b5a4da9239e2ec6a55ecde57d3d2527172d6d193f20976425c909fcde92a": "Non-identical resumption of relation"
+    }
+   },
+   "CL_97E9_13": {
+    "sha256": "fb11397310d324b37b2f635fb865ef87c0f212801cc0c4e488e53ef2153bf228",
+    "range": "Chapters 37–39",
+    "title": "Operation und schließlich",
+    "translations": {
+     "a6c8e8f924bb457ce38bdec9ba2d657aca00f02ca96714bf3c4e37530aca6cfd": "Affirmation of fate"
+    }
+   },
+   "CL_97E9_14": {
+    "sha256": "b16a5ce3533f61b8d6c58cc60453799d17665f3e3465d23a6bec8dd46606b737",
+    "range": "Chapters 40–42",
+    "title": "Tugend und Erlösung",
+    "translations": {
+     "3bd1f74f7a77ca61ad9346744080c4f98512471ef5718809466d10d552308c80": "Mechanisms of shame"
+    }
+   },
+   "CL_97E9_15": {
+    "sha256": "c401ae292690bd644b327cb4731f258b755e94fc1bd61b52e512eb483e4496d7",
+    "range": "Chapters 43–45",
+    "title": "Wahrheit und Zukunft",
+    "translations": {
+     "0b4441375054322de4b92008d96f5e06bfc9cd700613080098f27eec32c99279": "Exclusion of contaminating"
+    }
+   },
+   "CL_97E9_16": {
+    "sha256": "c14722c0e00769237e0fcce6ce7bd08ea2c6721720c4dbae34dd19877e6d7f71",
+    "range": "Chapters 46–48",
+    "title": "Während der Wille",
+    "translations": {
+     "61f33c3601df0e82e66d31bea6ced095d421b53f3c7838f5a36f1996788dc3b5": "Lack of affirmation"
+    }
+   },
+   "CL_97E9_17": {
+    "sha256": "310ba868d2e85163c17c4fdb928e48fbf3af55c30b48aed18256635b3de8a5b7",
+    "range": "Chapters 49–51",
+    "title": "Maßstab von Besitz",
+    "translations": {
+     "94f2937a35da9bec5a111bdbe9109c59f2e09913d46327adf785e949c10db5d9": "Opposite of knowledge"
+    }
+   },
+   "CL_97E9_18": {
+    "sha256": "13869c588a5fb4039877bdd681619cbf9ba9dcec3e378d38bf7f1df931a6b277",
+    "range": "Chapters 52–54",
+    "title": "Erkenntnis wird falsch",
+    "translations": {
+     "7c053a43387ab7d1a15b2f843129aec147852c2ebf306ebf192db9caf061d01e": "Conditions of production"
+    }
+   },
+   "CL_97E9_19": {
+    "sha256": "53b9c0c6355dd8dccb5af5ab06068e78a1c18f05d34a77ce571e403fb6abbe15",
+    "range": "Chapters 55–57",
+    "title": "Umordnung von Wert",
+    "translations": {
+     "cb75c18af90e7c7d857762ab0ec08af1d348ecae0cd48e214f414e25cc83a7cb": "Reordering of value"
+    }
+   },
+   "CL_97E9_20": {
+    "sha256": "ed55d16b4076e66d3cce3194be476f9419430ba9808bbcf8960959ac41c26227",
+    "range": "Chapters 58–60",
+    "title": "Einsamkeit und Zeiterschütterung",
+    "translations": {
+     "e6b4c9c5f0f48d756c68baef9cd18fab2bcf12ec2fd9e7d314478c0881fcd066": "Loss of ground"
+    }
+   },
+   "CL_97E9_21": {
+    "sha256": "1955cdf48916514b01c54736ea5c69f6e37613ad8127e9f88a7d21be3badce3e",
+    "range": "Chapters 61–63",
+    "title": "Werden jedoch schrittweise",
+    "translations": {
+     "e7252d9b2b4687a464bcecf2c9868e8c1de4b97f0869242478fc572659ab3ddc": "Arise through loudness"
+    }
+   },
+   "CL_97E9_22": {
+    "sha256": "9525356817616848e4e88d7cf07ee44a0a9142e2447357b6cf9f46707b15ca41",
+    "range": "Chapters 64–66 · Includes part 3",
+    "title": "Sondern in Distanz",
+    "translations": {
+     "a6a9d4ef4e8ccded50bde2092519a729d60de9078f5928b61b3bfc27e48b946a": "Attained height"
+    }
+   },
+   "CL_97E9_23": {
+    "sha256": "248090ce7a0ce5767019d16c2f1cf04846a6cf6ae451f75035c0ccdf7d77be14",
+    "range": "Chapters 67–69",
+    "title": "Besitzbar und Welt",
+    "translations": {
+     "46858ec9a51e25333793286c744323ab6896b6aec22ebee0938d91c9300f87fc": "Negation of security"
+    }
+   },
+   "CL_97E9_24": {
+    "sha256": "5bb6e2ac0ff870759b37b815636259b3d7efa3417122c160f99047d7f3cb041f",
+    "range": "Chapters 70–72",
+    "title": "Gegenlogik von Härte",
+    "translations": {
+     "7a83f29c700d3627723b2f7c46e021f509db7feb4df38379a9c552072766b8ee": "Counter-logic of hardness"
+    }
+   },
+   "CL_97E9_25": {
+    "sha256": "320e541ce9aa7415e8d7a0a1e1634e6d4da21b01a2584bf52baa92bd11f907fe",
+    "range": "Chapters 73–75",
+    "title": "Klimatische und gemeinschaftliche Widrigkeit",
+    "translations": {
+     "e14f79395d118b959fac59b64dd4d5d80438fbf8c8473d83979882b85c0ccd35": "Forms of interpretation"
+    }
+   },
+   "CL_97E9_26": {
+    "sha256": "f6012d201541d0fd2217f1acaf285a47c31b06619a2607998c161c512fed2713",
+    "range": "Chapters 76–78",
+    "title": "Weltbejahung von religiöser Rückkehr",
+    "translations": {
+     "05c03d94738807ca44ebc54866eb2887c3d2116abe8033284bc8642527f13470": "Value-formation through noise"
+    }
+   },
+   "CL_97E9_27": {
+    "sha256": "b106d53d77fe3c2e6cafa0b760246f5144b74bcd279888fadabc4dfa1c2957f0",
+    "range": "Chapters 79–81",
+    "title": "Schwere des übernommenen Wertens",
+    "translations": {
+     "bd0b77264696c540600107c07c2d56c230950b614ab0fdc9cc1c9c070357181b": "Mechanisms of burden"
+    }
+   },
+   "CL_97E9_28": {
+    "sha256": "74c54ff5c3075fc3d4e554d48cea682187eceeb163cfa2d8a8af2b0df1cf62eb",
+    "range": "Chapters 82–84",
+    "title": "Während der Untergang",
+    "translations": {
+     "da3920bf80810293c02dfc75c9e3a6bf6f4805b6a8a0c87affff1e93b8ce00da": "Forms of transmission"
+    }
+   },
+   "CL_97E9_29": {
+    "sha256": "3c6d4e78636ff3f26ce60a53915489bc1da5a412abd16bf74461ec309a1c9ca3",
+    "range": "Chapters 85–87",
+    "title": "Obwohl der Mensch",
+    "translations": {
+     "6e0e17297c394a579d5ca93e0bd25dc23ca33158ffcdb988402daf911126ac85": "Order of love"
+    }
+   },
+   "CL_97E9_30": {
+    "sha256": "25562600bd76bb028791a26063e80d6e7c6b704eeac7c9f9095206609a82a181",
+    "range": "Chapters 88–90",
+    "title": "Schicksal und Freiheit",
+    "translations": {
+     "8c9bab4c12152a286bea5340dbd6c5602e444c540c0f0d11b65228b031a7a00b": "Fate and freedom"
+    }
+   },
+   "CL_97E9_31": {
+    "sha256": "100e6c37181ae9a42dfb28cf9fdb9b4f2a5c21a5890290cfc9bf4c79ea8f422c",
+    "range": "Chapters 91–93",
+    "title": "Dass normative Autorität",
+    "translations": {
+     "3fdda166ced1284ddf3ce6efa83504afbe2aa754ed40473e3ac92ead130c1687": "Forms of life"
+    }
+   },
+   "CL_97E9_32": {
+    "sha256": "57ad8b542e1b8298de24b08cd264947614816c09f78af5d066a3b22202887411",
+    "range": "Chapters 94–96",
+    "title": "Wirkungen von Furcht",
+    "translations": {
+     "e7996358e907f5e4ba3ab1d25ce92d1376f20fe5b1c2040ade7562be61ec609b": "Effects of fear"
+    }
+   },
+   "CL_97E9_33": {
+    "sha256": "d21535b4057e4f3436168620377a2e8a29255bbe252c91e22ee62feb3ebf4186",
+    "range": "Chapters 97–99",
+    "title": "Wie Müdigkeit sich",
+    "translations": {
+     "2f1f111b91a3f3c0ff148c7a3d4532061d390b82e655219360abfb7ed1972084": "Reconstruction of active"
+    }
+   },
+   "CL_97E9_34": {
+    "sha256": "5872251dab7215f7ed77b578da7c4c4262d5d0bf7cebdd5e88fa062b254b9558",
+    "range": "Chapters 100–102",
+    "title": "Beschleunigung und Rangordnung",
+    "translations": {
+     "83946bed20101985714af293f6d58b6f0e52834c7106747114b9fdc36d52e500": "Organized without relapse"
+    }
+   },
+   "CL_97E9_35": {
+    "sha256": "16e1467c45a2040e250e91fff0b40d1c69d7f0b9b33646209ef2c14130e6fb0d",
+    "range": "Chapters 103–105",
+    "title": "Geschlechterordnung und Ehe",
+    "translations": {
+     "98d4b81fb14282aaa10525d00b5de40211042c5c79c8c081e9a83fa6f92f1264": "Spiral-shaped and provisional"
+    }
+   },
+   "CL_97E9_36": {
+    "sha256": "4841147cb11350166e1712cf7b768e6a051b0f31b68866bbc4eaa7bffbc1bcb8",
+    "range": "Chapters 106–108",
+    "title": "Suche in Sammlung",
+    "translations": {
+     "9a253e02fe2dd3d45fa97c5384db7137972a9e79206543611a225c931e020e69": "Loss of old"
+    }
+   },
+   "CL_97E9_37": {
+    "sha256": "6a4665aa408636df75be1b14d81cc97b2e36567b2a0b07f2ca4dfc2666372904",
+    "range": "Chapters 109–111",
+    "title": "Zusammenbruch überlieferter Sicherheiten",
+    "translations": {
+     "d0cc8bbe6c405e0dae2eae1280930efc855ff317c347a1048fc15721a54f8d04": "Great victory"
+    }
+   },
+   "CL_97E9_38": {
+    "sha256": "4629489121f975115c8a7cd17ecd26fc58e4545a2487b5c5d7770163b9983919",
+    "range": "Chapters 112–114",
+    "title": "Wiederkehr des Kleinen",
+    "translations": {
+     "db941b6f9ef986a9af5bf62f2401cbcf0d6ce6703fefee2089281be6130cf3f6": "Burden of recurrence"
+    }
+   },
+   "CL_97E9_39": {
+    "sha256": "125512a46c76b286aaf9ff5f0b77ff2c7dc0fd166b4d09daec8072b82c3bcdce",
+    "range": "Chapters 115–117",
+    "title": "Weh und Lust",
+    "translations": {
+     "16a34bcb3ecb72833e1e26797dd09117fcd71a4e5ad0268531315d9624087d81": "Coupling of withdrawal"
+    }
+   },
+   "CL_97E9_40": {
+    "sha256": "d60542b64cf9b2f060484c6b2ec887b0add41da33bb9de2f905d36986a19deb9",
+    "range": "Chapters 118–120",
+    "title": "Bejahung der Wiederkunft",
+    "translations": {
+     "2917785d208008d7b787ad891f22248c1e1b0c8a762e906fddda44f2a6c94347": "Affirmation of recurrence"
+    }
+   },
+   "CL_97E9_41": {
+    "sha256": "4a85648880d9296089bedf7aab1c497e27ac097ba9bea580884589a0cdbb9e5e",
+    "range": "Chapters 121–123",
+    "title": "Grenze und Endlichkeit",
+    "translations": {
+     "8ec372716a2cbfb44c36a743ca2938f01aa0fca055cb7785ea1c847d86fc3301": "Bodily lightness"
+    }
+   },
+   "CL_97E9_42": {
+    "sha256": "f35953d6851497e292e24be3c37eaa8bb34d397e56a56e41f510d352d2867244",
+    "range": "Chapters 124–126 · Includes part 4",
+    "title": "Kraft der Äußerung",
+    "translations": {
+     "251f07abbbacb98b2ab979bc734f759e497f7c9a86363cdc30a5d74ef3f42491": "Force of expression"
+    }
+   },
+   "CL_97E9_43": {
+    "sha256": "005077fa589f8b4fdb9beb523ed8402505c93defcbf4a5c6573c8a3a5aeffeda",
+    "range": "Chapters 127–129",
+    "title": "Rang und Sicherheit",
+    "translations": {
+     "e64947051127e3ba8ebcbcd7536897512a0b3fc3f983e30b8e7c084f099ecbb4": "Higher human"
+    }
+   },
+   "CL_97E9_44": {
+    "sha256": "b3a533cebadcc1c0771f104ed4e4bf17fee13cde0d06a56c6e4a9951c8175d17",
+    "range": "Chapters 130–132",
+    "title": "Verletzung und Erkenntnis",
+    "translations": {
+     "a97c42e1bc360361765e78179f930f3460ba56f5ba2b0249895bc7be886c77c6": "Hunter and game"
+    }
+   },
+   "CL_97E9_45": {
+    "sha256": "592761d2c7b4d155ebf076edba5af86719567aaf2f3a2ee0338b3785ff79cba4",
+    "range": "Chapters 133–135",
+    "title": "Erinnerungs und Abhängigkeitsformen",
+    "translations": {
+     "fa43205305c177694861ae34bb535a5410bb37b8e279a151697cfbed05757292": "Disappearance of God"
+    }
+   },
+   "CL_97E9_46": {
+    "sha256": "0b53ee641a328e7d79192c7d9b60582b3fbadeea7e7421bf3e4a1256592fdae6",
+    "range": "Chapters 136–138",
+    "title": "Sondern der Übertragung",
+    "translations": {
+     "44dc8a59139358cb1b4d5202c2393176c9d1742ecacfebbb30f559f64b1c8a9c": "Creative solitude"
+    }
+   },
+   "CL_97E9_47": {
+    "sha256": "93f5714f6a832c762c800e8f40b7fc84dd4c14ac01a7584b4a9bce810e196bab",
+    "range": "Chapters 139–141",
+    "title": "Entzug des alten Garanten",
+    "translations": {
+     "847d7f740ae0dd036d1e014d8738ae262b270fa948bd9194d9f22d979dbb14c6": "Human beings"
+    }
+   },
+   "CL_97E9_48": {
+    "sha256": "197d7dca5edc294c7f9084e92173f2ba82b7d33d3c85e32f04bc44caec5068a5",
+    "range": "Chapters 142–144",
+    "title": "Offene Bewegung der Selbstüberwindung",
+    "translations": {
+     "24d08845bcbc1e8b51d67db7da2c0a9d2f7acf5f4b14679d46495c35a45274f2": "Prepared through confrontation"
+    }
+   },
+   "CL_97E9_49": {
+    "sha256": "cee5af04fcd26ace51ad0e6e82f31ba0040aff8b41ffdab97f51cccd22f76627",
+    "range": "Chapters 145–147",
+    "title": "Verbesserung des Gegebenen",
+    "translations": {
+     "47538969f0f90bb987449d3315fdb18c086b57a75e4a9d1007439bfb9708cde2": "Form of power"
+    }
+   },
+   "CL_97E9_50": {
+    "sha256": "7455f5826c6ba83b61bab383e9d357e83e41887ec87015e4ec2c13d12c60bf00",
+    "range": "Chapters 148–150",
+    "title": "Prüfung der Restfähigkeit",
+    "translations": {
+     "336d9d4e325244027171e09f6152f105ac7bfee5c98e12b9c0e29eb91f06bf87": "One's own"
+    }
+   },
+   "CL_97E9_51": {
+    "sha256": "99a172756f6f9ed34b54d797ac642aee59eb4f6fa4bb8f0bb7ad6aa95b7fa38d",
+    "range": "Chapters 151–153",
+    "title": "Träger von Kräften",
+    "translations": {
+     "3e6024a21ce4ac6fabf64abd1942800a5ae2017b34bd8fff01aa99debee63db9": "Higher human"
+    }
+   },
+   "CL_97E9_52": {
+    "sha256": "12b23196d7c20c27f437f9888e4bd4b66fec2a3ec5bd9ee0cb16d2b43507c66c",
+    "range": "Chapters 154–156",
+    "title": "Tanz und leichte Füße",
+    "translations": {
+     "b3940b9e347f61f554093409044148dce46b95a97d3e088c9ebdd47aa0c8796c": "Moral gravity"
+    }
+   },
+   "CL_97E9_53": {
+    "sha256": "9f2b00ae51764010078258461d76242fb7cb69334f82791da0097cc75deead11",
+    "range": "Chapters 157–159",
+    "title": "Lachen und Selbstüberschreitung",
+    "translations": {
+     "72517e0a7655bd307edc79c39a00f40b4dcefd84b3684ba75bdd66b2bc8bd6b4": "Task of self-overcoming"
+    }
+   },
+   "CL_97E9_54": {
+    "sha256": "9c2097806172d46a9ede98a0e70da0edf6062c7b4c8433720e1cea111acdec5f",
+    "range": "Chapters 160–162",
+    "title": "Identität und Wahrheit",
+    "translations": {
+     "b52f8964021db548a75387caaefb51f4ca8b924a130862643e03fbe594b52c3b": "Suspicion of smell"
+    }
+   },
+   "CL_97E9_55": {
+    "sha256": "19fa128d7536a1640acd258c101d1fac2f10ded6f457dc3e606d6a68220f408d",
+    "range": "Chapters 163–165",
+    "title": "Transformiert und reproduziert werden",
+    "translations": {
+     "ddd95aa1be8dd0d67296f6f426b24c98335d1aea51227c90912a50abafd883e3": "Return of melancholy"
+    }
+   },
+   "CL_97E9_56": {
+    "sha256": "6c0c799c20dd782ce1ed2d01ecc1caf45a7e9bdf56edc3820c12c7cdfa5d1d22",
+    "range": "Chapters 166–168",
+    "title": "Selbstenthemmung und Dankbarkeit",
+    "translations": {
+     "68756e0ee7f2028020d27975380101efe233983dabca40e110018ac2468abf79": "Bearing burdens"
+    }
+   },
+   "CL_97E9_57": {
+    "sha256": "c6c2b3f51620ea47995c949eb212b0a53b8f6b1e6fe2b8fd8a312e72b76d12af",
+    "range": "Chapters 169–171",
+    "title": "Unsinn und Erinnerung",
+    "translations": {
+     "8d161cbce444145b2e41ffc0e3aba30394159dc2eff1df138142574c245b83e3": "Affirmation of life"
+    }
+   },
+   "CL_97E9_58": {
+    "sha256": "5a8cc8e40fde1634f512a0bc036b745858ea9df09043a998f2cc30573f32dc50",
+    "range": "Chapters 172–174",
+    "title": "Dass Wahrheit erst",
+    "translations": {
+     "ea01527a8d8879aa4a2a21d57982189fe763b3134c9228f8003d883124a47da0": "Threshold of silence"
+    }
+   },
+   "CL_97E9_59": {
+    "sha256": "2c6609247cedb56e3f62f6a384653519c4e76bfb0f17b1f0c8bbd7109d7873e4",
+    "range": "Chapters 175–177",
+    "title": "Herrschaft und Negation",
+    "translations": {
+     "390d92b5761cbc6cd46a3586a670ed53708562a17868e7a783364652d3538139": "Concluded and continues"
+    }
+   },
+   "CL_97E9_60": {
+    "sha256": "4b60feee61c2c5034d1f5b218fc6ddf739d7730f88941568cdd9211f8041d9c5",
+    "range": "Chapters 178–180",
+    "title": "Tiefe artikulieren kann",
+    "translations": {
+     "be0d146bd23f3e304d07ec08ba1e6eee24bc02033dd30f65a5e9c840b7e67ff9": "Passing away"
+    }
+   },
+   "CL_97E9_61": {
+    "sha256": "24480063037490131ff96e842d269e132483092c21a59b22dbbf4127a4d47d47",
+    "range": "Chapters 181–183",
+    "title": "Höheren Menschen",
+    "translations": {
+     "036ff04b8f9812c21aad258bab2072849a7741f34a2d5ba62fb93a8f412a919d": "Higher human beings"
+    }
+   },
+   "MC_97E9_L1_01": {
+    "sha256": "7c8e3693df2d2cb913b42018fed8d533101bef813d18659f050a2292f4cc4625",
+    "range": "Chapters 01–12",
+    "title": "Besitzformen stabiler Identität",
+    "translations": {
+     "6a9bf42717e316e91ac769a5382c7b12a9e062cfc8fab1a09d90e92af7a82416": "Effect through misreading"
+    }
+   },
+   "MC_97E9_L2_01": {
+    "sha256": "8342ad6a0796ea7bfffb174192e6bc3734b3df47a414c505ca93020de2ad458d",
+    "range": "Chapters 01–48 · Includes part 2",
+    "title": "Freisetzungen und Zukunftsmöglichkeiten",
+    "translations": {
+     "6f6aefd3eb8fb48c317da207dacfa8c4af5dfd8074efba6ddf11a4cb707d6211": "Virtue of self-description"
+    }
+   },
+   "MC_97E9_L3_01": {
+    "sha256": "6073d7f2c54d78ad8601b1860b34dcada329b5c49bc060cdd4771878e02613d4",
+    "range": "Chapters 01–96 · Includes parts 2–3",
+    "title": "Bedingte Umformungsordnung rekonstruiert",
+    "translations": {
+     "4565c06c4e501cf945c19aeed88af1913fd0d0bf3a679688d45915d14a91de52": "Truth and value"
+    }
+   },
+   "MC_97E9_L1_02": {
+    "sha256": "2661eb4b10a0999c2c84f88dcb7ccfbadc52919ce85fac3fbfc679a4e8ef8d02",
+    "range": "Chapters 13–24",
+    "title": "Genealogie der Verkehrung",
+    "translations": {
+     "dfeb418f4eabdb40a3f83a1c14721316aa34212f3098bbc0e53319a0d401ab91": "Binding of forces"
+    }
+   },
+   "MC_97E9_L2_02": {
+    "sha256": "47b1d44c39d06ad1fc0bd75b9c68850618d912679dedb56807f18b6aa0e2d14b",
+    "range": "Chapters 49–96 · Includes part 3",
+    "title": "Träger und Ausschlüsse",
+    "translations": {
+     "acf8899ede51f2d52b0234b88689e47e1e3e88406f536ae350ec3e1f4473e2b8": "Lack of conclusion"
+    }
+   },
+   "MC_97E9_L3_02": {
+    "sha256": "063b16fbccc59b699300700a5a31b0458c376054379fcba1609883f95e00de95",
+    "range": "Chapters 97–183 · Includes part 4",
+    "title": "Erzeugung von Geltung",
+    "translations": {
+     "34acd47eb9a81abcd13c417333dadfd53714ca692e0960f53137a486481c9068": "Production of validity"
+    }
+   },
+   "MC_97E9_L1_03": {
+    "sha256": "5df5965a3b9a6194cd0fc8ef04aa2e9cc9edee8a4d115489c2fd909648a03d1a",
+    "range": "Chapters 25–36 · Includes part 2",
+    "title": "Seine Kernthese lautet",
+    "translations": {
+     "126070d75d6d1fc8b9a749961f63707f7e5bc3db133b73cd954f66b31959e20c": "Future without recourse"
+    }
+   },
+   "MC_97E9_L2_03": {
+    "sha256": "aa05257b0cd1a66ee945a03ba48a5ccce6d2709169797281232ed850fa611087",
+    "range": "Chapters 97–144 · Includes part 4",
+    "title": "Ausfall ihrer transzendenten",
+    "translations": {
+     "3dea0566d308afce79211837788a03ec214efa143e7087d061a23303d5ea439f": "Open and negative"
+    }
+   },
+   "MC_97E9_L1_04": {
+    "sha256": "e8b36b964ff48e481457533458d70d4db8585812bcfc4812d57c04697b7f0cd5",
+    "range": "Chapters 37–48",
+    "title": "Institutionen und Zeitformen",
+    "translations": {
+     "64ea1cc032aec6e70921102aeace1daf093caf4aa0e63a79e390f18b7562f47d": "Course of proof"
+    }
+   },
+   "MC_97E9_L2_04": {
+    "sha256": "4462fe777c14e5efd0d990189acf930c3ad5d1f336a3b262476ea8d6e492d454",
+    "range": "Chapters 145–183",
+    "title": "Offene Aufgabe",
+    "translations": {
+     "0617eca0c640b2aadfa8956962c0c1eff67083a5b265c37bc3919a3f4c864970": "Transferred through bodily"
+    }
+   },
+   "MC_97E9_L1_05": {
+    "sha256": "db7cc2dc9fffc91a33ea547ad04b9e043ac309c3af03a09d77e441d21f5232a7",
+    "range": "Chapters 49–60",
+    "title": "Zerstörung und Abwehr",
+    "translations": {
+     "9449737319497445253ba92f931dd92de063d8fcac9a74d0cabdcf41035c5a70": "Own conditions of production"
+    }
+   },
+   "MC_97E9_L1_06": {
+    "sha256": "9b6a4bcda7b37b32de91315d2aefe9de028a0a8b440a3175418b0d452930f4a7",
+    "range": "Chapters 61–72 · Includes part 3",
+    "title": "Zufall und Einsamkeit",
+    "translations": {
+     "92c3d2e5cdbcfee7a36c19b14e4eeef1e8e984e937a8845a7ee5e6548971663f": "Self-transforming and direction-setting practice"
+    }
+   },
+   "MC_97E9_L1_07": {
+    "sha256": "7024d375a892de526b30dc16a71bfd15653f0a5308265c0d3724b640127854c5",
+    "range": "Chapters 73–84",
+    "title": "Leib und Werden",
+    "translations": {
+     "dbaacdaede7f3a90c4a307735254e4e53f182552a0b00112ed6d159320728026": "Universal path"
+    }
+   },
+   "MC_97E9_L1_08": {
+    "sha256": "4a152be94f909d44dd51f387b814fe5609158147bb1b8d756097a052196b1d1e",
+    "range": "Chapters 85–96",
+    "title": "Wert und Zukunft",
+    "translations": {
+     "36e6ac77c19019d29c32dcbc1c0d715a47f56f598a3984ae51c82a69484b8a0d": "Positing of values"
+    }
+   },
+   "MC_97E9_L1_09": {
+    "sha256": "59ac4c506a6c0cc47f28f6563320e0ccfaed932c47fa1fe44a295a32728d39b6",
+    "range": "Chapters 97–108",
+    "title": "Kraft und Zukunft",
+    "translations": {
+     "a9d1a9ce9b9fff0620da3f99a8ddbcba9b56b9fa5c1aa18fb86decc548902404": "Selective and negative"
+    }
+   },
+   "MC_97E9_L1_10": {
+    "sha256": "1822f6c37002e889ac9cebda727143778b50ab313701ad43af3871adc718f416",
+    "range": "Chapters 109–120",
+    "title": "Gegenüber und Ziel",
+    "translations": {
+     "722ae5ae7ba75ee878445a79c3f41487a59573ffed3286086d3380993855c3c3": "Change of roles"
+    }
+   },
+   "MC_97E9_L1_11": {
+    "sha256": "c0ca01be037d73a2a10a780ae79d767abb68c80b2968d154a5d84cc95b87ef8b",
+    "range": "Chapters 121–132 · Includes part 4",
+    "title": "Deutungen und Interventionen",
+    "translations": {
+     "2779fdd0452121d726ffd81feac64a4206d8822c4cf9c32d4c13cd69530b4cec": "Appearances through limitation"
+    }
+   },
+   "MC_97E9_L1_12": {
+    "sha256": "06fda6c45aefb5fc97b28336958f19b9f32dc53b215b8715d571a654f678c9fd",
+    "range": "Chapters 133–144",
+    "title": "Negativ und konditional",
+    "translations": {
+     "67f22fd2c183115db2986007aae00602c8ba450d642074324198d12f1724b8bd": "Forms of servitude"
+    }
+   },
+   "MC_97E9_L1_13": {
+    "sha256": "6cf99a76622c27f5b15fcd92148d39569959e42576afe6fae2ac91da67d118fa",
+    "range": "Chapters 145–156",
+    "title": "Entzug von Garantien",
+    "translations": {
+     "e0f6c7414160f36adb779787f5769a293ba7e7598350f497fabfb47d63898eba": "Withdrawal of guarantees"
+    }
+   },
+   "MC_97E9_L1_14": {
+    "sha256": "5256f195a66952e6c6a4102ad8f224a8b4c50fd774de42271d2b9d106635c49e",
+    "range": "Chapters 157–165",
+    "title": "Wahrheiten und Gemeinschaften",
+    "translations": {
+     "1ac2a13133b5013f62b191fd4a3831e0c7c10ca41835525d45dc33e7573a5355": "Produced through movements"
+    }
+   },
+   "MC_97E9_L1_15": {
+    "sha256": "2f185bcecd48f484d6cfa5739772d32f284d66d44ee0daa64b486917e51602c5",
+    "range": "Chapters 166–174",
+    "title": "Regression und Krise",
+    "translations": {
+     "b3f4bca5e34461ef5f2dd85ebcb9583c4ec4f28a99a74d495940478354c96f35": "Out of gravity"
+    }
+   },
+   "MC_97E9_L1_16": {
+    "sha256": "e50f7ad713acc3a6f8108dfee703b316cc35ee14a1035c22776410077aafed5a",
+    "range": "Chapters 175–183",
+    "title": "Verletzung und Negativität",
+    "translations": {
+     "730bf69febe819dda665d15ca5ab2fe1e2c7de8655497dc5ec3db3c931650573": "Transcendence and affirmation"
+    }
+   }
+  }
+ },
+ "WORK_STORE_CANON_PG33849": {
+  "seal": "SEAL_5P0L_1E2DA1293A9384AA39CB",
+  "sheets": {
+   "CL_5P0L_01": {
+    "sha256": "91302909d700bf1beffe94c33c97473e481f4a3029f401b0ff37033cb440efcf",
+    "range": "Chapters 01–03",
+    "title": "Quem imperfecte cognoscit",
+    "translations": {
+     "1d7c16046dbacfb0a7c2f79fcf9dc2f220599edbbd12e044d1bd36878555e4cf": "Highest good"
+    }
+   },
+   "CL_5P0L_02": {
+    "sha256": "98b14c644a20b8ab591ff2f5c6220c78a8bc6e24ddcc6e6a808d46b138e18a60",
+    "range": "Chapters 04–06",
+    "title": "Recursivus et spiralis",
+    "translations": {
+     "accbbceda0aa51ce6fa0e08118088c84984e5e4d247aab61548806f7fc341cef": "Turning away"
+    }
+   },
+   "CL_5P0L_03": {
+    "sha256": "039b19f534901082a027c1a47ebf95941e269d649113c47ac4fc1045ab315d89",
+    "range": "Chapters 07–09",
+    "title": "Ecclesiali et mortali perficiat",
+    "translations": {
+     "cc352f4fa7f80ecdc6964dd8808c9ee8e1a571b768b38cac111067510acfebf0": "Order of natures"
+    }
+   },
+   "CL_5P0L_04": {
+    "sha256": "7e32cb58e367b3f78c9226893fb2697e122913cd66b0ac1e42798f48b3a633bd",
+    "range": "Chapters 10–11",
+    "title": "Ontologicam et soteriologicam",
+    "translations": {
+     "07a12093e82baabbb11a7edd83d3c265d77a07b0c1d3b2de7b6fa04eca962b68": "Analysis of experience"
+    }
+   },
+   "CL_5P0L_05": {
+    "sha256": "840b41ceb602a1cfb5b55541ce005e4c2ff86195d3be02e9197f3e335f070405",
+    "range": "Chapters 12–13",
+    "title": "Recursivus et spiralis",
+    "translations": {
+     "4078d1cd326163e0b0d3aad5f075ceae3f2f617fd7827f28af53267a10425ae0": "Sabbath without evening"
+    }
+   },
+   "MC_5P0L_L1_01": {
+    "sha256": "d23760c5fc0a354fa85ea1ddef272b47a4d263904e33266780a04a465b509b67",
+    "range": "Chapters 01–09",
+    "title": "Aperta et attractiva",
+    "translations": {
+     "c97898ed2a66c72ab9ad372497ae3e4c32bf8998c22d0afe7ab70f7d110009ec": "Externalization of evil"
+    }
+   },
+   "MC_5P0L_L1_02": {
+    "sha256": "6edf688e8a27ec6791c3d2a36a0aa357d77708c0d0cffb887ed230a3733db34e",
+    "range": "Chapters 10–13",
+    "title": "Globalis omnem cognitionem",
+    "translations": {
+     "f517c442e477d4a955b8956b6621d4346c5841713e6ec730979bf8eced40e24d": "Dispersion and formlessness"
+    }
+   }
+  }
+ },
+ "WORK_STORE_PERSEUS_LATIN_PHI0550_PHI001_PERSEUS_LAT1": {
+  "seal": "SEAL_0T6T_040E40D9C902F37B75B4",
+  "sheets": {
+   "CL_0T6T_01": {
+    "sha256": "62c170de9bb0facfe4ee3db382eb357356542a395557744e5b05b64ff4ea63dc",
+    "range": "Chapters 01–03",
+    "title": "Recursivus et cumulativus",
+    "translations": {
+     "c80882ecd795c1ca4e4f485c1e7b4d0dcd74aa9acec5ada674be9547b0362726": "Fear of death"
+    }
+   },
+   "CL_0T6T_02": {
+    "sha256": "639414bfdc2780f1bc875fcb1c5dc2cdb1c0fdb646bea8703d4f74cd27a05aa8",
+    "range": "Chapters 04–06",
+    "title": "Recursivus et amplificativus",
+    "translations": {
+     "f33b25e7079c50bc102f3ec760bc7ecfa2f0be0b24b8fc97ecd4e17fc0d5784d": "Cosmogony and history"
+    }
+   }
+  }
+ },
+ "WORK_STORE_THOMISTICUM_SUMMA_PRIMA": {
+  "seal": "SEAL_GGVC_9FC1720F6D268A62ABA5",
+  "sheets": {
+   "CL_GGVC_01": {
+    "sha256": "7de0084eb994311d1c4a4fd61d70158e07220a2fdfc98076f4ab53c87797d1d2",
+    "range": "Chapters 01–03",
+    "title": "Causalitatis et ordinis",
+    "translations": {
+     "a1097bace3b08bad643c32a6bac58a0a4d978f2252e839db09f1a197136a66b7": "Order of mediations"
+    }
+   },
+   "CL_GGVC_02": {
+    "sha256": "51d04fffece8212a0c1adaafb4da43e8edca70d319b51ee08903f2df27cd4cef",
+    "range": "Chapters 04–06",
+    "title": "Cumulativus et spiralis",
+    "translations": {
+     "d53f075c907ebb61729bed77ce0c6571f4ab3d714e10f6ee2b9e967b9c3ce7f0": "First principle"
+    }
+   },
+   "CL_GGVC_03": {
+    "sha256": "22101a65747618b0c1ec7bc1e57349e5aa344e1fbe3a4e1e58db8fc9822f61d6",
+    "range": "Chapters 07–09",
+    "title": "Ipsum esse subsistens",
+    "translations": {
+     "6e0244f56f4f0ec78316a0e43bf4e19267c31d46648ba94b21aafc5ec51008a4": "Principle without reduction"
+    }
+   },
+   "CL_GGVC_04": {
+    "sha256": "815add04bb4de77553cf533b2979c103dc9712a2a7e95c9399b5fc6363f14d4b",
+    "range": "Chapters 10–12",
+    "title": "Distinctionem et remotionem",
+    "translations": {
+     "266b40ee1bf8768aab558d7ff0ca050aea298e6974cd89f7cc59a88712316be7": "Pure act"
+    }
+   },
+   "CL_GGVC_05": {
+    "sha256": "952192a16c133525e020d2a00ead5598cfeba4f066d2e10d8b7f8e6df150a43a",
+    "range": "Chapters 13–15",
+    "title": "Species cognitionis divinae",
+    "translations": {
+     "77516d33dffcb53481051c2606bd44f287099398edcf09225eaafaf684abf512": "Divine knowledge"
+    }
+   },
+   "CL_GGVC_06": {
+    "sha256": "dcf23ac26458813c286c5af9640fb3d67a95cc9895f02e82935574d3b6d92892",
+    "range": "Chapters 16–18",
+    "title": "Intellectus divinus",
+    "translations": {
+     "1de51b37d8c9ba21106ab786924b3014334d17f0d16cc6ac07697c0c23035e65": "Divine intellect"
+    }
+   },
+   "CL_GGVC_07": {
+    "sha256": "41a7fd5ab7d1f0727978e7ee0bd95ebdff4d20092a0efd6aa473877f71e18e64",
+    "range": "Chapters 19–21",
+    "title": "Cumulativa et spiralis",
+    "translations": {
+     "968125e121e9995a3edaaec9e40fa08f9d761475d4c67b3432c99d33e54787ab": "Loved nature"
+    }
+   },
+   "CL_GGVC_08": {
+    "sha256": "2a9c42afa6f44df79bb57b2d3633f692ab565124e6cc22a66152611cc7550c02",
+    "range": "Chapters 22–24",
+    "title": "Recursivus et cumulativus",
+    "translations": {
+     "74a259d0a73810de12ac2edf6e210827e2ac6e98879a42edbb23161e43472fa1": "Account of order"
+    }
+   },
+   "CL_GGVC_09": {
+    "sha256": "cc03e2ae2d64e47bd65c0ad69ab4295a3d82c306529f0153c9ed2585e098389c",
+    "range": "Chapters 25–27",
+    "title": "Cumulativus et spiralis",
+    "translations": {
+     "0858944458dafdb7a6f4669fb23f4ddcf8920bd9cc5f9a756b4445fccdfc50b3": "Divine principle"
+    }
+   },
+   "CL_GGVC_10": {
+    "sha256": "e9eff5e8ee2ec12864c8ef537495468c6c1e731f34f60eddd183c57385cf8b05",
+    "range": "Chapters 28–30",
+    "title": "Argumentatio metaphysicam originis",
+    "translations": {
+     "cc81661d1744f9132e82963cd9c3f183d8698d176139c35bfdfdfd23ba7f6449": "Relations of origin"
+    }
+   },
+   "CL_GGVC_11": {
+    "sha256": "1b338cd643554e383c71697ef0eee1142918de6cf6e8eda466cbd9ecb8d0fb76",
+    "range": "Chapters 31–33",
+    "title": "Numeretur et nominetur",
+    "translations": {
+     "47de3489cf4832a333b44dc1e7fb4abf0e62b7547319214d785fb9f03125578a": "Opposition of origin"
+    }
+   },
+   "CL_GGVC_12": {
+    "sha256": "edd6fe212a2c6204653210438ed2087414ccce1d2b0c0990dd99991abc7c9af6",
+    "range": "Chapters 34–36",
+    "title": "Verbum et Imago",
+    "translations": {
+     "18fe2c095107afa0889e5f73b08d10fe21f2d5753941d63496eca7d6911ba6ff": "Relation of origin"
+    }
+   },
+   "CL_GGVC_13": {
+    "sha256": "50ce0df0193c983a63cdc13ccd1ee094d2a563d53dc46a3401db5ebc5c984a96",
+    "range": "Chapters 37–39",
+    "title": "Distinguatur et communicetur",
+    "translations": {
+     "1ff254ca0b7868ad736b2dfe678683cbe7345f6745a8506c9195335d06913d26": "Unity of essence"
+    }
+   },
+   "CL_GGVC_14": {
+    "sha256": "566fd95ccb2999ae720496f421426eb6fd64f68edad74868b168cfcd3e6a74c1",
+    "range": "Chapters 40–42",
+    "title": "Spiralis et cumulativus",
+    "translations": {
+     "6c497b163797dfb856e1b5a4c7bdc3dcebe06156615f13310b9537fec5674dd5": "Personal relation"
+    }
+   },
+   "CL_GGVC_15": {
+    "sha256": "9692be7cd96a92277dba0090e4309475a3d7d41854d6c80b2274fe9b6b68c549",
+    "range": "Chapters 43–45",
+    "title": "Nulla in Deo divisione",
+    "translations": {
+     "917974b476e6f9c99c99bb41da957029d5440b41b2e9a2975248fc0a9ae4bffd": "First principle"
+    }
+   },
+   "CL_GGVC_16": {
+    "sha256": "ad36e4193b643cf74dcedaa983f09e1315366806218ad1ef60df08d098628f24",
+    "range": "Chapters 46–48",
+    "title": "Recursivus et cumulativus",
+    "translations": {
+     "3e5b9326ca7c89bfa8ca9184c6781ec2660d95f5fd8be341f3f89ff266566ddb": "Beginning of duration"
+    }
+   },
+   "CL_GGVC_17": {
+    "sha256": "ea79ce9839f51a3f53529c6dfd27636c9680ef19d973bad43bc34cf6cee92332",
+    "range": "Chapters 49–51",
+    "title": "Recursivus et cumulativus",
+    "translations": {
+     "c4624cef605cc16dabb0dd91517a3f979355f427da316d31663570904e8390e3": "Causality of evil"
+    }
+   },
+   "CL_GGVC_18": {
+    "sha256": "478ec1a7bc63dc5490043bc5723eb012ca77d8827b1951a528343a485010be06",
+    "range": "Chapters 52–54",
+    "title": "Praesentiae et motus",
+    "translations": {
+     "559bfe1d39e14e29f2893b08e7d7ea6439d0900247d7e5f8d528b9e9b16f4cda": "Assumed body"
+    }
+   },
+   "CL_GGVC_19": {
+    "sha256": "95f992510a33bdd4c2c0650c21598a332021ab081261be8b169e003dfd5f6192",
+    "range": "Chapters 55–57",
+    "title": "Intelligere et agere",
+    "translations": {
+     "a9886443bbca1fcb02c64e3d681980320aab41c69418da5edbf8513110921cb8": "Angelic cognition"
+    }
+   },
+   "CL_GGVC_20": {
+    "sha256": "56810b6772383bea8180ec53f05aa461a284a79342c28e58b7cc7d0e926acb92",
+    "range": "Chapters 58–60",
+    "title": "Recursivus et spiralis",
+    "translations": {
+     "5553a532418b5d34423a8d6789f2cd4ec395a949a52e815ecfb2e71f44b74010": "Will in turn"
+    }
+   },
+   "CL_GGVC_21": {
+    "sha256": "6a7df5a8e9de76babf04a0f6dd1505c14d9e171fd7c41decd112f5e156a96925",
+    "range": "Chapters 61–63",
+    "title": "Cumulativus et spiralis",
+    "translations": {
+     "de52b0cf0b24da745d808f826bf67b7bc37267404a17a075ec5ecdd5097437e6": "Universal good"
+    }
+   },
+   "CL_GGVC_22": {
+    "sha256": "06c675ef957ce84dab0d3ae6cedb18f516577888293ff17ce500d2af3b0392e7",
+    "range": "Chapters 64–66",
+    "title": "Obiecti et modi",
+    "translations": {
+     "945a25d3e6aaf3a8f790a48c829510b015c5610ef1a5a058fb7df394d5e63b96": "Evil nature"
+    }
+   },
+   "CL_GGVC_23": {
+    "sha256": "80406190c193d005e94b90358e9d94e3954a52d557158ea18f7a651eb5944e2b",
+    "range": "Chapters 67–69",
+    "title": "Manifestationem et ordinationem",
+    "translations": {
+     "51375e972d185c5c3870600bc167568469cf73f36f4f9e25ee64654d0eddc3b9": "Narrative of Genesis"
+    }
+   },
+   "CL_GGVC_24": {
+    "sha256": "48cdbac069003cfd9bb7310aabd5c0873ee6849a1b7bd845a98e56dab89ae087",
+    "range": "Chapters 70–72",
+    "title": "Motores et instrumenta",
+    "translations": {
+     "deda7970ff7e7904f57942becdbe10ba7e0179199a594ae992fdd39efec45344": "Adornment of regions"
+    }
+   },
+   "CL_GGVC_25": {
+    "sha256": "4360db907c6896c4780329eecb1bff2f87e99f73b7e95dc377e3d7adfe72f02e",
+    "range": "Chapters 73–75",
+    "title": "Temporalitatis et causalitatis",
+    "translations": {
+     "ddfe68ecc4dafe746f16753ec1c0d446760b3a6c5c459c226b393c97c5f8c503": "Closure of institution"
+    }
+   },
+   "CL_GGVC_26": {
+    "sha256": "2655778a3deb2d47bbaa7075b7f8f0c78bc00de5c11ed0253dbb44fb65640b08",
+    "range": "Chapters 76–78",
+    "title": "Recursivus et cumulativus",
+    "translations": {
+     "67af3e916680c6d77fce2d18a211e03ee1052d87d1ae0c9c7749f80f98fa4d1d": "Body and order"
+    }
+   },
+   "CL_GGVC_27": {
+    "sha256": "c6a685a6440807ccfa07f26d1557378668eecf930b959d8456f1a7e9db27d58b",
+    "range": "Chapters 79–81",
+    "title": "Se non constituit",
+    "translations": {
+     "febed3421191277208525e91c8f22a077856656061dcde365e0f98cf328c46ea": "Multiplication of powers"
+    }
+   },
+   "CL_GGVC_28": {
+    "sha256": "bbd6d15e956c43b4d5c47cc405930a322f8c243bdedcee1a572690cddd41e6f1",
+    "range": "Chapters 82–84",
+    "title": "Necessitatem et libertatem",
+    "translations": {
+     "742f37ed554c23ecdb33da396f20cf5c7b499f5ddbddd11267faa973e509cf3c": "First cause"
+    }
+   },
+   "CL_GGVC_29": {
+    "sha256": "5a6caef471e9d25be24affb927858694d8d0bb8d474886e42efbcf5eb4bd1fe0",
+    "range": "Chapters 85–87",
+    "title": "Successivum et causalem",
+    "translations": {
+     "47bcd59d3cadd2f9d05c334fe9d23255bba293b92f641c4931da8d438f06b0f7": "Reconstruction through distinctions"
+    }
+   },
+   "CL_GGVC_30": {
+    "sha256": "27aeda5672f1dbfef1a95e892e1fa4c29774528700446fe583348c5a853ee26f",
+    "range": "Chapters 88–90",
+    "title": "Stratificata et conditionalis",
+    "translations": {
+     "46871d8b40644b44ccf11d985fc1d335e8042cbcc0f00c6f26ba7362dda2b2e2": "Bodily state"
+    }
+   },
+   "CL_GGVC_31": {
+    "sha256": "ec08158d70e666b869004e29cd9a0c5b615e79d05284462d40717c7374c508eb",
+    "range": "Chapters 91–93",
+    "title": "Temporis et relationis",
+    "translations": {
+     "1abc282ff6ae6ea778fd41701a2f7d476dc22dcf5598d634ba4217a18a3be8c1": "Universal intention"
+    }
+   },
+   "CL_GGVC_32": {
+    "sha256": "c67529f2888e84d74daa1a3533659057ca97ff13523541abb771268d9cd7f983",
+    "range": "Chapters 94–96",
+    "title": "Progressionem et meritum",
+    "translations": {
+     "6643d36c1a9948edba36eabdb418c3908a380e62d03709db6a923314de3d5cab": "Original state"
+    }
+   },
+   "CL_GGVC_33": {
+    "sha256": "e46fea0e047c13d5e015ec90d1bfff04688eed321cb6f37c709c36f637be1e15",
+    "range": "Chapters 97–99",
+    "title": "Linearis sed spiralis",
+    "translations": {
+     "3fcce0808cb99d1c413c3ae9bfbba67b4f8a2c254290cc1baac4204c21c0ab41": "Generation and society"
+    }
+   },
+   "CL_GGVC_34": {
+    "sha256": "f22e39ef9b612944fb4b6fb0ebcb2b07420db5f661e2461070afd5517bf927d6",
+    "range": "Chapters 100–102",
+    "title": "Generatio speciem assimilans",
+    "translations": {
+     "0f751bda29eac7a235231b94c8e094b44e00fb1f2a5c681e5ed9c2804b2f7aaf": "State of innocence"
+    }
+   },
+   "CL_GGVC_35": {
+    "sha256": "24c9a4e5d371b88bc1f3230f9b004db896eaacac91b1bfad87fce51c0a35bd4d",
+    "range": "Chapters 103–105",
+    "title": "Providentiae et executionis",
+    "translations": {
+     "822e2685916d70c89a580eba55a1a2682d318a72c095d587988d81bc19a19e72": "Causality of permanence"
+    }
+   },
+   "CL_GGVC_36": {
+    "sha256": "b15bdb7da0450bc3894c32a819fb9c87ca84f1e9694bc504422cf97b49963b1e",
+    "range": "Chapters 106–108",
+    "title": "Illuminationem et persuasionem",
+    "translations": {
+     "a03f9e1f973d937b5a659e84f6d0c47747a0c5bc862e7ad0086337145f11852b": "Origin of power"
+    }
+   },
+   "CL_GGVC_37": {
+    "sha256": "a6a5cb0f62de3dcd3c081d3018e4e0fbdd59162a7fae4ad9661bce2ed5bc5534",
+    "range": "Chapters 109–111",
+    "title": "Dignitatis et causalitatis",
+    "translations": {
+     "89e6218a9895fa9cd0935b8500acaa242f72b397d59da9b2bf44403d46076092": "Unity of principle"
+    }
+   },
+   "CL_GGVC_38": {
+    "sha256": "67da062a51b3a7df99b93496728835f4de5ad80dad28c4f085285a0169517d53",
+    "range": "Chapters 112–114",
+    "title": "Cumulativa et spiralis",
+    "translations": {
+     "9580f4fa16ae0fa02c19308d5d1bc36c0219484399669da84097bcd589ce00c0": "Application of power"
+    }
+   },
+   "CL_GGVC_39": {
+    "sha256": "251808894155bbcb520a62b404c281b709b14241b6a3b45e02ba47a4ba37009a",
+    "range": "Chapters 115–117",
+    "title": "Cumulativus et recursivus",
+    "translations": {
+     "2d64550365e25ea2af5180196acc2d0db4ac78f9543f92de776bab884ac285cb": "Higher cause"
+    }
+   },
+   "CL_GGVC_40": {
+    "sha256": "6330b2b4908d4da8958a86306a510a4791b9d65829a08a3e2c4b91dd88115282",
+    "range": "Chapters 118–120",
+    "title": "Receptionis et mediationis",
+    "translations": {
+     "622c21e9481a344b8f8d5352e815fab68f3529ee128df69d9390f52bbd9d6bd2": "Body and proportionate"
+    }
+   },
+   "MC_GGVC_L1_01": {
+    "sha256": "3573bf74de8ed7bf9429c3b49ce5c4d4d463bad2c0c250b4a7d16c5f77605168",
+    "range": "Chapters 01–12",
+    "title": "Ipsum esse subsistens",
+    "translations": {
+     "861f160126b21947375c015e56ced8c8bb73dcf5b38c642c113510cb4da7b047": "First principle"
+    }
+   },
+   "MC_GGVC_L2_01": {
+    "sha256": "4149d46a336243e858633efdeb3d11cd563d277d2e47ea58d0f8f031dc4e1b76",
+    "range": "Chapters 01–48",
+    "title": "Personalium et causalium",
+    "translations": {
+     "b8e4cd87cdbe626e60257988156a2f79cdfd15b81bbb76e308bd5d554b0f8900": "Mode of signifying"
+    }
+   },
+   "MC_GGVC_L1_02": {
+    "sha256": "0db21c9ed31ea0192b56dbcc6442e0edcf5e1464fdb3f08d9584aefd55fbc950",
+    "range": "Chapters 13–24",
+    "title": "Mensurat et causat",
+    "translations": {
+     "447571e561164b0192585ead0f8c07b8c72c8180eae4a3e8c0fd1cd63babec45": "Measure of truth"
+    }
+   },
+   "MC_GGVC_L2_02": {
+    "sha256": "cda99e80c739fab2b47a42e78b2720927a243bbc818a7b03619074da477f7fef",
+    "range": "Chapters 49–84",
+    "title": "Spiralis et cumulativus",
+    "translations": {
+     "41e69214406fce2f22778228df984c083a50985b0a36a3fad54fc19bdfa46aea": "Confusion of causes"
+    }
+   },
+   "MC_GGVC_L1_03": {
+    "sha256": "e96b4bb0af717b7e2aa6a4717e8112d220266a16b9fe419dfcd18a1a11ed0669",
+    "range": "Chapters 25–36",
+    "title": "Spiralis et cumulativus",
+    "translations": {
+     "2f6579f256f93efba1b5dbe9bc07c8bb790890779e8ac85d4638d82b59e2517c": "Relation of origin"
+    }
+   },
+   "MC_GGVC_L2_03": {
+    "sha256": "9b2a5f82931525148046f1ace04ca1856e38c5ef9f4bafcc5084f685bf43f1eb",
+    "range": "Chapters 85–120",
+    "title": "Asymmetrica et terminalis",
+    "translations": {
+     "7fc15265b9397b8817d07c3505f2a1f303751fc40d3b5ad986f516218550aa51": "Changes of state"
+    }
+   },
+   "MC_GGVC_L1_04": {
+    "sha256": "768c66f9e5b4b15fb7960143d11e4da3790369d4b181b18cb2a7c67ee474f181",
+    "range": "Chapters 37–48",
+    "title": "Recursivus et cumulativus",
+    "translations": {
+     "1545ddd0c4e7f6dd9d23f6d7ab54468ab9a614f565ad0849d86a7951e7aab321": "Mode of signifying"
+    }
+   },
+   "MC_GGVC_L1_05": {
+    "sha256": "3ced54d9117a9d83a708e045bc51629ec9e8a2ee038d9dcf169354bb1c6db170",
+    "range": "Chapters 49–60",
+    "title": "Recursiva et spiralis",
+    "translations": {
+     "0079af140cdaaeec438e4958de482154b41be923f80f64cbe0da119dfd838076": "Limit of essence"
+    }
+   },
+   "MC_GGVC_L1_06": {
+    "sha256": "295cccb2279e5af4bd7ed163e101bb29386f3ac2accb238a5b384373117918dd",
+    "range": "Chapters 61–72",
+    "title": "Temporalitatem et denominationem",
+    "translations": {
+     "d6250a080121f0d7e6c8bfc2ec4a557b3f7b6ca2cc08e26e37433b649f168404": "Confusion of orders"
+    }
+   },
+   "MC_GGVC_L1_07": {
+    "sha256": "5c43ab0a1df0001804dbc87f998954a91fd0b74df8f59a3af9d060dc7ae78efd",
+    "range": "Chapters 73–84",
+    "title": "Recursivus et spiralis",
+    "translations": {
+     "4bd878eb4a54d7e2c05692a5f593f3b312540925c2c6c67ccaa02640918262a3": "Plurality of parts"
+    }
+   },
+   "MC_GGVC_L1_08": {
+    "sha256": "f0d784a320ffda4ad0a69c8c2854af4e3022f9330abd1cc5f8009fca1ebf4128",
+    "range": "Chapters 85–96",
+    "title": "Naturae et status",
+    "translations": {
+     "9b40a332dde09a5d769d91153db84a2ac248ffeab8140095de717961422a2ce5": "Change of state"
+    }
+   },
+   "MC_GGVC_L1_09": {
+    "sha256": "463a9e34707197729643623ef514f668ea9f3671b8984cc7d07dbe41edced311",
+    "range": "Chapters 97–108",
+    "title": "Spiralis et scalaris",
+    "translations": {
+     "2b6d97339881c82abb836103d063b5397a1bd9b23762468d9e17013e004a861e": "Confusion of orders"
+    }
+   },
+   "MC_GGVC_L1_10": {
+    "sha256": "858893673e375ac714ea7fcfaf8d153479164f7d4af79342abd5a96c24165a38",
+    "range": "Chapters 109–120",
+    "title": "Recipiendi et ordinandi",
+    "translations": {
+     "02ca9da903c25c99c08435c4481cb7b7f68a84af238cfa2629c3ec14ba97f0a3": "Higher cause"
+    }
+   }
+  }
+ },
+ "WORK_STORE_HISTORICAL_MARX_CAPITAL_I_1867": {
+  "seal": "SEAL_V4GB_196DF0AF7C84E9BC7F9B",
+  "sheets": {
+   "CL_V4GB_01": {
+    "sha256": "78f00f3c0c37f6a7ccfb747aa75dda89463c99605ee4fc4b1755ba3a9db217db",
+    "range": "Chapters 01–03",
+    "title": "Ware und Geld",
+    "translations": {
+     "011ec57e0079d550b29c88fbc41784e0927bcf775a880acfb45b033aa5d9f7c0": "Commodity and money"
+    }
+   },
+   "CL_V4GB_02": {
+    "sha256": "0a7860a9b8a08108a7a4265ea169507aa2d60bad2d3c6a9ce02022dedc169c7e",
+    "range": "Chapters 04–06",
+    "title": "Gebrauch der Arbeitskraft",
+    "translations": {
+     "cc471aeefdac0be3cb083d619df8cd5fe1cd8c26b12ac73bf5f67726c83a5a26": "Living labour"
+    }
+   },
+   "CL_V4GB_03": {
+    "sha256": "71e352ed8dd2481d0c7ad23ce85f79e3ea196b088bb1998df37e1273c62ffabb",
+    "range": "Chapters 07–09",
+    "title": "Verhältnis von Mehrarbeit",
+    "translations": {
+     "60b758060a0f007635eacdb100231ef0ba17c78e1a0e4e43161f0b0bcc036015": "Working day"
+    }
+   },
+   "CL_V4GB_04": {
+    "sha256": "9e8c65bf5b788581d11f935746cd0f002495d425d4b6e0a75d829282e56bf158",
+    "range": "Chapters 10–12",
+    "title": "Mehrwerthsproduktion durch Arbeiterzahl",
+    "translations": {
+     "0eb3e5ae8a46d7c75c1f13b4d06d429b9257672f2e4e48d5ec4a2f1798bc0e64": "Working day"
+    }
+   },
+   "CL_V4GB_05": {
+    "sha256": "c6ce6c1ced5645f4f41f298f389e2623dad8482f510e592b7ca2bd91fd6b22de",
+    "range": "Chapters 13–15",
+    "title": "Fremde Macht gegenübertritt",
+    "translations": {
+     "38a1d8c3af40f6f3935b6df68c2ac52f3578c4492784f1e2a2992f3792ede81c": "Forms of production"
+    }
+   },
+   "CL_V4GB_06": {
+    "sha256": "77d2dfc1705cf74daac2b15f81d9d289a2d13e8269aaac5776965821bd8214be",
+    "range": "Chapters 16–18",
+    "title": "Tragende Bewegung verbindet",
+    "translations": {
+     "53fb6976d6129394f9f0e03239d5bee65830d8e7fc877d6432ce1e386ce1007d": "Surplus value"
+    }
+   },
+   "CL_V4GB_07": {
+    "sha256": "9839f888549ce64428ae062bfe9dcbde994ad2c559c6e96e99aad30f2684a8f7",
+    "range": "Chapters 19–21",
+    "title": "Arbeitsüberschuss und Pauperismus verbindet",
+    "translations": {
+     "450f1d5156dab2d685db724010c58de9ae30e161714fe9ec5bdbf1b37a873752": "Release of workers"
+    }
+   },
+   "CL_V4GB_08": {
+    "sha256": "52bfaed15b900afbe77ccdce542382fe665e13d5e79d4c0252c49c8b0608a46e",
+    "range": "Chapters 22–23",
+    "title": "Historische Erklärung des Kapitalverhältnisses",
+    "translations": {
+     "fd348e512d186729f76b1a212fd9453eac0daf1c94c085b8e5b2e0fc552cd81e": "Conditions of labour"
+    }
+   },
+   "MC_V4GB_L1_01": {
+    "sha256": "b23447d822d28dfbcc6d281086f000fb12b1fc6a144e1182ae68368f5092707c",
+    "range": "Chapters 01–12",
+    "title": "Lebendige Arbeit",
+    "translations": {
+     "2153fe2a9f9c3eef7e849e619caed4b5bdf7abd58e23e92ee23a37ccae12e6d7": "Living labour"
+    }
+   },
+   "MC_V4GB_L1_02": {
+    "sha256": "181290d5944b8c43471dd7341ba48c552eef67b03dd2b09a6ff1b1928eff696a",
+    "range": "Chapters 13–23",
+    "title": "Rechtlichen und historischen Teilprozesse",
+    "translations": {
+     "3cfc9cdc0fef59b96edc2a4ccc46dce605afeca475e51efded59f86b563a72ed": "Separation of producers"
+    }
+   }
+  }
+ },
+ "WORK_STORE_CANON_PG6729": {
+  "seal": "SEAL_GB18_7EFDD2D35BD6106D0254",
+  "sheets": {
+   "CL_GB18_01": {
+    "sha256": "129347f8afa9775bf6263c876357ccf4d1a75801f055f6f8c1a2a247bb6fcdf7",
+    "range": "Chapters 01–03",
+    "title": "Anderes in Widerspruch",
+    "translations": {
+     "19c6b497f705fce2cc79c0d08c5e1a18e87f96c10c25500cc2b70802323f398a": "Determinations of thought"
+    }
+   },
+   "CL_GB18_02": {
+    "sha256": "14205210d90e1d7ec79471a3d56d45f683f2a7a9817fce018cd3a7819fdfff05",
+    "range": "Chapters 04–06",
+    "title": "Quantität und Maaß",
+    "translations": {
+     "0b1510e6c36f79b83e06b35ce5d32c7e045d086969c38b7637cbd05084e7ef7d": "Pure knowing"
+    }
+   },
+   "CL_GB18_03": {
+    "sha256": "0e87efcb2c26076898e69300e9e1560fd1c6238dd10ac9ea9f17fb0550854044",
+    "range": "Chapters 07–09",
+    "title": "Bestimmung ihrer Bestimmungslosigkeit",
+    "translations": {
+     "e4ccab126e1bbbf1b40b91224124d946f410f45ca7f39bfb9dfee876a1183e69": "Difference and thereby"
+    }
+   },
+   "CL_GB18_04": {
+    "sha256": "c304681ab56fe421a98e775b9d70f179dbc611bd119105d114f6f4f3fa24cab7",
+    "range": "Chapters 10–12",
+    "title": "Seyn und Nichts",
+    "translations": {
+     "9d432234c65cfe5e9e9ec8e654c9d9147f46ba3541c42b870c4fa3ae67d49423": "Form of judgment"
+    }
+   },
+   "CL_GB18_05": {
+    "sha256": "801138b292b7b3f60cfe470665475aa4152c1b5145fa1bf2a4a0996920aded36",
+    "range": "Chapters 13–15",
+    "title": "Seyn und Nichts",
+    "translations": {
+     "0e2069c11c0271a50c031216ef9e29b4ad5bd0713d0ead422fcb76a6e8ded2c3": "Coming-to-be and passing-away"
+    }
+   },
+   "CL_GB18_06": {
+    "sha256": "10a011a414a84cd92dde96fd5d5e903b574e5430a8a7750ce861a6b4396d78cc",
+    "range": "Chapters 16–18",
+    "title": "Sein und Nichts",
+    "translations": {
+     "3066dd97116cbf03090bedb9f63a0c7805a084a6140ccbbaba108540638ac973": "End in emptiness"
+    }
+   },
+   "CL_GB18_07": {
+    "sha256": "670e5be205f5f3b66342b05cc12e75c3ba8eb4370a335d941590614307df3985",
+    "range": "Chapters 19–21",
+    "title": "Realität und Negation",
+    "translations": {
+     "16146b44bf83080afeeb04719e526735ff63b1df633f39fe18eb549b25faf1a0": "Reality and negation"
+    }
+   },
+   "CL_GB18_08": {
+    "sha256": "14e80ca5f9242cec8e198c562681dd8253c7cc41ab691e0cb98a150244fb5a56",
+    "range": "Chapters 22–24",
+    "title": "Selbstbestimmung des Etwas",
+    "translations": {
+     "a95d3be537a00575342fdba744c9d304964d9e2baec359ab47d54b2418d4f537": "Negation of negation"
+    }
+   },
+   "CL_GB18_09": {
+    "sha256": "8d88e663e5eac57baf42ef24dd72ed5fb93bc0e4b8d3b512332621f2e66c7d1b",
+    "range": "Chapters 25–27",
+    "title": "Bestimmung und Beschaffenheit",
+    "translations": {
+     "75fb6036078c70842edb07f231a1816002c69bbb6d5546049c9f75324bf3c5b1": "Determination and constitution"
+    }
+   },
+   "CL_GB18_10": {
+    "sha256": "a19f1659d0bbdd21f3c0b68ea29135816834cc011215b8c7cbaba11c1a831641",
+    "range": "Chapters 28–30",
+    "title": "Negation der Negation",
+    "translations": {
+     "5e01f60c79f142b4941e0dcb3de638ca9fc641e76189b4ff668c732d84574e70": "Negation of negation"
+    }
+   },
+   "CL_GB18_11": {
+    "sha256": "8b369334eda8657c2305ba9c25b82452770026a8bc4f7a0ebd6b8f646626abb0",
+    "range": "Chapters 31–33",
+    "title": "Begrifflich unverarbeiteten Einheit",
+    "translations": {
+     "54b18b4d4de6cc5777f3c9e78ee9d3f8f679d9a928d21fa15aeeeffd8d42a9bd": "Gesture of exclusion"
+    }
+   },
+   "CL_GB18_12": {
+    "sha256": "ff22484ca747baa3f77e0f8d341d436fbfe0096a44e3ca903f600c4df1586737",
+    "range": "Chapters 34–36",
+    "title": "Daseyn und Fürsichseyn",
+    "translations": {
+     "6b36639a4e9936977e4b7eba75d35b77f954cc59afc3b10d7e849c72b24fdd27": "Truth of infinity"
+    }
+   },
+   "CL_GB18_13": {
+    "sha256": "d6adec2cd1979b4401a3176a52af6135dc582851be3f8776c4341e8a6bb63325",
+    "range": "Chapters 37–39",
+    "title": "Repulsion und Attraktion",
+    "translations": {
+     "976f28d6716ba3f6961767c7629d9d092df8a1ae41b3112bfe8c8e8d0431e47c": "Independence without disappearing"
+    }
+   },
+   "CL_GB18_14": {
+    "sha256": "dffd6fde67dddeda206fa2cb3ad98464639931d6aedf2874972e34dd9b80fe98",
+    "range": "Chapters 40–42",
+    "title": "Aufhebung des Andersseyns",
+    "translations": {
+     "e086974a028c7f3bcd557e4a389917eb0e91bf1010e14fd79db786969cfda2dd": "History of philosophy"
+    }
+   },
+   "CL_GB18_15": {
+    "sha256": "9c514442bc1482bf02b8803964b1a21fdef2c36d0f9727ad93f8633a0bda7889",
+    "range": "Chapters 43–45",
+    "title": "Eins und Leere",
+    "translations": {
+     "0d9f769d061d96e802274acda7c355bdc4608a401e676fc6b11d877a2da4cd9e": "Absence of mediation"
+    }
+   },
+   "CL_GB18_16": {
+    "sha256": "f15a5bff6090b98c5f0f64e5541de946f51e67668eae7aa11f52a75079964515",
+    "range": "Chapters 46–48",
+    "title": "Vielheit und Bewegung",
+    "translations": {
+     "a784a88cbe5e84faca1be15dc6a60d6e134f2e6ef9c6437487575199381cb6ef": "Question of self-relation"
+    }
+   },
+   "CL_GB18_17": {
+    "sha256": "7d1d59ea31d093ae683762daeed22d41bf4904349bec825c85bd9fe8ee54977e",
+    "range": "Chapters 49–51",
+    "title": "Materie der Attraktion",
+    "translations": {
+     "29dbe81b33cafebde08ae14e5550ea51338fb1c651f8a5c097f421e3333f1d70": "Erasure of multiplicity"
+    }
+   },
+   "CL_GB18_18": {
+    "sha256": "cca56a338371d208ee80a2bed0d595f133c9263893247c3f1a3768d993938e54",
+    "range": "Chapters 52–54",
+    "title": "Seine Kernthese lautet",
+    "translations": {
+     "5bf191842cd0826dc953a5978b51d56831cc4d2ad658c7ca3d2f6b35e576a3f7": "Repulsion and attraction"
+    }
+   },
+   "CL_GB18_19": {
+    "sha256": "4396efbb0d29f6d3f1be605c9d5e7b7fdea18da0c9e828908a23aaa15291a86a",
+    "range": "Chapters 55–57",
+    "title": "Grenze in ihr",
+    "translations": {
+     "a6160bc173cc13846150d6327defab9b71e2f8f9fc14cdd72db3e905c89b0e00": "Limit and quantum"
+    }
+   },
+   "CL_GB18_20": {
+    "sha256": "0cc082736cc0b3a1905a9dde1bbe94836f32687bd2d77f1a33deb92d29258e70",
+    "range": "Chapters 58–60",
+    "title": "Einheit und Anzahl",
+    "translations": {
+     "ef981a598577dfb5a16a2ff5b734a6b00b6ac3839d7ad49359fc9fd39caa6914": "Continuity and discreteness"
+    }
+   },
+   "CL_GB18_21": {
+    "sha256": "c3d83bdc2f20317d9cedd17e3c559dd5c0ca703d15aadf56ff720880e0fc1785",
+    "range": "Chapters 61–63",
+    "title": "Verwerfung der Mathematik",
+    "translations": {
+     "eab3ba976ad85b4eadbc4c6773cecded91a5dbca3c893225f108aef9db5862f2": "Multiplicity and passes"
+    }
+   },
+   "CL_GB18_22": {
+    "sha256": "9d2703468ffe0dc88248b8005a76bda60f18f7be85e31490f4dee205f2fd2646",
+    "range": "Chapters 64–66",
+    "title": "Grenze der Quantifizierung",
+    "translations": {
+     "b981b066e4e5c465c96df09d13035f3bdf9755bb9660f02f501c1a12dcc99693": "Extensive and intensive magnitude"
+    }
+   },
+   "CL_GB18_23": {
+    "sha256": "b41ec3fb81955bee3becd297beddfd90fae5b72488c669d21fa720f19f813b92",
+    "range": "Chapters 67–69",
+    "title": "Endlichkeit und Unendlichkeit",
+    "translations": {
+     "c5e22ec400859aa43125bb6584b23ca0fa87c386ae97fb0c29bf546d402e01f4": "Finitude and infinity"
+    }
+   },
+   "CL_GB18_24": {
+    "sha256": "090b1ecbae75d913bcc14baab64944e0e402787fdab0f26299e3d27ce00ecfe8",
+    "range": "Chapters 70–72",
+    "title": "Bestimmt Unendlichkeit zunächst",
+    "translations": {
+     "8c2299c13d9a3850a451c033ce756daf224b44175c9cf4c57ad9bea3a91e9d43": "Finite and depends"
+    }
+   },
+   "CL_GB18_25": {
+    "sha256": "014dbbab92fa57c7c75f0466f64535141b5327e8a580946c1ad0863bcbe0bedc",
+    "range": "Chapters 73–75",
+    "title": "Qualitativen Relation",
+    "translations": {
+     "0c31beb0f85b9e86a32a59b82ea6529d4000554eca58dd222e2f4e43385f0ed9": "Qualitative relation"
+    }
+   },
+   "CL_GB18_26": {
+    "sha256": "6d42cad5143da5b4c869dca0911aff8d76637ab9d950b92ebbc81140e94e7376",
+    "range": "Chapters 76–78",
+    "title": "Einheit und Anzahl",
+    "translations": {
+     "24c916810ca0f2be3e2abfbf0a0dc66e140869c75bb5e2932a4ddef2863fe3f5": "Form of relation"
+    }
+   },
+   "CL_GB18_27": {
+    "sha256": "213c6bb9c54da2172c8809fdb9034ead3c9affbf283e8efc6d4b383d49440a69",
+    "range": "Chapters 79–81",
+    "title": "Vermittlungsform des Maßes",
+    "translations": {
+     "4ba80c86388df6cccd3495900ad078bcb11c03d26d72743b789f64c6f916f239": "Conceptual determinacy"
+    }
+   },
+   "CL_GB18_28": {
+    "sha256": "f21f98244d89466a4ea568997fcc42d94ba8d57abcc65da5f365f4596c09a0e1",
+    "range": "Chapters 82–84",
+    "title": "Anfängliche Regel erscheint",
+    "translations": {
+     "b663ce3fe4bb74a3609e5d53e9fb7d7d3500d5e1c4183f668a5a8a15237f742e": "Unity of rule"
+    }
+   },
+   "CL_GB18_29": {
+    "sha256": "fc0c243d15c9971d30b8e30034f53dc210385dc7579259520be3ae6db3b4c44e",
+    "range": "Chapters 85–87",
+    "title": "Zeit und Bewegung",
+    "translations": {
+     "8983d164403ae948c65a91b78747c927f645269bd35a0ab6b72a4276f7e01dfe": "Quantitative change"
+    }
+   },
+   "CL_GB18_30": {
+    "sha256": "499fc9f09cf6e0239a44cf1f5a93b61b1691d20e86eacc6f9b125951fc117c6a",
+    "range": "Chapters 88–90",
+    "title": "Maaßmomente und Maaßmomente",
+    "translations": {
+     "22b625892420549c918c19822a5a9128ff30bb83d0870c4862488458f6a7d075": "Relations of quanta"
+    }
+   },
+   "CL_GB18_31": {
+    "sha256": "92a09b778f5b03224087e478bfe748fbb6570701be923a05ffdf08449bc2f742",
+    "range": "Chapters 91–93",
+    "title": "System muss erklären",
+    "translations": {
+     "58fbf6347119fb7a075971ebee821e6a8f71bd3f36a1984802e7048d936a3277": "Laws of proportion"
+    }
+   },
+   "CL_GB18_32": {
+    "sha256": "66f0e6d1a2d562286cbbba15b94b093f1021efc3874366bd60e557a9acd4f297",
+    "range": "Chapters 94–96",
+    "title": "Quantitative Veränderung so",
+    "translations": {}
+   },
+   "CL_GB18_33": {
+    "sha256": "332bda10608d4f56f0b5df3b256ddbf51e6efe550f4ebae049fa5cc639471c65",
+    "range": "Chapters 97–99",
+    "title": "Negatives Verhältnis übergeht",
+    "translations": {
+     "a112e30c4a2bbfa8bc400b95fda3b31b1b7732e11594ebd4e9744a04db500997": "Analysis of forces"
+    }
+   },
+   "CL_GB18_34": {
+    "sha256": "757ab35f88d3da62db59b8e34e81e19042a62db95586c5bd62482a50643f4030",
+    "range": "Chapters 100–102",
+    "title": "Erscheinung und schließlich",
+    "translations": {
+     "840c91cd3affa12069bca8a8827fb6c45a342e81ea506971a975cc450e0e4167": "Reflection of Essence"
+    }
+   },
+   "CL_GB18_35": {
+    "sha256": "13105f8d7036030030f945b60570d2935f9c3380958f2dff43ecd17dcb314b9b",
+    "range": "Chapters 103–105",
+    "title": "Voraussetzt und aufhebt",
+    "translations": {
+     "6f46708d7e84bba7f4a1c70da5702f584ee11ca963d8d22dc797ef4f9f89bfe6": "Essence and Seyn"
+    }
+   },
+   "CL_GB18_36": {
+    "sha256": "e7992cb99001d47c3f4f8d6b7288bdf91e7aa31d3295c92d9f19fb6640d3cdef",
+    "range": "Chapters 106–108",
+    "title": "Anfang erscheinen muss",
+    "translations": {
+     "9a972538c84c479cecb2917eb95392680f7dc368c5342611dc1c1b9de9e7bd22": "Determination of reflection"
+    }
+   },
+   "CL_GB18_37": {
+    "sha256": "77852d6af1cf71064dfe002c08495a6107087ae4ae2cc127c5b224daa01a773b",
+    "range": "Chapters 109–111",
+    "title": "Zentrale Behauptung lautet",
+    "translations": {
+     "bb2beb0f8a24b8421bd27617995390d663d21e307ea344a09f5381a8349bc6c9": "Sublated immediacy"
+    }
+   },
+   "CL_GB18_38": {
+    "sha256": "44ac690046fde55c3ff559d5ac936f169af264068ced42404f2a71aa1105d9a0",
+    "range": "Chapters 112–114",
+    "title": "Gleichheit und Ungleichheit",
+    "translations": {
+     "f0326ad0fb9e35198d8be13cc0d1ac0be439b64f1872cc24d247676f04d8302b": "Equality and inequality"
+    }
+   },
+   "CL_GB18_39": {
+    "sha256": "fbc42f8f4e7528fc12caf37a7de21b30b697e10df20affebc90e001bb7f98f4c",
+    "range": "Chapters 115–117",
+    "title": "Verschiedenheit und Entgegensetzung",
+    "translations": {
+     "d1c0c36bb0918967b4ed7ccfc2c698bf47794e4a170113df7d4e5a82db21deb9": "Determinate difference"
+    }
+   },
+   "CL_GB18_40": {
+    "sha256": "2b4023ac23f3a5122ee55539fb174b1dee44e1d78f60080ea14869cefbd8735c",
+    "range": "Chapters 118–120",
+    "title": "Positivität und Negativität",
+    "translations": {
+     "a96af9be2051887a5bc79ae7376139b5202d80d00e8c00e773854c28c884970a": "Positivity and negativity"
+    }
+   },
+   "CL_GB18_41": {
+    "sha256": "ab2437fa425f37d5d06e122216cdae22849feace2112639fa11a74fb6216daf8",
+    "range": "Chapters 121–123",
+    "title": "Gesetzte und vermittelte Erscheinung",
+    "translations": {
+     "e5066bf1e257f47ec384a9548bc8ec77308184013b8c77b8570f46bf7e535c09": "Explained without recourse"
+    }
+   },
+   "CL_GB18_42": {
+    "sha256": "776882122ffe740e4f14eeefcbdf6b693312c3e1959f1d84fc5eeaefd0123d63",
+    "range": "Chapters 124–126",
+    "title": "Form und Inhalt",
+    "translations": {
+     "6675857489a40cc96d64cfdb039d411571e519d266d78b2169f7b3afa1cdf7d3": "Difference of form"
+    }
+   },
+   "CL_GB18_43": {
+    "sha256": "3e776dedf1521d7c15e406af30ec3e1d7678c8a67bbc5ef619c73ef42b1fdc44",
+    "range": "Chapters 127–129",
+    "title": "Grund und Begründetem",
+    "translations": {
+     "985c2721739c3dd30a8146576d3c24e11258ae4862de25e797067083e18e7ef9": "Form of ground"
+    }
+   },
+   "CL_GB18_44": {
+    "sha256": "23999d9e432241a9ef7c4b38a01fe302f443ad6aa712a7eeac8df2c42844b42f",
+    "range": "Chapters 130–132",
+    "title": "Selbstvermittlung von Form",
+    "translations": {
+     "48251175ba826e904c60f221ffa8ef0f8ed7851a754d6bc9e57772645b64e17d": "Condition and ground"
+    }
+   },
+   "CL_GB18_45": {
+    "sha256": "894fed1f03152e261514f3df0bb4db8aec3c1075f2d15cb5cbf775fbfc20525b",
+    "range": "Chapters 133–135",
+    "title": "Sondern in Erscheinung",
+    "translations": {
+     "3395ee23725421e1801740d15b4ec3f0aa33f329edcc2da9fa19be0041c2eb90": "Absence of conditions"
+    }
+   },
+   "CL_GB18_46": {
+    "sha256": "4e4014f162ad5cee26d83f012039f90d0c5f1c59ea027c9354027ec00396d93e",
+    "range": "Chapters 136–138",
+    "title": "Sich und Existenz",
+    "translations": {
+     "d867190eeb67b42499a8efc8556c5107d6862dcbee128f3e978d6ae222f238cd": "Determinate without receiving"
+    }
+   },
+   "CL_GB18_47": {
+    "sha256": "9c01eb7e39cefeed7d2a982b6d254d3c85da8887f49d6d698eb3ca7a5601da9d",
+    "range": "Chapters 139–141",
+    "title": "Verselbstständigung der Eigenschaft",
+    "translations": {
+     "f4b0f7fbf401f5aa8dfc993655f4fd217e5dfb6c58a2cc4c101576c3542085b8": "Negative unity"
+    }
+   },
+   "CL_GB18_48": {
+    "sha256": "54fed5b86d77a1ad7a2f394c756e251f9fe382f49b1611e11d3102f969d4fc1c",
+    "range": "Chapters 142–144",
+    "title": "Stabilisierung der Erscheinung",
+    "translations": {
+     "6b27de55ce0298abca7be624fd89957360b0de98550e734b20f6588c081a1ca8": "Stabilization of appearance"
+    }
+   },
+   "CL_GB18_49": {
+    "sha256": "d18ebcab6d3019b25e4641f5dd0217d64cbe80d97c033ebd2eb3a7f2efb0e55a",
+    "range": "Chapters 145–147",
+    "title": "Ganzem und Teilen",
+    "translations": {
+     "58e1f1bb413cd6d3d4d8717a7b2752337d9da9b8ad0bc2ac18c1c41f0cd28f17": "Appearance and essence"
+    }
+   },
+   "CL_GB18_50": {
+    "sha256": "7499d9ed654d7b4e2d13788041b818818cce80cd03f48bbf24f037389151c1ed",
+    "range": "Chapters 148–150",
+    "title": "Vor der Veränderung",
+    "translations": {
+     "a941a34557653d18f57ed35bd244df8f8f999e5ca97306e6d0e3067d93dd4a52": "Condition of force"
+    }
+   },
+   "CL_GB18_51": {
+    "sha256": "c972b6537eaca4a38d909f5b54cb90c204812108e6d43bc44c1c190030a61f5d",
+    "range": "Chapters 151–153",
+    "title": "Passivität und Anstoß",
+    "translations": {
+     "be524e9a77ff866bad5f569c9a8b47265a6f3fb203dd361ed7c639d932ca3c44": "Difference generates mediation"
+    }
+   },
+   "CL_GB18_52": {
+    "sha256": "608950e579048be853e76eb3c7c732bd0e21173d950294a4302a3bd83df72296",
+    "range": "Chapters 154–156",
+    "title": "Wirklichkeit und Absolutes",
+    "translations": {
+     "ffb9d5151922d82ca4d24cb0b07e20d2ed0b9a31306e5487230d4498a8f8f068": "External reflection"
+    }
+   },
+   "CL_GB18_53": {
+    "sha256": "66fa232b3e6cc3d8550a760705601ffaf1949b572d7934e540307d05197a12b9",
+    "range": "Chapters 157–159",
+    "title": "Inhalt und Erkenntnisvollzug",
+    "translations": {
+     "1386365bc176a4b4f832e67f75cce0d7be6b41998135d58348e01490e2284520": "Produces and sublates"
+    }
+   },
+   "CL_GB18_54": {
+    "sha256": "6eb8d23abf886c542e4b0a8e3d95690ab39c7f5645f633f7094e52b481d55247",
+    "range": "Chapters 160–162",
+    "title": "Absolute Notwendigkeit",
+    "translations": {
+     "0f2700a1b1b1a26b25f3184fe638d8fe480b5aa55998b645dbda9639212f0a2b": "Absolute necessity"
+    }
+   },
+   "CL_GB18_55": {
+    "sha256": "dbb783c20488a4727a3d84c579b9f0c36fa07a5a9790e25dd27a344dfc2f959d",
+    "range": "Chapters 163–165",
+    "title": "Ursache und Wirkung",
+    "translations": {
+     "a4958a29079c4e58177990859bee63ad3d0044408891bf8e427dad795d5dfcdf": "Cause and effect"
+    }
+   },
+   "CL_GB18_56": {
+    "sha256": "a91bc77786a746a1a0b0e4ba8fe749d0149306f5a61bae679b118ce7e3e4dee4",
+    "range": "Chapters 166–167",
+    "title": "Übergehen in Anderes",
+    "translations": {
+     "a8287052e0b9fd820dfea897811394deee7324ddc05638f53848be18e0269a2d": "Activity and passivity"
+    }
+   },
+   "MC_GB18_L1_01": {
+    "sha256": "446cbf1b2fa205c1a186a14d3873a859eb8d4d644d931e27a48bb5ea6ae81458",
+    "range": "Chapters 01–12",
+    "title": "Anfang und Gliederung",
+    "translations": {
+     "8ba97dae43e70632c88ead2187081f9a80125679c789527f8c6fa89b73365809": "Disintegrates in contradiction"
+    }
+   },
+   "MC_GB18_L2_01": {
+    "sha256": "949fa028dcebb423cc0d5534f2ab1b9b5fc4fd6bac2ce2ce5c6fdc9df5a146d4",
+    "range": "Chapters 01–48",
+    "title": "Retrospektiv und offen",
+    "translations": {
+     "fba0f840a1296c480596b724ef2fad274d0ab25ba81cce10dbac7e48b0f10f41": "Independence and persist"
+    }
+   },
+   "MC_GB18_L3_01": {
+    "sha256": "535131d2682986eff033ebe06f6a1bd0cb30d17ba50cd436b339d0ec1c267b29",
+    "range": "Chapters 01–96",
+    "title": "Retrospektiv und terminal-transformativ",
+    "translations": {
+     "255e8c33d4b3ef9b0bab8f3401bec9c11d7a8d4411a0c409d06e4242d1a64c1f": "Course of proof"
+    }
+   },
+   "MC_GB18_L1_02": {
+    "sha256": "8fd77d2934c814b1a3ccd966e4adc6a08865cc5eb4793df41508e979dd66d816",
+    "range": "Chapters 13–24",
+    "title": "Seyn und Nichts",
+    "translations": {
+     "8c891f10424717d905d5a388ba86440ed7f21d1ff8a4540b2a14fcd16ffdb2ee": "Qualitative determinacy"
+    }
+   },
+   "MC_GB18_L2_02": {
+    "sha256": "2fa1e0de3ac9c94f5ffead4f923dc929a47647e1c67b9fc782fe66551d026bb6",
+    "range": "Chapters 49–96",
+    "title": "Substrat und Wesen",
+    "translations": {
+     "2264d158814bfcd88a9e7b0e6a191d623eda6ea4a6cdc0576773eb63d152c9d5": "Form of measure"
+    }
+   },
+   "MC_GB18_L3_02": {
+    "sha256": "6a36eee166a7a7cc5dec042b86ebd7addcc71da8ca98459b4f423bead8360277",
+    "range": "Chapters 97–167",
+    "title": "Freiheit und Begriff",
+    "translations": {
+     "254944b1c36478040f650e196020066a4a3c2e3de1091b84bd104b0f10a541b4": "Regress of grounding"
+    }
+   },
+   "MC_GB18_L1_03": {
+    "sha256": "29daf16b15041455602dc460bdc202329517ff0e3cb5c852ea5b298f412729cc",
+    "range": "Chapters 25–36",
+    "title": "Negation und Unterschied",
+    "translations": {
+     "a9a6f6bd0f73c536d195676f7e51f7f815e08ea9c9aa27d57c384b5bb819a26d": "Affirmative self-relation"
+    }
+   },
+   "MC_GB18_L2_03": {
+    "sha256": "58b8672de0a4c9c429500542edf505969282c84083a96023a29863bcb657cd19",
+    "range": "Chapters 97–132",
+    "title": "Bewegung des Unbedingten",
+    "translations": {
+     "d2f674bd9874320fda664524f51e1d5b352f1102ead5a7c873d1d91920ae06ea": "Form of ground"
+    }
+   },
+   "MC_GB18_L1_04": {
+    "sha256": "35d61c62ad588d3e36a6bdfe3c4b247f7058c3db40d7e4bfec7f7cdacfad2781",
+    "range": "Chapters 37–48",
+    "title": "Doppelt und offen",
+    "translations": {
+     "06defd1e14a0d59b7f1bf86163e329c1491509038b8cf4c28db307c90560689b": "Negative self-relation"
+    }
+   },
+   "MC_GB18_L2_04": {
+    "sha256": "996ac4f449490e5e24414b55dee55067841165e8c38c2649bdb9c4b031688b9c",
+    "range": "Chapters 133–167",
+    "title": "Kraft und Wirklichkeit",
+    "translations": {
+     "a34aa3df3d643ec964460c6e507d5b5aaa083bfc75ef1f0403f7191486cc97cf": "Independence and externality"
+    }
+   },
+   "MC_GB18_L1_05": {
+    "sha256": "11ce989b4c6192ab04c930853e90335523c35b4fb432bb7bed28aeadab0d5a29",
+    "range": "Chapters 49–60",
+    "title": "Spiralförmig und eskalativ",
+    "translations": {
+     "bbc4b3aaea0ddb550f6893ce37850bbc77c38a4677f689923f631a1f1168619a": "Presuppositions and transitions"
+    }
+   },
+   "MC_GB18_L1_06": {
+    "sha256": "9e964cc5071bdc9a17e96321a9429eab7cc5ae8ba829a385959bf9ba55622dc8",
+    "range": "Chapters 61–72",
+    "title": "System muss erklären",
+    "translations": {
+     "90307f0b9139aeae5ed835da2902463d0955df45158ff1511aa2594c6aefbdbf": "Extensive and intensive magnitude"
+    }
+   },
+   "MC_GB18_L1_07": {
+    "sha256": "85684da81768bc03566c512e24d75c974796f64642d46336f468437ee85c949b",
+    "range": "Chapters 73–84",
+    "title": "Selbständiges Erklärungsprinzip ausreicht",
+    "translations": {
+     "ddd0567656b2ccb92aff78f97aba9912c6c58721cdf721f6c8cc755fdc59223b": "Stable results although"
+    }
+   },
+   "MC_GB18_L1_08": {
+    "sha256": "e3cf762c41dfd814997818fdde7f680345e87e15f8ec1b3b9f7de77f39bb8adc",
+    "range": "Chapters 85–96",
+    "title": "Auswahlordnungen und Maßpunkte",
+    "translations": {
+     "2adccd5bd35c8ea70213f8802825a091d0ed565ed649a1186a3507d4249be106": "Intensified through exclusion"
+    }
+   },
+   "MC_GB18_L1_09": {
+    "sha256": "684db30c445f913af388a7a66ef2bf3f272d6df92d36dfdb52d0e8836a4c7054",
+    "range": "Chapters 97–108",
+    "title": "Spiralförmig und retrospektiv",
+    "translations": {
+     "fc0e8b333ac762581ea77ce796149ea3093dfdf1950b2a839f0d42562ffbd940": "Unity and immediacy"
+    }
+   },
+   "MC_GB18_L1_10": {
+    "sha256": "ee2a7ea9dcc49f946baa96e7b85999760112ff771d8d419524fe5d36edbd0bf7",
+    "range": "Chapters 109–120",
+    "title": "Verschiedenheit und Gegensatz",
+    "translations": {
+     "90d2370398a3fdcf26af3633e08516591ec4b0babfbb7be80875f080d8604b90": "Impossibility of grounding identity"
+    }
+   },
+   "MC_GB18_L1_11": {
+    "sha256": "0dae2a336ea8e358c0bb8acbf00e98f4067bc4281e177f77ec45df82d6224a0a",
+    "range": "Chapters 121–132",
+    "title": "Begriff und Zweck",
+    "translations": {
+     "c8c2e1b7770222f60235022ae0b9d90e3061b008463f2ac199181b623827bde3": "Form of ground"
+    }
+   },
+   "MC_GB18_L1_12": {
+    "sha256": "1dc26008d60371921e593211d940e5bc58e024c607221fde5e2383db015961c8",
+    "range": "Chapters 133–144",
+    "title": "Eigenschaftsloses Substrat oder",
+    "translations": {
+     "ad1b97ddd1d5caac02da0581bb62e5b95e3645a36bbc430b36a3b24846116708": "Self-subsistence of property"
+    }
+   },
+   "MC_GB18_L1_13": {
+    "sha256": "27e8c6f0397ad08b933115b4fa4714cc4df126922cbe8c8e54398e633c1b0059",
+    "range": "Chapters 145–156",
+    "title": "Übergang in Äußerung",
+    "translations": {
+     "d1b0898f3ac4f0703867c797afd793d491447c153728694c6cfb70a959fe23da": "Self-revelation of essence"
+    }
+   },
+   "MC_GB18_L1_14": {
+    "sha256": "099a7f9936b3e73225c8dc7352d272ab71ebdb7f2cf65324b14db770af3de673",
+    "range": "Chapters 157–167",
+    "title": "Freiheit und Begriff",
+    "translations": {
+     "beb6274ede934d97cc034a5dd94693377e323f683ac5afeb36ac2ce2a4dd12af": "Generates and mediates"
+    }
+   }
+  }
+ },
+ "WORK_STORE_CANON_PG13846": {
+  "seal": "SEAL_GXCV_3322538B132061FA6E14",
+  "sheets": {
+   "CL_GXCV_01": {
+    "sha256": "4e24802d8a5dd7b9c58841267d1abd1f954fef8671c892d945867f913584ee93",
+    "range": "Chapters 01–03",
+    "title": "Divergence des conduites",
+    "translations": {
+     "ecb7d2d6f1c4d719cb93a7db0338ac1085e7523b6b6b75699398ce59cf87a438": "Origin of error"
+    }
+   },
+   "CL_GXCV_02": {
+    "sha256": "49e8ffa7492594f6dc7adb19cf4908db9327d073dcac7b8589515f5bda533e7e",
+    "range": "Chapters 04–06",
+    "title": "Corps et animal",
+    "translations": {
+     "4c58622d92a4d4f43224ea8bfbd353e271057dee5b3d95dff9881034500300e5": "Principle of validity"
+    }
+   }
+  }
+ },
+ "WORK_STORE_CANON_PG17641": {
+  "seal": "SEAL_UCIC_B06AB6DC614E946DEA71",
+  "sheets": {
+   "CL_UCIC_01": {
+    "sha256": "cda9996d8b856b773cea95376cdaeff90ddd25ae301f92400c4d525d2102f901",
+    "range": "Chapters 01–03",
+    "title": "Constitution des composés",
+    "translations": {
+     "04f543f05b9ef5cb8d97b3165a07cc2f4030e03f93c551b1c6cc58dcaf8c5e32": "Simple substance"
+    }
+   },
+   "CL_UCIC_02": {
+    "sha256": "f616943414fd1fe33c491d9339d93630921339a8ae803fa0a5faf0012320d15d",
+    "range": "Chapters 04–06",
+    "title": "Conditions de commencement",
+    "translations": {
+     "f563c6249543d65f29bc66c11ce0684fce7b318369368fd261859955f588a0c9": "Absence of parts"
+    }
+   },
+   "CL_UCIC_03": {
+    "sha256": "0a15d8dae044588d8608789f5dfd7d52b47a8ef926cd56c4472b08254b3db1f6",
+    "range": "Chapters 07–09",
+    "title": "Duplication parfaite",
+    "translations": {
+     "3b5773f611b9f0ef338a07045a7bc6a3440b94ec8fa3df570cfd8c64ed92f216": "Plurality of Monads"
+    }
+   },
+   "CL_UCIC_04": {
+    "sha256": "e0e0424f73f874e33755a55a19bd21dc1f39c89a60817267460046b64df115f9",
+    "range": "Chapters 10–12",
+    "title": "Exclusion rend nécessaire",
+    "translations": {
+     "6780bd8adbcee08ca7abf9a8b61df72bb001178df85923eb3731e7dffafc56fa": "Created monad"
+    }
+   },
+   "CL_UCIC_05": {
+    "sha256": "d31de852b43347afb19fdbc55f90c2c1314781f8ea9ae8ecc895ee65fcbbe6e5",
+    "range": "Chapters 13–15",
+    "title": "Difficulté de penser",
+    "translations": {
+     "7d2ff4456d898d21d2e0fc7839f88fc96e3c1d5916d8cb5b6c4d717d3ba3f860": "Difficulty of thinking"
+    }
+   },
+   "CL_UCIC_06": {
+    "sha256": "ddc49a3a4d596a1be529ee6cbd5f131da0b5eaa1c09b4312de5907042a635182",
+    "range": "Chapters 16–18",
+    "title": "Substance simple",
+    "translations": {
+     "0646a6378eab323bffff99281e7499c08957508d7d3419dacdd8e82e15d296d2": "Simple substance"
+    }
+   },
+   "CL_UCIC_07": {
+    "sha256": "380788ba0ce567657a319b30bce50f8b558e8fc1093cf66f2c01fa62cafe8ba8",
+    "range": "Chapters 19–21",
+    "title": "Structure de capacités",
+    "translations": {
+     "c71f649779b257bfe2e15d16fd48486838bc43ae94cfcc993ff845c7a2556737": "Distinct perception"
+    }
+   },
+   "CL_UCIC_08": {
+    "sha256": "97f54bef6c726f8bb790807d77ae777133d05dc6595662829d445ab7f2c7f9a3",
+    "range": "Chapters 22–24",
+    "title": "Degrés de distinction",
+    "translations": {
+     "48b1d587683fcc0325f22d32d6681ba762412088e52547ace058f4951fc46a74": "Perception without genesis"
+    }
+   },
+   "CL_UCIC_09": {
+    "sha256": "7eb619f74a6d1217c58b8e9ccf407173aaea02db5f66a3e014b9794eb3dd489d",
+    "range": "Chapters 25–27",
+    "title": "Mémoriels et imaginatifs",
+    "translations": {
+     "a4c48b23cc1083f99f68b2737068d3316a6459874ff69aa712853eabd6a89832": "Plurality of stimuli"
+    }
+   },
+   "CL_UCIC_10": {
+    "sha256": "49e00f06bbf6981d96c2ba58799d328fc89b0a5993ed933f57058d24773e1f2f",
+    "range": "Chapters 28–30",
+    "title": "Vérités nécessaires",
+    "translations": {
+     "1f013cc26174beac7cff3a165c7dae6e2ef8261bcc38e8df66e1886b271010ba": "Human and animal"
+    }
+   },
+   "CL_UCIC_11": {
+    "sha256": "8053938f58f2c2b92799d3572c95176f68d04ca856c63b774740f9f1ada22f9c",
+    "range": "Chapters 31–33",
+    "title": "Vérités nécessaires",
+    "translations": {
+     "4226c928b86dda16edbc2958283db98d1c62cba14f03954b546cd32a65ef106e": "Necessary truths"
+    }
+   },
+   "CL_UCIC_12": {
+    "sha256": "cee5a6cf8d56615c1e58fd65c6690eeae7ca10e0ee2bf8334777850bae7350bf",
+    "range": "Chapters 34–36",
+    "title": "Hiérarchie de dépendances",
+    "translations": {
+     "acca57842b63f267b046a08ad2acdcba20a98358c460c84472adec6cbc7001fa": "Hierarchy of dependencies"
+    }
+   },
+   "CL_UCIC_13": {
+    "sha256": "2a084489c923531d01b967c17d3e488db0acb6a5162ccd7322aa1905087d9039",
+    "range": "Chapters 37–39",
+    "title": "Substance nécessaire",
+    "translations": {
+     "5207ed2e87f69418af24347e167c7a02995ec59d236c3377d29e3e10169554f2": "Necessary substance"
+    }
+   },
+   "CL_UCIC_14": {
+    "sha256": "12523f58d6c66ba241a556c707c66a333bd97bbbbfaeae01e262a8d3a9cdc3bb",
+    "range": "Chapters 40–42",
+    "title": "Structure en convertissant",
+    "translations": {
+     "c998067fb26e636806731e7712a098fa30ca95e147be7ede735645ecd2ac7613": "Supreme substance"
+    }
+   },
+   "CL_UCIC_15": {
+    "sha256": "2c99cce27487b0dc4f65818e527b7481d328d97be4596708c8da7a36cdb37b36",
+    "range": "Chapters 43–45",
+    "title": "L’Être nécessaire",
+    "translations": {
+     "fa8e0380508c17ef2a3a25842ead50ea21168ba32687f528adeca186737b5bff": "Divine understanding"
+    }
+   },
+   "CL_UCIC_16": {
+    "sha256": "4566f2767ebba52ecc3547a63f7d6ad1942ba2bca079788f4d8a428d2214b719",
+    "range": "Chapters 46–48",
+    "title": "Perception et appétition",
+    "translations": {
+     "5296e488fc84d8f56ec767ed269e19e619ce0c15b9f321858782fabece82cd4d": "Differentiation of regimes"
+    }
+   },
+   "CL_UCIC_17": {
+    "sha256": "7b12069a769d28576d65e4960e48ce60ae30f9709ce379128d91a786facc947d",
+    "range": "Chapters 49–51",
+    "title": "Critère de l’activité",
+    "translations": {
+     "6b40eb647449b7653d903cf991dbeacfb29b145cdcfb1a0b6ec1cfd57920137f": "Action and passion"
+    }
+   },
+   "CL_UCIC_18": {
+    "sha256": "470e8cd14bdbf87e731a1429dad517f937d5e4212e0653dc7cd1f64a1b279b49",
+    "range": "Chapters 52–54",
+    "title": "Fondement de l’argument",
+    "translations": {
+     "b8218a98f5c316f060c5218b2c013701967dca05463bcc364a6aeba8ada4d665": "Coordination of events"
+    }
+   },
+   "CL_UCIC_19": {
+    "sha256": "0a7585cdc80a1f2cc428a32ccf91af5ac02db8c45c68df0caf0c32ed21364560",
+    "range": "Chapters 55–57",
+    "title": "Préférer et produire",
+    "translations": {
+     "735929d822907f6b36f33f9f8cb5dda77e29cef45d17f33c358eef46b9a1a21a": "Multiplicity of substances"
+    }
+   },
+   "CL_UCIC_20": {
+    "sha256": "17960f618db69816d14ec8d90d5f038f31043c163e9342e5980b6e4592b0f9a8",
+    "range": "Chapters 58–60",
+    "title": "Différenciation des degrés",
+    "translations": {
+     "9dcdb84c095d675b0d55c387109f4f748e6526f62147b7e518a32d7445d12ffa": "Variety and order"
+    }
+   },
+   "CL_UCIC_21": {
+    "sha256": "58430ed5f2cef9b9a2c0ae1cc758fa59fbc544c031e6ec91cc4f4fa05dcf08ae",
+    "range": "Chapters 61–63",
+    "title": "Foyer de distinction",
+    "translations": {
+     "5d76db98e9a03e80ffa06d83b44dc834b8449fe71b1edad250c26ef461a60ead": "Proper body"
+    }
+   },
+   "CL_UCIC_22": {
+    "sha256": "eaaad468b048539d3a8004fcc64f261306fb40e88e5bea6b62b133f641dc3832",
+    "range": "Chapters 64–66",
+    "title": "Présence de mécanisme",
+    "translations": {
+     "0d8b15a69d5dc4fc6c5ddc84c20589cbb38294424bfa02af0c5f89db617aada7": "Artefact and express"
+    }
+   },
+   "CL_UCIC_23": {
+    "sha256": "07df026b7ee950f35387a730fa33caa52904d370f99f8d21808c254ee8be6ac6",
+    "range": "Chapters 67–69",
+    "title": "Active et différenciée",
+    "translations": {
+     "5cc0ea6462c32c5f02774d227ce2e0e7d10e57d71c870ae3724464576c1b4627": "Appearance of confused"
+    }
+   },
+   "CL_UCIC_24": {
+    "sha256": "95f4678ef4db830a8890a79f4f520a422fa2b98d69240fa46efe483e01b49a50",
+    "range": "Chapters 70–72",
+    "title": "Continuité du vivant",
+    "translations": {
+     "9b552e1f2926da3c8674f04aecd7e90530664952028e86eb6a1bb2ea0cba3cb9": "Living beings"
+    }
+   },
+   "CL_UCIC_25": {
+    "sha256": "3afc0e89e7c1e83bb5ab5085658b84b7ec29485000759f55f5ee8c481c2cec21",
+    "range": "Chapters 73–75",
+    "title": "Formation des organismes",
+    "translations": {
+     "c0d90feff26ab519eb73de9c55aedbf7e4e55f5392aa5015e828171adbe521f5": "Conceived without recourse"
+    }
+   },
+   "CL_UCIC_26": {
+    "sha256": "edf4d03d17bd5568052e67c944fd0997bb671f69d6638e9fc745f0831ffa0a4d",
+    "range": "Chapters 76–78",
+    "title": "Machine organique",
+    "translations": {
+     "570c9cfbcefc4dbde4d2dcdb1679fcb4746793ef4adc6baefed2cfc35ea4fafe": "Soul and body"
+    }
+   },
+   "CL_UCIC_27": {
+    "sha256": "23cd66ca438e00db8c10354464279d37881b03a876a68bc4b1738a3fe29288a6",
+    "range": "Chapters 79–81",
+    "title": "Fins et l’autre",
+    "translations": {
+     "47528675a7e0d8cd6e7f3b16d5f610ac93ceb76fc373a2e905a3ed98540beb28": "Coordination of autonomous series"
+    }
+   },
+   "CL_UCIC_28": {
+    "sha256": "a192960fa444924d4e2db64cf021a9cc729927d3d62e294bd04ac80498f17b9d",
+    "range": "Chapters 82–84",
+    "title": "Variation de degré",
+    "translations": {
+     "3e33d777a5cb0be6ab2b14497acb92217641caf9aab0f06d8629d40903ee732d": "Animality and spirituality"
+    }
+   },
+   "CL_UCIC_29": {
+    "sha256": "5fcb59818f8ce48b15ee3cbc03026bf15045d99e1f6518a447cfb462d23c02d8",
+    "range": "Chapters 85–87",
+    "title": "Reconnaissance de Dieu",
+    "translations": {
+     "e0fe67e4f645fc50b953adaf1a7cf02dc973c6aa5486513232d4abc1df60981b": "Recognition of God"
+    }
+   },
+   "CL_UCIC_30": {
+    "sha256": "ac11d67f847b834ea5ab32f56c16eecb0c1d82e0fdb14a736df7c022d21daee6",
+    "range": "Chapters 88–90",
+    "title": "Mécanique et éthique",
+    "translations": {
+     "f125931743f649fe28186f2e9c4009cd1cfd6e438e0c2249f8f746cc312dfc7d": "Economy of governance"
+    }
+   },
+   "MC_UCIC_L1_01": {
+    "sha256": "2648999fe1339ec0aa565613139ec20283ffb12dd91c3c0b3bf11a9eb86c0892",
+    "range": "Chapters 01–12",
+    "title": "Nécessité du simple",
+    "translations": {
+     "1bf9f0cdbd0e2c349c642cd68092286fa36b47c910a9ca4c3bb749750a30a2bb": "Composite and traces"
+    }
+   },
+   "MC_UCIC_L2_01": {
+    "sha256": "5113c1dc08dd86f934591c3c33cf36587fea9f2d1245bb7ca798d81798c8f20d",
+    "range": "Chapters 01–48",
+    "title": "L’autonomie du présent",
+    "translations": {
+     "f98fbb766e1d8e319d7c375a24581b7fa58ce41b44c2d2ef8481d5f10f7453d0": "Sufficient reason"
+    }
+   },
+   "MC_UCIC_L1_02": {
+    "sha256": "125b366b23312a67c00fc41592444bc0dd9ba95b4fdc924453f8163d78b2a6e4",
+    "range": "Chapters 13–24",
+    "title": "Elle en constitue",
+    "translations": {
+     "ea0adcd54eb64c6ac227459a6744fb6801460417597c4f0ef5ce9c40e7c69097": "Continuity of unity"
+    }
+   },
+   "MC_UCIC_L2_02": {
+    "sha256": "c37462bd78d1ca8662cc580a2d2ba55322cbb1db65d11139c23fc6262d4c7848",
+    "range": "Chapters 49–90",
+    "title": "Pluralité de substances",
+    "translations": {
+     "8124f586953af55269469bcecc4897b283ab6c3e40ce80ed1318764e13f69f89": "Parallelism of series"
+    }
+   },
+   "MC_UCIC_L1_03": {
+    "sha256": "318e9f0fd4b7265dd1867527100f82b9f83d639b6f27495745daf6db6db512f2",
+    "range": "Chapters 25–36",
+    "title": "Vérité et événement",
+    "translations": {
+     "b54257ec59734cbfef858404dfafee4c6dcbbbbd8a4cba0f52b98fe0514b2711": "Oriented without reason"
+    }
+   },
+   "MC_UCIC_L1_04": {
+    "sha256": "b2a16d58ed338f0579389e51381be2a40000d841435c702a7ed3487f84799fd7",
+    "range": "Chapters 37–48",
+    "title": "Illimitée et productive",
+    "translations": {
+     "3aa3d2a22f7d7a169417094ee1e0d403168079e2276b6ab9bdff3eaa2f3a281d": "Multiplicity without authorizing"
+    }
+   },
+   "MC_UCIC_L1_05": {
+    "sha256": "91ae17a7ea8c71cb293f613fd81c4f0ef6a92ceeeda9cb6bf46a9c308dac17eb",
+    "range": "Chapters 49–60",
+    "title": "Sélection du meilleur",
+    "translations": {
+     "653e4064efd4ecd51f338adeca93cb312362b16277f9c314b26ed220d4deb1b6": "World without admitting"
+    }
+   },
+   "MC_UCIC_L1_06": {
+    "sha256": "c3c8801a8319dc83666ebb29c2118a8d479dd416b7f98195ec4db9e463a6374a",
+    "range": "Chapters 61–72",
+    "title": "Différence des corps",
+    "translations": {
+     "60aa26ffb7279aebad97b99b85ac6ef22452a1f1cff56ac7c2a26cc869b5b95b": "Reality without abolishing"
+    }
+   },
+   "MC_UCIC_L1_07": {
+    "sha256": "03dd6a8f35808c3391165d8b9e392b573093e684870f2eb99cee6949ee085565",
+    "range": "Chapters 73–81",
+    "title": "Différences en homogénéité",
+    "translations": {
+     "37acbeebd830acb969801aebc60a1f13896ee8e19c768f5415c643bbe849f77b": "Presence and absence"
+    }
+   },
+   "MC_UCIC_L1_08": {
+    "sha256": "3cdb97189911e361faaa2aadb5a3e22ce8c766d7f40f8a29336dda0b25665e8d",
+    "range": "Chapters 82–90",
+    "title": "Politique et cosmique",
+    "translations": {
+     "6696ba5f4e4298d2fc671e37ef5d4bbd525720a484b25da4d0630b70d0565347": "Nature and grace"
+    }
+   }
+  }
+ },
+ "WORK_L_IDEA_DEL_THEATRO_DELLO_ECCELLENTE_M_GIULIO_CAMILLO": {
+  "seal": "SEAL_LIDT_55A20D3B2AE773FCCF3B",
+  "sheets": {
+   "CL_LIDT_01": {
+    "sha256": "c7f3e8feebd0a6fff98071bba760d70291dd3ec92c9f9860cd97ef218a8bd222",
+    "range": "Chapters 01–03",
+    "title": "Semiotica e tassonomica",
+    "translations": {
+     "de20448ce847decbbafbe36909007c22fa048e992ea41951895c387bff8a8123": "Multiple fully addressable"
+    }
+   },
+   "CL_LIDT_02": {
+    "sha256": "7684013434e7c49ad3afdfbbd84e76c58480cac486c8f03fbb92b50be740dcbe",
+    "range": "Chapters 04–05",
+    "title": "Struttura stratificata e ricettiva",
+    "translations": {
+     "7f9f8b8b857d8e23d9fd23b2c3b194aed770c39ac1299e773d8c05a5546c1ba0": "Conditional and transitive"
+    }
+   },
+   "CL_LIDT_03": {
+    "sha256": "edd63053fc502edd85e422eb0e002d38b00a43d77a17d4bc95936a865b8e25ca",
+    "range": "Chapters 06–07",
+    "title": "Tecniche e civili",
+    "translations": {
+     "9300550ad39fb446f60bec819ae7ff54850e0a0d309b35a8d8c57b4d8b95bd7c": "Nodes of access"
+    }
+   }
+  }
+ },
+ "WORK_STORE_COMPLETE_CORPUS_HERMETICUM_SCOTT_1924_GRC": {
+  "seal": "SEAL_DBI0_A9E5EB7A93D6A2CB9EE7",
+  "sheets": {
+   "CL_DBI0_01": {
+    "sha256": "fc37b0a021d8d5e257d92310c8a619d6879d744843b953017720f3b23b40c0ad",
+    "range": "Chapters 01–03",
+    "title": "Διακρίνει καὶ ἀνανεοῖ",
+    "translations": {
+     "da795d349a7483ebaabe78484f55201b1a7f84225b3f3c8b2e699e9f88c352cd": "Member of them"
+    }
+   },
+   "CL_DBI0_02": {
+    "sha256": "5995a6cd51085129c380ddf11f1993bf034bf17fe007cabaae54d87683fbc4a2",
+    "range": "Chapters 04–06",
+    "title": "Γενέσεως καὶ πάθους",
+    "translations": {
+     "6376feeda432c01ad89d3ec4c61d5c264fd6d93c20e8b1b9ddc456df5a125c85": "Participation in intellect"
+    }
+   },
+   "CL_DBI0_03": {
+    "sha256": "f772928e5a6c5aa1b385a112feb73374c639cef77cd0147da01d5a0c63f757ef",
+    "range": "Chapters 07–09",
+    "title": "Τοῦ εἶναι",
+    "translations": {
+     "24607ae3fda4dc4f220b3378da1c7f5da9f6411f70c466169faa8ccb3941b278": "Conjunction of salvation"
+    }
+   },
+   "CL_DBI0_04": {
+    "sha256": "1aefa154760316c29db5081471b4b28f58e86792418f2fa675fd88b62a4edb61",
+    "range": "Chapters 10–12",
+    "title": "Ζωήν διατηροῦσαν μετατίθεται",
+    "translations": {
+     "37ce4f8bc26267148b4e1905dd35f03231dbafd9ee8d3072138ecead9e95759e": "Ignorance and vice"
+    }
+   },
+   "CL_DBI0_05": {
+    "sha256": "1d3451901ca0b236e7e52620018c16d2a429fe43f6b5824c01553086bbe964d9",
+    "range": "Chapters 13–15",
+    "title": "Ἀπόρημα ζητεῖ πῶς",
+    "translations": {
+     "be92e78f92a3243af9e2c1f1477ee5ea1d7c8ec1b426f10243ceb4bef47fe555": "Distributed through change"
+    }
+   },
+   "CL_DBI0_06": {
+    "sha256": "c34a4b905786344a9fc73dce2c89e804c01a8e4597c416d32609e5424b7a8cef",
+    "range": "Chapters 16–17",
+    "title": "Προσκυνήσεως καὶ εὐφημίας",
+    "translations": {
+     "0d01c5f24bfff38cb9369650a5c0bf101828a2dab686c8ac866a1a2f99f590e7": "Activity of reason"
+    }
+   },
+   "MC_DBI0_L1_01": {
+    "sha256": "c1b647c403d6407e625eeb53a765ecd569431a096f52028f06c2c09996c1ae21",
+    "range": "Chapters 01–09",
+    "title": "Δύναμιν καὶ αἰτιότητα",
+    "translations": {
+     "3255885a907a3cbe525c9a3e5ae24ea9aafcb3c1eaca1827061feb60dc13e31d": "Contain and order"
+    }
+   },
+   "MC_DBI0_L1_02": {
+    "sha256": "7d8e5ce3bc98dcbd08dbf51f57d418f0e6cee26e3347a534b113f5c85ede8805",
+    "range": "Chapters 10–17",
+    "title": "Εὐφημίαν καὶ σιγήν",
+    "translations": {
+     "dd41ab489e403d6efd9de8323bd9ad73c8c76f88fca7ccb093aae95c6211020b": "Intermediary and cause"
+    }
+   }
+  }
+ }
+}
