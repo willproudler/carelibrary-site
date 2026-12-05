@@ -26,6 +26,18 @@
   background-color: #0d1015;
 }
 .care-library-shell .skip-link:focus { top: calc(var(--care-safe-top) + 12px); }
+
+/* An open book fits the viewport. The phone shelf uses document scrolling. */
+html:has(> body.care-library-shell[data-workbench-view="library"]:not([data-workbench-shelf])),
+body.care-library-shell[data-workbench-view="library"]:not([data-workbench-shelf]) {
+  overflow: hidden;
+  overscroll-behavior-y: none;
+}
+body.care-library-shell[data-workbench-view="library"]:not([data-workbench-shelf]) > main {
+  --care-book-gutter-gestures: pan-x pinch-zoom;
+  touch-action: var(--care-book-gutter-gestures);
+}
+
 @media (display-mode: standalone) {
   /* The installed app owns a fixed viewport. Only its reading panes scroll;
      keeping the document still avoids a second scroll edge over the toolbar. */

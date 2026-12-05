@@ -11,6 +11,11 @@ option[value="unprocessed"]{display:none}
 
 .study-desk[hidden],.field-desk[hidden]{display:none!important}
 
+/* The strip handles swipes between panes. Each pane has its own scroll area. */
+:host(#reader) :is(.study-desk > .desk-strip, .field-desk > .field-strip) {
+  touch-action: var(--care-book-gutter-gestures, pan-x pan-y);
+}
+
 /* Portrait browsing belongs to the private Mac library. */
 [data-portrait-open],[data-book-menu-action="book_portrait"],[data-book-menu-action="author_library"]{display:none!important}
 
